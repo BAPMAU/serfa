@@ -781,16 +781,22 @@ fn answer_in(body: &[u8]) -> Result<(Option<Json>, String), ApiError> {
         }
         match name.as_str() {
             "answer" if value.get() == "null" => {}
-            // Parsed once more: serde_json keeps a lone surrogate in raw text.
-            // The answer is stored as sent, and validated as parsed: a member
-            // sent twice, at any depth, would make the two disagree.
-            "answer" => match serde_json::from_str::<crate::json::Node>(value.get()) {
-                Ok(node) => match node.duplicate() {
-                    None => answer = Some(Json(value.get().to_owned())),
-                    Some(dup) => error = error.detail(path + &dup, "field appears twice"),
-                },
-                Err(e) => error = error.detail(path, format!("invalid JSON: {e}")),
-            },
+            "answer" => {
+                if let Err(e) = serfa_core::check_json_depth(value.get(), "/answer") {
+                    answer = Some(Err(e));
+                    continue;
+                }
+                // Parsed once more: serde_json keeps a lone surrogate in raw text.
+                // The answer is stored as sent, and validated as parsed: a member
+                // sent twice, at any depth, would make the two disagree.
+                match serde_json::from_str::<crate::json::Node>(value.get()) {
+                    Ok(node) => match node.duplicate() {
+                        None => answer = Some(Ok(Json(value.get().to_owned()))),
+                        Some(dup) => error = error.detail(path + &dup, "field appears twice"),
+                    },
+                    Err(e) => error = error.detail(path, format!("invalid JSON: {e}")),
+                }
+            }
             "comment" if !value.get().starts_with('"') => {
                 error = error.detail(path, "must be a string")
             }
@@ -801,11 +807,10 @@ fn answer_in(body: &[u8]) -> Result<(Option<Json>, String), ApiError> {
             _ => error = error.detail(path, "unknown field: send answer and comment only"),
         }
     }
-    if error.details.is_empty() {
-        Ok((answer, comment))
-    } else {
-        Err(error)
+    if !error.details.is_empty() {
+        return Err(error);
     }
+    Ok((answer.transpose()?, comment))
 }
 
 /// `{"id": "...", "schema": <json>}`, both required, nothing else. The
@@ -956,5 +961,21 @@ mod tests {
         assert!(event.is_some());
         // Read from the last emitted position: "first" does not come again.
         assert!(quiet(&mut stream).await, "an answer came twice");
+    }
+
+    #[test]
+    fn answer_input_applies_the_depth_limit_before_the_use_case() {
+        let nested = |depth: usize| format!("{} 1 {}", "[".repeat(depth), "]".repeat(depth));
+        let body = |answer: &str| format!(r#"{{"answer":{answer}}}"#);
+        let limit = serfa_core::MAX_JSON_DEPTH;
+
+        let at_limit = nested(limit);
+        let (answer, _) = answer_in(body(&at_limit).as_bytes()).unwrap();
+        assert_eq!(answer, Some(Json(at_limit)));
+
+        let error = answer_in(body(&nested(limit + 1)).as_bytes()).unwrap_err();
+        assert_eq!(error.code, Code::RequestInvalid);
+        assert_eq!(error.message, "too deep");
+        assert_eq!(error.details[0].path, "/answer");
     }
 }
