@@ -832,18 +832,23 @@ fn question_in(body: &[u8]) -> Result<(String, Json), ApiError> {
                 Ok(v) => id = Some(v),
                 Err(_) => error = error.detail(path, "must be a string"),
             },
-            // A member sent twice, at any depth, would be merged in silence:
-            // refused, as in an answer.
-            "schema" => match serde_json::from_str::<crate::json::Node>(value.get())
-                .map(|n| n.duplicate())
-            {
-                Ok(Some(dup)) => error = error.detail(path + &dup, "field appears twice"),
-                Ok(None) => match serde_json::from_str::<serde_json::Value>(value.get()) {
-                    Ok(v) => schema = Some(Json(v.to_string())),
+            "schema" => {
+                let raw = value.get();
+                // Apply the shared depth limit before building either JSON tree.
+                if let Err(e) = serfa_core::check_json_depth(raw, "/schema") {
+                    schema = Some(Err(e));
+                    continue;
+                }
+                // Refuse duplicate members before Value would merge them.
+                match serde_json::from_str::<crate::json::Node>(raw).map(|n| n.duplicate()) {
+                    Ok(Some(dup)) => error = error.detail(path + &dup, "field appears twice"),
+                    Ok(None) => match serde_json::from_str::<serde_json::Value>(raw) {
+                        Ok(v) => schema = Some(Ok(Json(v.to_string()))),
+                        Err(e) => error = error.detail(path, format!("invalid JSON: {e}")),
+                    },
                     Err(e) => error = error.detail(path, format!("invalid JSON: {e}")),
-                },
-                Err(e) => error = error.detail(path, format!("invalid JSON: {e}")),
-            },
+                }
+            }
             _ => error = error.detail(path, "unknown field: send id and schema only"),
         }
     }
@@ -854,7 +859,7 @@ fn question_in(body: &[u8]) -> Result<(String, Json), ApiError> {
         error = error.detail("/schema", "required");
     }
     match (id, schema) {
-        (Some(id), Some(schema)) if error.details.is_empty() => Ok((id, schema)),
+        (Some(id), Some(schema)) if error.details.is_empty() => Ok((id, schema?)),
         _ => Err(error),
     }
 }
@@ -913,6 +918,23 @@ pub(crate) fn json(status: StatusCode, body: impl serde::Serialize) -> Response 
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn question_body_checks_the_schema_depth_before_decoding() {
+        let body = |depth: usize| {
+            let open = "[".repeat(depth - 1);
+            let close = "]".repeat(depth - 1);
+            format!(r#"{{"id":"q","schema":{{"default":{open}0{close}}}}}"#)
+        };
+        let limit = serfa_core::MAX_JSON_DEPTH;
+
+        assert!(question_in(body(limit).as_bytes()).is_ok());
+
+        let error = question_in(body(limit + 1).as_bytes()).unwrap_err();
+        assert_eq!(error.code, Code::RequestInvalid);
+        assert_eq!(error.message, "too deep");
+        assert_eq!(error.details[0].path, "/schema");
+    }
 
     /// Nothing within a bound. A read goes through `spawn_blocking`, so a
     /// single poll cannot tell waiting from reading.
