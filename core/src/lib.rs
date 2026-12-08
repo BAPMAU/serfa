@@ -234,7 +234,7 @@ impl Serfa {
 
     pub fn create_question(&self, id: &str, schema: Json) -> Result<Question> {
         check_id(id)?;
-        check_depth(&schema, "/schema")?;
+        check_json_depth(&schema.0, "/schema")?;
         self.validator
             .check_schema(&schema)
             .map_err(Error::InvalidSchema)?;
@@ -271,7 +271,7 @@ impl Serfa {
         }
         check_comment(&comment)?;
         if let Some(answer) = &answer {
-            check_depth(answer, "/answer")?;
+            check_json_depth(&answer.0, "/answer")?;
         }
         let errors = match &answer {
             Some(value) => self
@@ -339,8 +339,9 @@ fn check_id(id: &str) -> Result<()> {
 }
 
 /// Refuses JSON nested deeper than [`MAX_JSON_DEPTH`], read from its text:
-/// brackets outside strings.
-fn check_depth(json: &Json, field: &'static str) -> Result<()> {
+/// brackets outside strings. This checks depth only, so adapters may call it
+/// before parsing a value.
+pub fn check_json_depth(json: &str, field: &'static str) -> Result<()> {
     enum Position {
         /// Outside any string: brackets count.
         Outside,
@@ -352,7 +353,7 @@ fn check_depth(json: &Json, field: &'static str) -> Result<()> {
 
     let mut position = Position::Outside;
     let mut depth = 0usize;
-    for byte in json.0.bytes() {
+    for byte in json.bytes() {
         match (&position, byte) {
             (Position::Escaped, _) => position = Position::InString,
             (Position::InString, b'\\') => position = Position::Escaped,
@@ -673,14 +674,14 @@ mod tests {
                 "]".repeat(MAX_JSON_DEPTH)
             );
             assert_eq!(
-                check_depth(&json(&value), "/answer"),
+                check_json_depth(&value, "/answer"),
                 Err(Error::TooDeep("/answer"))
             );
         }
         // Odd runs escape the quote. All following brackets are string content.
         for n in [1, 3, 5] {
             let value = format!(r#""{}"{}""#, "\\".repeat(n), "[{".repeat(MAX_JSON_DEPTH));
-            assert_eq!(check_depth(&json(&value), "/answer"), Ok(()));
+            assert_eq!(check_json_depth(&value, "/answer"), Ok(()));
             // The next quote ends the string. The arrays that follow, inside the
             // outer array, go one level past the limit.
             let value = format!(
@@ -690,7 +691,7 @@ mod tests {
                 "]".repeat(MAX_JSON_DEPTH)
             );
             assert_eq!(
-                check_depth(&json(&value), "/answer"),
+                check_json_depth(&value, "/answer"),
                 Err(Error::TooDeep("/answer"))
             );
         }
@@ -705,7 +706,7 @@ mod tests {
             "]".repeat(MAX_JSON_DEPTH)
         );
         assert_eq!(
-            check_depth(&json(&value), "/answer"),
+            check_json_depth(&value, "/answer"),
             Err(Error::TooDeep("/answer"))
         );
     }
@@ -713,8 +714,8 @@ mod tests {
     #[test]
     fn shallow_siblings_do_not_accumulate_depth() {
         let siblings = ["[]"; MAX_JSON_DEPTH].join(",");
-        let value = json(&format!("[{siblings}]"));
-        assert_eq!(check_depth(&value, "/answer"), Ok(()));
+        let value = format!("[{siblings}]");
+        assert_eq!(check_json_depth(&value, "/answer"), Ok(()));
     }
 
     #[test]
