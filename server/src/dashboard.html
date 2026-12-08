@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>serfa</title>
+<!-- The dashboard, served by serfa at /: the questions, newest first, filtered as you type (docs/dashboard.md).
+     Everything a question carries comes from untrusted clients: it goes through textContent, never innerHTML. -->
+<style>
+  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --bar: #f2efe9; --accent: #0a66d8;
+          --wait: #9a6a00; --ok: #1e8449; --bad: #c0392b; }
+  body { font: 14px/1.4 -apple-system, system-ui, sans-serif; color: var(--fg); max-width: 860px; margin: 0 auto; padding: 0 12px; }
+  header { display: flex; gap: 12px; align-items: center; background: var(--bar); padding: 8px 10px; margin-top: 8px; }
+  header b { font-size: 15px; }
+  input { flex: 1; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; }
+  ol { list-style: none; padding: 0; margin: 8px 0 40px; }
+  li { padding: 6px 10px; }
+  li a { color: var(--fg); text-decoration: none; font-size: 15px; }
+  li a:visited { color: var(--muted); }
+  li span.title { font-size: 15px; color: var(--muted); }
+  .meta { color: var(--muted); font-size: 12px; }
+  .wait { color: var(--wait); } .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .msg { padding: 10px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header><b>serfa</b><input id="q" type="search" placeholder="Rechercher" autofocus></header>
+<ol id="list"><li class="msg">Chargement…</li></ol>
+<script>
+const list = document.getElementById('list');
+const search = document.getElementById('q');
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(k => k != null));
+  return n;
+};
+// Lowercase and without accents: « retention » finds « Rétention ».
+const fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+const ago = d => {
+  const s = (Date.now() - new Date(d)) / 1000;
+  if (s < 60) return 'à l’instant';
+  if (s < 3600) return `il y a ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `il y a ${Math.floor(s / 3600)} h`;
+  return `il y a ${Math.floor(s / 86400)} j`;
+};
+
+// The state is the last answer's: none yet, valid, or not matching the schema.
+function state(q) {
+  const last = q.answers.at(-1);
+  if (!last) return ['wait', 'en attente'];
+  return last.valid ? ['ok', 'répondue'] : ['bad', 'non conforme'];
+}
+
+function row(q) {
+  // A schema may be `true`, or carry a title that is not a string.
+  const title = typeof q.schema?.title === 'string' && q.schema.title || q.id;
+  const [tone, label] = state(q);
+  const n = q.answers.length;
+  const head = q.page_url ? el('a', { href: q.page_url, textContent: title })
+                          : el('span', { className: 'title', textContent: title, title: 'Pas de page' });
+  const li = el('li', {}, head,
+    el('div', { className: 'meta' },
+      el('span', { className: tone, textContent: label }),
+      ` · ${n} réponse${n > 1 ? 's' : ''} · ${ago(q.created_at)} · ${q.id}`));
+  li.dataset.text = fold(`${title} ${q.id}`);
+  return li;
+}
+
+function filter() {
+  const needle = fold(search.value.trim());
+  let shown = 0;
+  for (const li of list.children) {
+    if (!li.dataset.text) continue;
+    li.hidden = !li.dataset.text.includes(needle);
+    if (!li.hidden) shown++;
+  }
+  const none = document.getElementById('none');
+  none.hidden = shown > 0;
+  none.textContent = list.children.length > 1 ? 'Aucun résultat.' : 'Aucune question.';
+}
+
+// The link of `serfa dashboard` is /#key=<key>. A fragment never leaves the browser, and the key
+// stays in this origin's storage: a cookie would go to every port of the host (contract v2).
+const fromLink = new URLSearchParams(location.hash.slice(1)).get('key');
+if (fromLink) {
+  localStorage.setItem('serfa_dashboard_key', fromLink);
+  history.replaceState(null, '', location.pathname);
+}
+// A link pasted in a tab already on / only changes the fragment: nothing reloads by itself.
+addEventListener('hashchange', () => location.reload());
+const noKey = () => list.replaceChildren(el('li', { className: 'msg', textContent: 'Ouvre le dashboard par le lien que donne serfa dashboard.' }));
+
+async function load(key) {
+  const res = await fetch('/questions', { headers: { Authorization: `Bearer ${key}` } });
+  if (res.status === 401) { localStorage.removeItem('serfa_dashboard_key'); return noKey(); }
+  if (!res.ok) throw new Error(`${res.status} · ${(await res.json().catch(() => ({}))).error?.message ?? res.statusText}`);
+  // Newest first, as serfa sends them.
+  const qs = await res.json();
+  list.replaceChildren(...qs.map(row), el('li', { id: 'none', className: 'msg' }));
+  search.oninput = filter;
+  filter();
+}
+
+const key = localStorage.getItem('serfa_dashboard_key');
+if (!key) noKey();
+else load(key).catch(err => list.replaceChildren(el('li', { className: 'msg bad', textContent: `serfa injoignable : ${err.message}` })));
+</script>
+</body>
+</html>

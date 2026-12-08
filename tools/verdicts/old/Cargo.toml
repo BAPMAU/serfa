@@ -1,0 +1,17 @@
+# serfa's adapter against the jsonschema before the bump: main's at the
+# next bump; 0.60.2 here, the replay of #108.
+[package]
+name = "old"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../server/src/schema.rs"
+
+[dependencies]
+jsonschema = { version = "=0.60.2", default-features = false }
+referencing = "=0.60.2"
+percent-encoding = "2.3"
+serde_json = { version = "1", features = ["preserve_order"] }
+serfa-core = { path = "../../../core" }

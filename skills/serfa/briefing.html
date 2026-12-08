@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Envoi des emails · serfa</title>
+<!--
+  Example briefing page for serfa (see "Example pages" in SKILL.md): a decision the human makes cold, with context,
+  diagrams, options with tradeoffs, a recommendation and a default. Its question is briefing.json.
+  Copy it to dir/id.html, the private folder of SKILL.md (Working files), and rewrite the content of the main element for your question; keep the script.
+-->
+<style>
+  :root {
+    --bg: #f6f3ee; --paper: #fffdf9; --ink: #1f1d1a; --muted: #6b655c;
+    --line: #e2dcd2; --accent: #b4532a; --accent-soft: #f6e4d9;
+    --ok: #2f6b4f; --ok-soft: #e1efe7; --warn: #9a6a00; --warn-soft: #f7ecd2;
+    --risk: #a8322d; --risk-soft: #f6dedc; --info: #2b5c8a; --info-soft: #e0eaf4;
+    --focus: #1d5fd1;
+    --serif: "Iowan Old Style", "Charter", Georgia, serif;
+    --sans: -apple-system, "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1916; --paper: #23211d; --ink: #ece7df; --muted: #a39c90;
+      --line: #3a3630; --accent: #e08a5e; --accent-soft: #3a2a21;
+      --ok: #7cc39d; --ok-soft: #1f3329; --warn: #e0b55a; --warn-soft: #3a3020;
+      --risk: #ef8a84; --risk-soft: #3d2322; --info: #8bb8e6; --info-soft: #1f2c3a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--sans); }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 20px 120px; }
+  header .meta { font: 13px var(--mono); color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
+  h1 { font: 600 30px/1.2 var(--serif); margin: 6px 0 18px; }
+  p { margin: 0 0 10px; } ul { margin: 0 0 10px; padding-left: 20px; }
+  code { font: 0.88em var(--mono); background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+  .ask { background: var(--ink); color: var(--bg); border-radius: 8px; padding: 16px 20px; margin-bottom: 8px; font-size: 17px; }
+  .ask strong { display: block; font: 600 12px var(--sans); text-transform: uppercase; letter-spacing: .08em; opacity: .7; margin-bottom: 4px; }
+  .ask p:last-child { margin-bottom: 0; }
+  .blocks > * { margin-bottom: 14px; }
+
+  /* Blocks: pick each by the shape of the information */
+  .callout { border-radius: 6px; padding: 12px 16px; border-left: 4px solid var(--info); background: var(--info-soft); }
+  .callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+  .callout.risk { border-color: var(--risk); background: var(--risk-soft); }
+  .callout.ok { border-color: var(--ok); background: var(--ok-soft); }
+  .callout .ct { font-weight: 700; margin-bottom: 2px; }
+  .callout p:last-child { margin-bottom: 0; }
+  figure { margin: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; }
+  figure .mermaid { display: flex; justify-content: center; margin: 0; border: 0; padding: 0; background: none; }
+  figure svg { max-width: 100%; height: auto; }
+  figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; text-align: center; }
+  table { width: 100%; border-collapse: collapse; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: 15px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--bg); font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  td.yes { color: var(--ok); } td.no { color: var(--risk); }
+  .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .compare > div { background: var(--paper); border: 1px solid var(--line); border-top: 4px solid var(--muted); border-radius: 8px; padding: 12px 16px; }
+  .compare > div.ok { border-top-color: var(--ok); } .compare > div.warn { border-top-color: var(--warn); }
+  .compare h4 { margin: 0 0 8px; font: 600 16px var(--serif); }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .facts div { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .facts b { display: block; font: 600 24px var(--serif); }
+  .facts span { color: var(--muted); font-size: 13px; }
+  pre { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font: 13px/1.5 var(--mono); }
+
+  /* Questions */
+  section.q { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; margin-bottom: 20px; scroll-margin-top: 20px; }
+  section.q.answered { border-color: var(--ok); }
+  section.q[hidden] { display: none; }
+  .q h2 { font: 600 20px/1.3 var(--serif); margin: 0 0 6px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .q h2 .num { color: var(--accent); font: 600 15px var(--mono); }
+  .tag { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .04em; border-radius: 10px; padding: 1px 8px; border: 1px solid; }
+  .tag.reversible { color: var(--ok); } .tag.costly { color: var(--risk); }
+  .q .why { color: var(--muted); font-size: 15px; }
+  .q .blocks { margin: 12px 0 16px; }
+  .opts.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line);
+         border-radius: 8px; margin-bottom: 8px; cursor: pointer; background: var(--paper); }
+  .cards .opt { flex-direction: column; margin: 0; }
+  .cards .opt .head { display: flex; gap: 8px; align-items: center; }
+  .opt:hover { border-color: var(--accent); }
+  .opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+  .opt input { margin-top: 4px; accent-color: var(--accent); flex: none; }
+  .opt .label { font-weight: 600; }
+  .opt .detail { display: block; color: var(--muted); font-size: 14px; }
+  .opt figure { padding: 8px; margin-top: 8px; width: 100%; }
+  .pc { list-style: none; padding: 0; margin: 6px 0 0; font-size: 14px; }
+  .pc li { padding-left: 18px; position: relative; }
+  .pc li::before { position: absolute; left: 0; font-weight: 700; }
+  .pc .pro::before { content: "+"; color: var(--ok); } .pc .con::before { content: "−"; color: var(--risk); }
+  .badge { margin-left: 8px; font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--ok);
+           border: 1px solid var(--ok); border-radius: 10px; padding: 1px 7px; }
+  .reco { margin-top: 10px; font-size: 15px; } .reco b { color: var(--ok); }
+  .default { margin-top: 4px; font-size: 14px; color: var(--muted); }
+  .scale { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .scale label { cursor: pointer; }
+  .scale input { position: absolute; opacity: 0; }
+  .scale span.v { display: inline-block; min-width: 44px; text-align: center; padding: 8px 0; border: 1px solid var(--line); border-radius: 6px; font-weight: 600; }
+  .scale input:checked + span.v { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .scale input:focus-visible + span.v { outline: 2px solid var(--focus); }
+  .scale .end { color: var(--muted); font-size: 14px; }
+  .rank { list-style: none; padding: 0; margin: 0; counter-reset: r; }
+  .rank li { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin-bottom: 6px; counter-increment: r; }
+  .rank li::before { content: counter(r); font: 600 14px var(--mono); color: var(--accent); width: 18px; }
+  .rank li span { flex: 1; }
+  .rank button { background: none; color: var(--ink); border: 1px solid var(--line); padding: 2px 8px; font-size: 14px; }
+  textarea, input[type=text] { width: 100%; font: 15px var(--sans); color: var(--ink); background: var(--bg);
+           border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 6px; }
+  textarea { min-height: 70px; resize: vertical; }
+  .comment { margin-top: 10px; }
+  .comment summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  footer.bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--paper); border-top: 1px solid var(--line); }
+  footer.bar div { max-width: 860px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 14px; }
+  #progress { color: var(--muted); font-size: 14px; flex: 1; }
+  #progress a { color: var(--accent); margin-left: 8px; }
+  button { font: 600 15px var(--sans); background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 10px 20px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { font-size: 14px; white-space: pre-wrap; }
+  #status.ok { color: var(--ok); } #status.bad { color: var(--risk); }
+  #fallback { display: none; margin-top: 20px; }
+  @media (max-width: 700px) { main { padding-top: 24px; } h1 { font-size: 25px; } }
+</style>
+</head>
+<body>
+<main>
+  <!-- Content: rewrite everything in this main element for your question. Each section.q[data-key] is one property
+       of the schema; its inputs are named after the key and their values are the schema's values.
+       A diagram is a pre.mermaid with Mermaid source inside: write the less-than sign as &lt; and the ampersand as &amp;.
+       Keep what the script reads: the h1, #qid, form#form and the #fallback block with its #fallback-text. -->
+  <header>
+    <div class="meta"><span>@@ Exemple / Emails Async</span><span>⏱ ~4 min</span><span id="qid"></span></div>
+    <h1>Envoi des emails : sortir du chemin de la requête</h1>
+  </header>
+  <div class="ask"><strong>Ce que j’attends de toi</strong>
+    <p>Choisir l’architecture d’envoi des emails ; la file et le périmètre de la v1 en découlent.</p></div>
+
+  <div class="blocks">
+    <div class="facts">
+      <div><b>12 k</b><span>emails par jour</span></div>
+      <div><b>+1,8 s</b><span>ajoutées au p95 de <code>POST /orders</code></span></div>
+      <div><b>3,2 %</b><span>d’envois en échec, <strong>jamais rejoués</strong></span></div>
+    </div>
+    <figure><pre class="mermaid">sequenceDiagram
+  participant C as Client
+  participant A as API
+  participant M as Fournisseur mail
+  C->>A: POST /orders
+  A->>M: send()
+  Note over A,M: jusqu'à 1,8 s
+  M-->>A: 200 / 5xx
+  A-->>C: 201 Created</pre>
+      <figcaption>Aujourd’hui : l’API attend le fournisseur avant de répondre.</figcaption></figure>
+    <div class="callout risk"><div class="ct">Le vrai coût</div>
+      <p>Quand le fournisseur renvoie une 5xx, la commande est créée mais l’email de confirmation est perdu. Le support en reçoit ~15 réclamations par semaine.</p></div>
+  </div>
+
+  <form id="form">
+    <!-- One choice, options that differ in structure: cards with a mini-diagram (3 nodes at most) and pros/cons. -->
+    <section class="q" data-key="archi">
+      <h2><span class="num">01</span><span>Quelle architecture d’envoi ?</span><span class="tag costly">engageant</span></h2>
+      <p class="why">Décide si on ajoute un composant à opérer.</p>
+      <div class="opts cards">
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="retry"><span class="label">Synchrone + retry</span></span>
+          <ul class="pc"><li class="pro">Aucune infra en plus</li><li class="con">Latence pire en cas d’échec</li><li class="con">Perte si l’API redémarre</li></ul>
+          <figure><pre class="mermaid">flowchart LR
+  A[API] -->|send ×3| M[Mail]</pre></figure></label>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="queue"><span class="label">File + worker</span><span class="badge">Reco</span></span>
+          <ul class="pc"><li class="pro">API répond tout de suite</li><li class="pro">Rejeu garanti</li><li class="con">Un worker à déployer</li></ul>
+          <figure><pre class="mermaid">flowchart LR
+  A[API] --> Q[(File)] --> W[Worker]</pre></figure></label>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="saas"><span class="label">Envoi différé du fournisseur</span></span>
+          <ul class="pc"><li class="pro">Rien à coder côté file</li><li class="con">Dépendance forte</li><li class="con">Pas de contrôle des rejeux</li></ul>
+          <figure><pre class="mermaid">flowchart LR
+  A[API] -->|schedule| M[Mail] -.webhook.-> A</pre></figure></label>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="__other"><span class="label">Autre</span></span>
+          <span class="detail">Préciser ci-dessous</span></label>
+      </div>
+      <input type="text" name="archi:other" placeholder="Autre : préciser…" hidden>
+      <div class="reco"><b>Ma reco : </b>File + worker : c’est la seule option qui supprime la perte, et le worker réutilise l’image de l’API.</div>
+      <div class="default">Sans réponse : je pars sur la file + worker.</div>
+      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="archi:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+    </section>
+
+    <!-- A follow-up that only matters for one answer: data-show-if="KEY=VALUE[,VALUE]". Options × criteria: a table. -->
+    <section class="q" data-key="store" data-show-if="archi=queue">
+      <h2><span class="num">02</span><span>Sur quoi poser la file ?</span><span class="tag reversible">réversible</span></h2>
+      <div class="blocks"><table>
+        <thead><tr><th></th><th>Déjà en prod</th><th>Rejeu</th><th>Coût mensuel</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Postgres</strong> (<code>SKIP LOCKED</code>)</td><td class="yes">✓ oui</td><td class="yes">✓ transactionnel</td><td>0 €</td></tr>
+          <tr><td><strong>Redis</strong> (streams)</td><td class="no">✗ non</td><td class="yes">✓ ack</td><td>~25 €</td></tr>
+          <tr><td><strong>SQS</strong></td><td class="no">✗ non</td><td class="yes">✓ DLQ native</td><td>&lt; 1 €</td></tr>
+        </tbody></table></div>
+      <div class="opts">
+        <label class="opt"><input type="radio" name="store" value="pg"><span><span class="label">Postgres</span><span class="badge">Reco</span>
+          <span class="detail">Zéro infra, suffit largement à 12 k/jour</span></span></label>
+        <label class="opt"><input type="radio" name="store" value="redis"><span><span class="label">Redis</span></span></label>
+        <label class="opt"><input type="radio" name="store" value="sqs"><span><span class="label">SQS</span></span></label>
+      </div>
+      <div class="reco"><b>Ma reco : </b>Postgres : le volume est 100× sous ses limites, et l’insertion se fait dans la même transaction que la commande.</div>
+      <div class="default">Sans réponse : Postgres.</div>
+      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="store:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+    </section>
+
+    <!-- A degree: a scale (integer). data-type="integer" turns the picked value into a number. -->
+    <section class="q" data-key="delay" data-type="integer">
+      <h2><span class="num">03</span><span>Quel retard d’envoi est acceptable pour un email de confirmation ?</span></h2>
+      <div class="blocks"><div class="compare">
+        <div class="warn"><h4>1–2</h4><p>Worker toujours actif, polling serré.</p></div>
+        <div class="ok"><h4>3–5</h4><p>Un cron chaque minute suffit.</p></div>
+      </div></div>
+      <div class="scale"><span class="end">instantané obligatoire</span>
+        <label><input type="radio" name="delay" value="1"><span class="v">1</span></label>
+        <label><input type="radio" name="delay" value="2"><span class="v">2</span></label>
+        <label><input type="radio" name="delay" value="3"><span class="v">3</span></label>
+        <label><input type="radio" name="delay" value="4"><span class="v">4</span></label>
+        <label><input type="radio" name="delay" value="5"><span class="v">5</span></label>
+        <span class="end">quelques heures, ça va</span></div>
+      <div class="default">Sans réponse : 3 (moins d’une minute).</div>
+      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="delay:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+    </section>
+
+    <!-- A priority order: data-type="rank"; the answer is every value, best first, once the human has moved one. -->
+    <section class="q" data-key="prio" data-type="rank">
+      <h2><span class="num">04</span><span>Classe ces critères pour les arbitrages à venir.</span></h2>
+      <ol class="rank">
+        <li data-value="rel"><span>Fiabilité (zéro email perdu)</span></li>
+        <li data-value="lat"><span>Latence de l’API</span></li>
+        <li data-value="ops"><span>Simplicité d’exploitation</span></li>
+        <li data-value="cost"><span>Coût</span></li>
+      </ol>
+      <div class="default">Sans réponse : l’ordre affiché.</div>
+      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="prio:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+    </section>
+
+    <!-- Several choices: checkboxes; the answer is the array of values picked. -->
+    <section class="q" data-key="v1">
+      <h2><span class="num">05</span><span>Qu’est-ce qui entre dans la v1 ?</span></h2>
+      <div class="opts">
+        <label class="opt"><input type="checkbox" name="v1" value="backoff"><span><span class="label">Retry exponentiel</span><span class="badge">Reco</span><span class="detail">½ jour</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="dlq"><span><span class="label">File des échecs définitifs + alerte</span><span class="badge">Reco</span><span class="detail">½ jour</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="dedup"><span><span class="label">Déduplication</span><span class="detail">1 jour, utile seulement si le worker rejoue en parallèle</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="dash"><span><span class="label">Tableau de bord des envois</span><span class="detail">2 jours</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="__other"><span><span class="label">Autre</span><span class="detail">Préciser ci-dessous</span></span></label>
+      </div>
+      <input type="text" name="v1:other" placeholder="Autre : préciser…" hidden>
+      <div class="reco"><b>Ma reco : </b>Retry et file des échecs : à eux deux ils ferment les 15 réclamations par semaine.</div>
+      <div class="default">Sans réponse : retry + file des échecs.</div>
+      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="v1:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+    </section>
+
+    <!-- Words: a textarea named after the key. -->
+    <section class="q" data-key="constraints">
+      <h2><span class="num">06</span><span>Une contrainte que je ne vois pas ?</span></h2>
+      <textarea name="constraints" placeholder="Ex. : un client exige l’email avant la réponse HTTP…"></textarea>
+    </section>
+
+    <section class="q">
+      <h2><span class="num">+</span><span>Autre chose à ajouter ?</span></h2>
+      <textarea name="note" placeholder="Remarque libre, contrainte oubliée, question en retour…"></textarea>
+    </section>
+  </form>
+
+  <div id="fallback">
+    <p>Envoi à serfa impossible : copie ce texte et colle-le dans la conversation.</p>
+    <textarea id="fallback-text" rows="14" readonly></textarea>
+  </div>
+</main>
+<footer class="bar"><div>
+  <span id="progress"></span><span id="status" role="status"></span>
+  <button type="button" id="submit">Envoyer les réponses</button>
+</div></footer>
+
+<script>
+// The serfa contract. Keep this script as is when you adapt the page: it reads the sections of the form.
+// - The page is hosted by serfa at /questions/<id>/page and calls serfa on the same origin only.
+// - It posts {answer, comment}: the answered sections in `answer`; "Autre", nuances and the free note in `comment`.
+// - It shows the outcome of every POST, valid: false and its errors included.
+// - Opened anywhere else, or when serfa refuses, it falls back to a text to copy into the conversation.
+const MERMAID = { src: 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js', // pinned and checked by SRI:
+  integrity: 'sha384-HHW54r639fK42Ip0coGF3mz8oSiGn0eEoWNTLs75X7H63pLSDBa0Tqs0RwGmLlXE' };  // the page can read every question
+const form = document.getElementById('form');
+const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
+const id = hosted && hosted[1]; // kept URL-encoded: decoding a malformed % would throw and kill the page
+const base = id && `/questions/${id}`;
+const sections = [...form.querySelectorAll('section.q[data-key]')];
+const title = s => s.querySelector('h2 span:not(.num):not(.tag)').textContent;
+
+if (id) fetch(base).then(r => r.json()).then(q => {
+  const n = q.answers?.length;
+  document.getElementById('qid').textContent = q.id + (n ? ` · ${n} réponse${n > 1 ? 's' : ''} déjà postée${n > 1 ? 's' : ''} (la dernière compte)` : '');
+}).catch(() => {});
+
+// Rank: ↑ ↓ buttons; the order counts once the human has moved an item.
+form.querySelectorAll('ol.rank').forEach(ol => ol.querySelectorAll('li').forEach(li => {
+  for (const [text, dir] of [['↑', -1], ['↓', 1]]) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: dir < 0 ? 'Monter' : 'Descendre' });
+    b.onclick = () => {
+      const sib = dir < 0 ? li.previousElementSibling : li.nextElementSibling;
+      if (!sib) return;
+      dir < 0 ? ol.insertBefore(li, sib) : ol.insertBefore(sib, li);
+      ol.dataset.touched = '1';
+      refresh();
+    };
+    li.append(b);
+  }
+}));
+
+const field = name => form.elements[name];
+const text = name => (field(name)?.value || '').trim();
+function read(s) {
+  const key = s.dataset.key, r = {};
+  if (s.dataset.type === 'rank') {
+    const ol = s.querySelector('ol.rank');
+    if (ol.dataset.touched) r.value = [...ol.children].map(li => li.dataset.value);
+  } else {
+    const boxes = [...s.querySelectorAll(`input[name="${key}"]`)];
+    if (boxes.length) {
+      const picked = boxes.filter(b => b.checked).map(b => b.value);
+      const vals = picked.filter(v => v !== '__other').map(v => s.dataset.type === 'integer' ? Number(v) : v);
+      if (boxes[0].type === 'checkbox' ? vals.length : vals.length === 1) r.value = boxes[0].type === 'checkbox' ? vals : vals[0];
+      if (picked.includes('__other')) r.other = text(key + ':other') || '(autre, non précisé)';
+    } else if (text(key)) r.value = text(key);
+  }
+  r.comment = text(key + ':comment');
+  return r;
+}
+function visible(s) {
+  if (!s.dataset.showIf) return true;
+  const [key, vals] = s.dataset.showIf.split('=');
+  const ref = sections.find(x => x.dataset.key === key);
+  return !!ref && visible(ref) && [].concat(read(ref).value ?? []).some(v => vals.split(',').includes(String(v)));
+}
+const answered = r => r.value !== undefined || !!r.other;
+
+function collect() {
+  const answer = {}, notes = [], lines = [];
+  sections.filter(visible).forEach((s, i) => {
+    const key = s.dataset.key, r = read(s);
+    if (r.value !== undefined) answer[key] = r.value;
+    if (r.other) notes.push(`${key} — Autre : ${r.other}`);
+    if (r.comment) notes.push(`${key} — Nuance : ${r.comment}`);
+    lines.push(`${i + 1}. ${title(s)}`, '   → ' + (r.value !== undefined ? JSON.stringify(r.value) : r.other ? 'Autre : ' + r.other : '(sans réponse)'));
+    if (r.comment) lines.push('   Nuance : ' + r.comment);
+  });
+  if (text('note')) { notes.push(text('note')); lines.push('', 'Remarque : ' + text('note')); }
+  const out = { comment: notes.join('\n') };
+  if (Object.keys(answer).length) out.answer = answer;
+  out.text = [`Réponses — ${document.querySelector('h1').textContent}${id ? ` (question serfa ${id})` : ''}`, '', ...lines,
+    '', 'answer: ' + JSON.stringify(out.answer ?? null)].join('\n');
+  return out;
+}
+
+// Local draft, so a reload keeps what was typed.
+const KEY = 'serfa:' + (id || location.pathname);
+function save() {
+  const state = { touched: {} };
+  [...form.elements].forEach(f => { if (f.name) state[f.name + (f.type === 'radio' || f.type === 'checkbox' ? '=' + f.value : '')] = f.type === 'radio' || f.type === 'checkbox' ? f.checked : f.value; });
+  form.querySelectorAll('ol.rank').forEach(ol => { if (ol.dataset.touched) state.touched[ol.closest('section').dataset.key] = [...ol.children].map(li => li.dataset.value); });
+  localStorage.setItem(KEY, JSON.stringify(state));
+}
+function restore() {
+  let state; try { state = JSON.parse(localStorage.getItem(KEY)); } catch { return; }
+  if (!state) return;
+  [...form.elements].forEach(f => {
+    if (!f.name) return;
+    const v = state[f.name + (f.type === 'radio' || f.type === 'checkbox' ? '=' + f.value : '')];
+    if (v == null) return;
+    if (f.type === 'radio' || f.type === 'checkbox') f.checked = v; else f.value = v;
+  });
+  for (const [key, order] of Object.entries(state.touched || {})) {
+    const ol = form.querySelector(`section[data-key="${key}"] ol.rank`);
+    if (!ol) continue;
+    order.forEach(v => { const li = ol.querySelector(`li[data-value="${v}"]`); if (li) ol.append(li); });
+    ol.dataset.touched = '1';
+  }
+}
+
+function refresh() {
+  sections.forEach(s => {
+    s.hidden = !visible(s);
+    const r = read(s);
+    s.classList.toggle('answered', !s.hidden && answered(r));
+    const other = field(s.dataset.key + ':other');
+    if (other) other.hidden = !s.querySelector(`input[name="${s.dataset.key}"][value="__other"]:checked`);
+  });
+  const live = sections.filter(visible);
+  const n = live.filter(s => answered(read(s))).length;
+  const progress = document.getElementById('progress');
+  progress.textContent = `${n} / ${live.length} répondue${n > 1 ? 's' : ''}`;
+  const next = live.find(s => !answered(read(s)));
+  if (next) progress.append(Object.assign(document.createElement('a'), { href: '#' + (next.id ||= 'q-' + next.dataset.key), textContent: 'suivante →' }));
+  save();
+}
+
+function say(tone, msg) {
+  const status = document.getElementById('status');
+  status.className = tone; status.textContent = msg;
+}
+async function submit() {
+  const fb = document.getElementById('fallback');
+  fb.style.display = 'none';
+  say('', '');
+  const c = collect();
+  if (!c.answer && !c.comment) return say('bad', 'Rien à envoyer.');
+  const button = document.getElementById('submit');
+  button.disabled = true; // a double click would post twice
+  try {
+    const r = id && await fetch(base + '/answers', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer: c.answer, comment: c.comment }) }).catch(() => null); // null: serfa unreachable
+    if (r) {
+      const out = await r.json().catch(() => ({}));
+      if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n'));
+      if (r.ok) return say('ok', '✓ Réponse enregistrée' + (out.created_at ? ' le ' + new Date(out.created_at).toLocaleString('fr-FR') : ''));
+      const details = (out.error?.details ?? []).map(d => `\n${d.path || '/'} : ${d.message}`).join('');
+      if (r.status !== 401 && r.status !== 403) return say('bad', `${r.status} · ${out.error?.message ?? out.error ?? r.statusText}${details}`);
+    }
+    document.getElementById('fallback-text').value = c.text;
+    fb.style.display = 'block';
+    try { await navigator.clipboard.writeText(c.text); say('', 'Copié : colle-le dans la conversation'); }
+    catch { say('', 'Copie le texte en bas de page'); }
+    fb.scrollIntoView({ behavior: 'smooth' });
+  } finally { button.disabled = false; }
+}
+
+restore();
+form.addEventListener('input', refresh);
+form.addEventListener('change', refresh);
+document.getElementById('submit').addEventListener('click', submit);
+refresh();
+
+// Mermaid, loaded only if the page has diagrams; offline or on error, the source stays readable.
+if (document.querySelector('pre.mermaid')) {
+  const s = Object.assign(document.createElement('script'), { src: MERMAID.src, integrity: MERMAID.integrity, crossOrigin: 'anonymous', referrerPolicy: 'no-referrer' });
+  s.onload = async () => {
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', fontFamily: getComputedStyle(document.body).fontFamily,
+      theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'neutral' });
+    for (const [i, pre] of document.querySelectorAll('pre.mermaid').entries()) {
+      try { pre.innerHTML = (await mermaid.render('mmd-' + i, pre.textContent)).svg; }
+      catch (e) { pre.append('\n(schéma non rendu : ' + e.message + ')'); }
+    }
+  };
+  document.head.append(s);
+}
+</script>
+</body>
+</html>

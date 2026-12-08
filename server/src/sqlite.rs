@@ -1,0 +1,1230 @@
+//! Store adapter: one SQLite file.
+
+use std::fs::{File, TryLockError};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serfa_core::{
+    Answer, AnswerProvenance, Error, Json, Question, Result, SchemaError, Store, Timestamp,
+};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS questions (
+    id         TEXT PRIMARY KEY,
+    schema     TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    page       TEXT
+);
+CREATE TABLE IF NOT EXISTS answers (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id TEXT NOT NULL REFERENCES questions(id),
+    answer      TEXT,
+    comment     TEXT NOT NULL DEFAULT '',
+    valid       INTEGER NOT NULL DEFAULT 1,
+    errors      TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS answers_by_question ON answers(question_id, seq);
+";
+
+/// The version of the tables, in `PRAGMA user_version`. A base of a newer
+/// version is refused: this serfa does not know its tables.
+///
+/// A new version is one more step, the earlier ones untouched: [`shape`]
+/// compares a copy with the text they wrote. The step is a constant,
+/// appended to the batch of [`prepare`], with a branch on the version in
+/// [`check`], [`shape`] and [`copy_rows`].
+const SCHEMA_VERSION: i64 = 3;
+
+const PAGES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS standalone_pages (
+    id TEXT PRIMARY KEY NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS standalone_files (
+    page_id TEXT NOT NULL REFERENCES standalone_pages(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (page_id, path)
+);
+";
+
+/// Schema 3. An ALTER runs once: the step of a later version runs it on a
+/// base older than 3 only.
+const ANSWER_PROVENANCE_SCHEMA: &str = "
+ALTER TABLE answers ADD COLUMN provenance TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (provenance IN ('account_token', 'question_key', 'unknown'));
+";
+
+/// How long a write waits for a lock before `storage_unavailable`.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One connection, shared: [`App`](crate::App) keeps a clone for the admin
+/// routes (`dump`, `restore`), the use cases another.
+#[derive(Clone)]
+pub struct SqliteStore(Arc<Inner>);
+
+struct Inner {
+    conn: Mutex<Connection>,
+    path: PathBuf,
+    /// Held as long as the store lives: a second serfa on the same base is
+    /// refused.
+    _lock: File,
+}
+
+impl SqliteStore {
+    /// Opens the base at `path`, creating it (and its folder) if needed.
+    /// Fails with [`Error::Unavailable`] when the base cannot be served:
+    /// another serfa holds it, it is not a database, it is damaged, or a
+    /// newer serfa made it.
+    pub fn open(path: &Path) -> Result<Self> {
+        let io = |e: std::io::Error| unavailable(path, &e, RIGHTS);
+        if let Some(dir) = path.parent() {
+            // Other accounts of the machine must not read the database.
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(io)?;
+        }
+        for suffix in ["", "-wal", "-shm", ".lock"] {
+            not_a_link(&beside(path, suffix), suffix)?;
+        }
+        one_name(path)?;
+        let lock = lock(path)?;
+        // What a serfa killed mid-dump or mid-restore left: this one holds
+        // the base now.
+        if let Some(dir) = path.parent() {
+            sweep(dir);
+        }
+        create_private(path).map_err(io)?;
+        // SQLite creates -wal and -shm with the base's mode; a base made
+        // before this rule, or by hand, may have left them open.
+        for suffix in ["", "-wal", "-shm"] {
+            restrict(&beside(path, suffix)).map_err(io)?;
+        }
+        let refused = |(why, remedy): (String, &'static str)| unavailable(path, &why, remedy);
+        // Checked read-only first: a read-write connection closing on a
+        // refused base would copy its -wal into it.
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| unavailable(path, &e, DAMAGED))?;
+        check(&reader).map_err(refused)?;
+        drop(reader);
+        let conn = Connection::open(path).map_err(|e| unavailable(path, &e, DAMAGED))?;
+        prepare(&conn).map_err(refused)?;
+        Ok(Self(Arc::new(Inner {
+            conn: Mutex::new(conn),
+            path: path.to_owned(),
+            _lock: lock,
+        })))
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves SQLite consistent: its
+        // transaction rolls back. The connection stays usable.
+        self.0.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The folder of the base: where the temporary files of a dump or a
+    /// restore go, so that they stay as private as the base.
+    pub fn dir(&self) -> &Path {
+        self.0.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// A consistent copy of the base, as a SQLite file: `VACUUM INTO` a
+    /// temporary file of the base's folder, opened, then its name removed.
+    /// The caller streams it: the copy is never held in memory.
+    pub fn dump(&self) -> Result<std::fs::File> {
+        let tmp = Temp::new(self.dir(), "dump");
+        private_empty(&tmp.0).map_err(io_error)?;
+        self.conn()
+            .execute("VACUUM INTO ?1", [tmp.0.to_string_lossy()])
+            .map_err(db)?;
+        std::fs::File::open(&tmp.0).map_err(|e| Error::Store(e.to_string()))
+    }
+
+    /// Replaces the whole base by the serfa base at `file`, migrated first,
+    /// after a copy of the current one in `<base>.<date>.bak` (0600). The
+    /// service keeps running: SQLite's online backup loads the file.
+    ///
+    /// `loaded` runs once the copy is in, before the base is let go: an
+    /// `events` stream that reads next already knows it must close.
+    pub fn restore(
+        &self,
+        file: &Path,
+        loaded: impl FnOnce(),
+    ) -> std::result::Result<Restored, Refused> {
+        let clean = Temp::new(self.dir(), "clean");
+        private_empty(&clean.0).map_err(io_refused)?;
+        let src = rebuild(file, &clean.0)?;
+        let mut live = self.conn();
+        // A free name: two restores can fall in the same second.
+        let stamp = jiff::ZonedDateTime::now()
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string();
+        let backup = (1..)
+            .map(|n| {
+                let mut path = self.0.path.clone().into_os_string();
+                match n {
+                    1 => path.push(format!(".{stamp}.bak")),
+                    n => path.push(format!(".{stamp}-{n}.bak")),
+                }
+                PathBuf::from(path)
+            })
+            .find(|p| !p.exists())
+            .ok_or_else(|| Refused::Store("no free name for the .bak".into()))?;
+        // Written under a temporary name, then linked into place: a .bak
+        // cut short (disk full, serfa killed) never passes for a whole one.
+        let partial = Temp::new(self.dir(), "bak");
+        private_empty(&partial.0).map_err(io_refused)?;
+        live.execute("VACUUM INTO ?1", [partial.0.to_string_lossy()])
+            .map_err(refused)?;
+        std::fs::hard_link(&partial.0, &backup).map_err(io_refused)?;
+        drop(partial);
+        let loaded_in = rusqlite::backup::Backup::new(&src, &mut live)
+            .and_then(|b| b.run_to_completion(1024, std::time::Duration::ZERO, None));
+        if let Err(e) = loaded_in {
+            // The base is as it was: its copy would only take room.
+            forget(&backup);
+            return Err(refused(e));
+        }
+        loaded();
+        let counts = counts(&live).map_err(refused)?;
+        Ok(Restored { counts, backup })
+    }
+
+    pub fn publish_page(&self, id: &str, files: &crate::pages::Files) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(db)?;
+        tx.execute("DELETE FROM standalone_pages WHERE id = ?1", [id])
+            .map_err(db)?;
+        let now = format!("{:.9}", jiff::Timestamp::now());
+        tx.execute(
+            "INSERT INTO standalone_pages VALUES (?1, ?2)",
+            params![id, now],
+        )
+        .map_err(db)?;
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO standalone_files VALUES (?1, ?2, ?3)")
+                .map_err(db)?;
+            for (path, data) in files {
+                insert.execute(params![id, path, data]).map_err(db)?;
+            }
+        }
+        tx.commit().map_err(db)
+    }
+
+    pub fn standalone_pages(&self) -> Result<Vec<crate::pages::Listing>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.id, p.updated_at, count(*), sum(length(f.data))
+             FROM standalone_pages p JOIN standalone_files f ON f.page_id = p.id
+             GROUP BY p.id",
+            )
+            .map_err(db)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(crate::pages::Listing {
+                    id: r.get(0)?,
+                    updated_at: r.get(1)?,
+                    files: r.get(2)?,
+                    bytes: r.get(3)?,
+                    url: String::new(),
+                })
+            })
+            .map_err(db)?;
+        let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)?;
+        entries.sort_by_cached_key(|p| {
+            (
+                std::cmp::Reverse(p.updated_at.parse::<jiff::Timestamp>().ok()),
+                p.id.clone(),
+            )
+        });
+        Ok(entries)
+    }
+
+    pub fn delete_page(&self, id: &str) -> Result<bool> {
+        self.conn()
+            .execute("DELETE FROM standalone_pages WHERE id = ?1", [id])
+            .map(|count| count != 0)
+            .map_err(db)
+    }
+
+    pub fn page_file(&self, id: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        self.conn()
+            .query_row(
+                "SELECT data FROM standalone_files WHERE page_id = ?1 AND path = ?2",
+                params![id, path],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db)
+    }
+
+    fn answers(conn: &Connection, id: &str) -> Result<Vec<Answer>> {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT answer, comment, valid, errors, created_at, provenance FROM answers
+                 WHERE question_id = ?1 ORDER BY seq",
+            )
+            .map_err(db)?;
+        let rows = stmt
+            .query_map([id], |r| {
+                Ok(Answer {
+                    answer: r.get::<_, Option<String>>(0)?.map(Json),
+                    comment: r.get(1)?,
+                    valid: r.get(2)?,
+                    errors: decode_errors(&r.get::<_, String>(3)?),
+                    created_at: Timestamp(r.get(4)?),
+                    provenance: answer_provenance(r)?,
+                })
+            })
+            .map_err(db)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db)
+    }
+
+    fn exists(conn: &Connection, id: &str) -> Result<bool> {
+        conn.query_row("SELECT 1 FROM questions WHERE id = ?1", [id], |_| Ok(()))
+            .optional()
+            .map(|r| r.is_some())
+            .map_err(db)
+    }
+}
+
+fn answer_provenance(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnswerProvenance> {
+    let index = row.as_ref().column_index("provenance")?;
+    let value: String = row.get(index)?;
+    AnswerProvenance::parse(&value).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid answer provenance")
+                .into(),
+        )
+    })
+}
+
+impl Store for SqliteStore {
+    fn insert_question(&self, q: &Question) -> Result<()> {
+        let conn = self.conn();
+        let inserted = conn
+            .execute(
+                "INSERT INTO questions (id, schema, created_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO NOTHING",
+                params![q.id, q.schema.0, q.created_at.0],
+            )
+            .map_err(db)?;
+        if inserted == 0 {
+            Err(Error::Exists)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn append_answer(&self, id: &str, a: &Answer) -> Result<()> {
+        let conn = self.conn();
+        if !Self::exists(&conn, id)? {
+            return Err(Error::NotFound);
+        }
+        conn.execute(
+            "INSERT INTO answers (question_id, answer, comment, valid, errors, created_at, provenance)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                a.answer.as_ref().map(|j| &j.0),
+                a.comment,
+                a.valid,
+                encode_errors(&a.errors),
+                a.created_at.0,
+                a.provenance.as_str(),
+            ],
+        )
+        .map_err(db)?;
+        Ok(())
+    }
+
+    fn question(&self, id: &str) -> Result<Option<Question>> {
+        let conn = self.conn();
+        let head = conn
+            .query_row(
+                "SELECT schema, created_at, page IS NOT NULL FROM questions WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db)?;
+        let Some((schema, created_at, has_page)) = head else {
+            return Ok(None);
+        };
+        Ok(Some(Question {
+            id: id.to_owned(),
+            schema: Json(schema),
+            created_at: Timestamp(created_at),
+            answers: Self::answers(&conn, id)?,
+            has_page,
+        }))
+    }
+
+    fn questions(&self) -> Result<Vec<Question>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, schema, created_at, page IS NOT NULL FROM questions
+                 ORDER BY rowid DESC",
+            )
+            .map_err(db)?;
+        let heads = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(db)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db)?;
+        heads
+            .into_iter()
+            .map(|(id, schema, created_at, has_page)| {
+                let answers = Self::answers(&conn, &id)?;
+                Ok(Question {
+                    id,
+                    schema: Json(schema),
+                    created_at: Timestamp(created_at),
+                    answers,
+                    has_page,
+                })
+            })
+            .collect()
+    }
+
+    fn set_page(&self, id: &str, html: &str) -> Result<()> {
+        let conn = self.conn();
+        let updated = conn
+            .execute(
+                "UPDATE questions SET page = ?2 WHERE id = ?1",
+                params![id, html],
+            )
+            .map_err(db)?;
+        if updated == 0 {
+            Err(Error::NotFound)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn page(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn();
+        conn.query_row("SELECT page FROM questions WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(db)?
+        .ok_or(Error::NotFound)
+    }
+}
+
+/// What a restore loaded, and where the previous base went.
+pub struct Restored {
+    pub counts: Counts,
+    pub backup: PathBuf,
+}
+
+pub struct Counts {
+    pub questions: i64,
+    pub answers: i64,
+    pub pages: i64,
+}
+
+/// Why a restore did not happen.
+#[derive(Debug)]
+pub enum Refused {
+    /// Not a serfa base, or one of a newer schema: nothing was touched.
+    Invalid(String),
+    /// The disk is full or the base busy: worth a retry later.
+    Unavailable(String),
+    /// The disk or the database failed.
+    Store(String),
+}
+
+/// No room left: a full disk (`ENOSPC`) or quota (`EDQUOT`). Worth a retry
+/// once room is made, as SQLite's own `SQLITE_FULL`.
+pub(crate) fn no_room(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded)
+        || matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+}
+
+/// A file serfa could not create or write, for a dump.
+fn io_error(e: std::io::Error) -> Error {
+    if no_room(&e) {
+        Error::Unavailable(e.to_string())
+    } else {
+        Error::Store(e.to_string())
+    }
+}
+
+/// A file serfa could not create or write, for a restore.
+fn io_refused(e: std::io::Error) -> Refused {
+    if no_room(&e) {
+        Refused::Unavailable(e.to_string())
+    } else {
+        Refused::Store(e.to_string())
+    }
+}
+
+/// A failure of the store, sorted as [`db`] sorts it.
+fn refused(e: rusqlite::Error) -> Refused {
+    match db(e) {
+        Error::Unavailable(why) => Refused::Unavailable(why),
+        other => Refused::Store(other.to_string()),
+    }
+}
+
+/// The serfa base at `file`, copied row by row into a new base at `clean`,
+/// made by this serfa's own schema with its foreign keys on. The copy is
+/// read only, and must have exactly the tables and index serfa makes: no
+/// generated column, view, trigger or other object of its own can run here.
+/// Each row is checked on the way ([`question_row`], [`answer_row`]). The
+/// new base also has this SQLite's page size.
+fn rebuild(file: &Path, clean: &Path) -> std::result::Result<Connection, Refused> {
+    let invalid = |e: rusqlite::Error| Refused::Invalid(format!("not a serfa base: {e}"));
+    // The copy is a file serfa made in its own 0700 folder (O_EXCL): the
+    // same rules as the base all the same, one name and no link.
+    not_a_link(file, "")
+        .and_then(|()| one_name(file))
+        .map_err(|e| Refused::Store(e.to_string()))?;
+    whole(file)?;
+    // Read only, from here to the end: the copy is never written, accepted
+    // or not. Older copies gain missing tables and columns during rebuild.
+    let src =
+        Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(invalid)?;
+    // Before anything reads its tables: what is defined there runs there.
+    shape(&src)?;
+    // serfa writes UTF-8; read from UTF-16, a lone surrogate would turn
+    // into another character without a word.
+    let encoding: String = src
+        .query_row("PRAGMA encoding", [], |r| r.get(0))
+        .map_err(invalid)?;
+    if encoding != "UTF-8" {
+        return Err(Refused::Invalid(format!(
+            "this copy is in {encoding}: serfa writes UTF-8"
+        )));
+    }
+    check(&src).map_err(|(why, remedy)| Refused::Invalid(format!("{why}; {remedy}")))?;
+    let new = Connection::open(clean).map_err(refused)?;
+    // The same opening as the live base: WAL, durability, foreign keys,
+    // and the migration that makes serfa's schema in this empty file.
+    // A new empty file of serfa's own: only the disk can make it fail.
+    prepare(&new).map_err(|(why, _)| Refused::Unavailable(why))?;
+    copy_rows(&src, &new)?;
+    Ok(new)
+}
+
+/// A copy in WAL mode may hold its last writes in a `-wal` file that did
+/// not come with it: restored, they would be lost without a word. Refused
+/// (header bytes 18 and 19 are 2 in WAL mode).
+fn whole(file: &Path) -> std::result::Result<(), Refused> {
+    let mut header = [0u8; 20];
+    let read =
+        std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut header));
+    if read.is_ok() && (header[18] == 2 || header[19] == 2) {
+        return Err(Refused::Invalid(
+            "this copy is in WAL mode, its last writes maybe in a -wal file that did not come with it: make it whole first (sqlite3 <copy> 'PRAGMA journal_mode=DELETE')".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The copy defines exactly the schema serfa wrote for its version.
+/// A table rebuilt by hand, a generated column, a virtual table, a view,
+/// a trigger or an index of its own is refused before anything reads it.
+fn shape(src: &Connection) -> std::result::Result<(), Refused> {
+    let objects = |conn: &Connection| -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
+        let mut stmt =
+            conn.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    };
+    let format = version(src).map_err(|(why, _)| Refused::Invalid(why))?;
+    let expected = Connection::open_in_memory()
+        .and_then(|c| {
+            c.execute_batch(SCHEMA)?;
+            if format >= 2 {
+                c.execute_batch(PAGES_SCHEMA)?;
+            }
+            if format >= 3 {
+                c.execute_batch(ANSWER_PROVENANCE_SCHEMA)?;
+            }
+            Ok(c)
+        })
+        .and_then(|c| objects(&c))
+        .map_err(|e| Refused::Store(e.to_string()))?;
+    let found = objects(src).map_err(|e| Refused::Invalid(format!("not a serfa base: {e}")))?;
+    if let Some((kind, name, _)) = found.iter().find(|o| !expected.contains(o)) {
+        return Err(Refused::Invalid(format!(
+            "this copy defines what serfa does not: {kind} {name:?}"
+        )));
+    }
+    if let Some((kind, name, _)) = expected.iter().find(|o| !found.contains(o)) {
+        return Err(Refused::Invalid(format!(
+            "not a serfa base: {kind} {name:?} is missing"
+        )));
+    }
+    Ok(())
+}
+
+/// Copies the rows, questions then answers, in the order of the list, each
+/// checked on the way, in one transaction of the new base.
+fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refused> {
+    let unreadable = |e: rusqlite::Error| Refused::Invalid(format!("unreadable row: {e}"));
+    let format = version(src).map_err(|(why, _)| Refused::Invalid(why))?;
+    // A key or a constraint the copy breaks is the copy's fault; a full
+    // disk or a busy base is not.
+    let write = |e: rusqlite::Error| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::ConstraintViolation) => {
+            Refused::Invalid(format!("this copy breaks serfa's schema: {e}"))
+        }
+        _ => refused(e),
+    };
+    let tx = new.unchecked_transaction().map_err(refused)?;
+    {
+        let mut read = src
+            .prepare("SELECT id, schema, created_at, page FROM questions ORDER BY rowid")
+            .map_err(unreadable)?;
+        let mut insert = tx
+            .prepare("INSERT INTO questions (id, schema, created_at, page) VALUES (?1, ?2, ?3, ?4)")
+            .map_err(refused)?;
+        let mut rows = read.query([]).map_err(unreadable)?;
+        while let Some(r) = rows.next().map_err(unreadable)? {
+            let id: String = r.get(0).map_err(unreadable)?;
+            let schema: String = r.get(1).map_err(unreadable)?;
+            let created_at: String = r.get(2).map_err(unreadable)?;
+            let page: Option<String> = r.get(3).map_err(unreadable)?;
+            question_row(&id, &schema, &created_at, page.as_deref())
+                .map_err(|why| Refused::Invalid(format!("question {id:?}: {why}")))?;
+            insert
+                .execute(params![id, schema, created_at, page])
+                .map_err(write)?;
+        }
+    }
+    {
+        let provenance_column = if format >= 3 {
+            "provenance"
+        } else {
+            "'unknown'"
+        };
+        let mut read = src
+            .prepare(&format!(
+                "SELECT seq, question_id, answer, comment, valid, errors, created_at, {provenance_column}
+                 FROM answers ORDER BY seq",
+            ))
+            .map_err(unreadable)?;
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO answers (seq, question_id, answer, comment, valid, errors, created_at, provenance)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(refused)?;
+        let mut rows = read.query([]).map_err(unreadable)?;
+        while let Some(r) = rows.next().map_err(unreadable)? {
+            let seq: i64 = r.get(0).map_err(unreadable)?;
+            let question_id: String = r.get(1).map_err(unreadable)?;
+            let answer: Option<String> = r.get(2).map_err(unreadable)?;
+            let comment: String = r.get(3).map_err(unreadable)?;
+            let valid: i64 = r.get(4).map_err(unreadable)?;
+            let errors: String = r.get(5).map_err(unreadable)?;
+            let created_at: String = r.get(6).map_err(unreadable)?;
+            let provenance: String = r.get(7).map_err(unreadable)?;
+            answer_row(
+                seq,
+                answer.as_deref(),
+                &comment,
+                valid,
+                &errors,
+                &created_at,
+            )
+            .map_err(|why| {
+                Refused::Invalid(format!("answer {seq} of question {question_id:?}: {why}"))
+            })?;
+            insert
+                .execute(params![
+                    seq,
+                    question_id,
+                    answer,
+                    comment,
+                    valid,
+                    errors,
+                    created_at,
+                    provenance,
+                ])
+                .map_err(write)?;
+        }
+    }
+    if format >= 2 {
+        copy_pages(src, &tx)?;
+    }
+    tx.commit().map_err(refused)
+}
+
+fn copy_pages(src: &Connection, dst: &Connection) -> std::result::Result<(), Refused> {
+    use crate::pages::{MAX_BYTES, MAX_FILES, content_type, valid_id, valid_path};
+
+    let invalid = |e: rusqlite::Error| Refused::Invalid(format!("unreadable page: {e}"));
+    let mut pages = src
+        .prepare("SELECT id, updated_at FROM standalone_pages")
+        .map_err(invalid)?;
+    let mut files = src
+        .prepare("SELECT path, length(data) FROM standalone_files WHERE page_id = ?1")
+        .map_err(invalid)?;
+    let mut read_data = src
+        .prepare("SELECT data FROM standalone_files WHERE page_id = ?1 AND path = ?2")
+        .map_err(invalid)?;
+    let mut insert = dst
+        .prepare("INSERT INTO standalone_files VALUES (?1, ?2, ?3)")
+        .map_err(refused)?;
+    let mut pages = pages.query([]).map_err(invalid)?;
+    while let Some(page) = pages.next().map_err(invalid)? {
+        let id: String = page.get(0).map_err(invalid)?;
+        let at: String = page.get(1).map_err(invalid)?;
+        let bad = |why| Refused::Invalid(format!("standalone page {id:?}: {why}"));
+        if !valid_id(&id) {
+            return Err(bad("invalid id"));
+        }
+        instant(&at).map_err(Refused::Invalid)?;
+        dst.execute(
+            "INSERT INTO standalone_pages VALUES (?1, ?2)",
+            params![id, at],
+        )
+        .map_err(refused)?;
+        let mut rows = files.query([&id]).map_err(invalid)?;
+        let (mut count, mut size, mut index) = (0usize, 0i64, false);
+        while let Some(row) = rows.next().map_err(invalid)? {
+            let path: String = row.get(0).map_err(invalid)?;
+            if !valid_path(&path) || content_type(&path).is_none() {
+                return Err(Refused::Invalid(format!(
+                    "standalone page {id:?}: invalid file {path:?}"
+                )));
+            }
+            count = count.saturating_add(1);
+            size = size.saturating_add(row.get::<_, i64>(1).map_err(invalid)?);
+            if count > MAX_FILES || size > MAX_BYTES as i64 {
+                return Err(bad("file or byte limit exceeded"));
+            }
+            let data: Vec<u8> = read_data
+                .query_row(params![id, path], |r| r.get(0))
+                .map_err(invalid)?;
+            index |= path == "index.html";
+            insert.execute(params![id, path, data]).map_err(refused)?;
+        }
+        if !index {
+            return Err(bad("missing index.html"));
+        }
+    }
+    let orphan: bool = src.query_row(
+        "SELECT EXISTS (SELECT 1 FROM standalone_files f LEFT JOIN standalone_pages p ON p.id = f.page_id WHERE p.id IS NULL)",
+        [], |r| r.get(0)
+    ).map_err(invalid)?;
+    if orphan {
+        return Err(Refused::Invalid("standalone file without a page".into()));
+    }
+    Ok(())
+}
+
+/// A question row as some version of serfa wrote it. The id and comment
+/// rules of #46 are not applied: rows older than them restore as they are,
+/// reachable as they were.
+fn question_row(
+    id: &str,
+    schema: &str,
+    created_at: &str,
+    page: Option<&str>,
+) -> std::result::Result<(), String> {
+    // SQLite's own length() and GLOB stop at the first NUL: checked here.
+    if id.is_empty() || id.contains('\0') {
+        return Err("the id is empty or holds a NUL".into());
+    }
+    // A schema serfa can compile, tolerantly: what any version accepted
+    // (Baptou's choice: a restore takes what a serfa may have written, so
+    // that the .bak of an older base restores). Not the strict check of a
+    // new question: a keyword of its own, older than that rule, passes; a
+    // schema no version ever compiled ({"type": 12}) does not, or each
+    // answer to it would fail.
+    let value: serde_json::Value =
+        serde_json::from_str(schema).map_err(|e| format!("the schema is not JSON: {e}"))?;
+    // Costed before it compiles: a compilation is unbounded, and a few KiB
+    // of $refs can take minutes and gigabytes (#58).
+    match crate::schema::cost(&value) {
+        // The crate refuses a $ref to nothing: no serfa could create it.
+        Err(reference) => {
+            return Err(format!(
+                "the schema's $ref {reference:?} names nothing in it"
+            ));
+        }
+        // Possible before #58 bounded it: kept, not compiled; each answer
+        // to it gets the verdict "not checked", as on the base in place.
+        Ok(n) if n > crate::schema::MAX_SCHEMA_COST => {}
+        Ok(_) => {
+            jsonschema::validator_for(&value)
+                .map_err(|e| format!("the schema does not compile: {e}"))?;
+        }
+    }
+    instant(created_at)?;
+    match page {
+        Some("") => Err("the page is empty".into()),
+        Some(p) if p.len() > serfa_core::MAX_PAGE_BYTES => Err(format!(
+            "the page is larger than {} bytes",
+            serfa_core::MAX_PAGE_BYTES
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The largest answer number a restored copy may hold.
+const MAX_SEQ: i64 = (1 << 32) - 1;
+
+/// An answer row as serfa writes it: its verdict and its errors agree.
+fn answer_row(
+    seq: i64,
+    answer: Option<&str>,
+    comment: &str,
+    valid: i64,
+    errors: &str,
+    created_at: &str,
+) -> std::result::Result<(), String> {
+    // AUTOINCREMENT counts from 1, one by one, across all answers: no serfa
+    // came near 2^32. A seq past the bound would leave the next answer no
+    // number (SQLITE_FULL, at every answer until the next restore).
+    if !(1..=MAX_SEQ).contains(&seq) {
+        return Err(format!("its seq {seq} is not between 1 and {MAX_SEQ}"));
+    }
+    if let Some(answer) = answer {
+        serde_json::from_str::<serde::de::IgnoredAny>(answer)
+            .map_err(|e| format!("the answer is not JSON: {e}"))?;
+    }
+    if answer.is_none() && comment.is_empty() {
+        return Err("neither an answer nor a comment".into());
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Flaw {
+        path: String,
+        message: String,
+    }
+    let errors: Vec<Flaw> = serde_json::from_str(errors)
+        .map_err(|e| format!("errors is not a list of {{path, message}}: {e}"))?;
+    match (valid, errors.is_empty()) {
+        (1, true) | (0, false) => {}
+        (0 | 1, _) => return Err("valid and errors disagree".into()),
+        _ => return Err(format!("valid is {valid}, not 0 or 1")),
+    }
+    instant(created_at)
+}
+
+/// An RFC 3339 instant, as serfa's clock writes them.
+fn instant(at: &str) -> std::result::Result<(), String> {
+    at.parse::<jiff::Timestamp>()
+        .map(drop)
+        .map_err(|_| format!("{at:?} is not an RFC 3339 instant"))
+}
+
+fn counts(conn: &Connection) -> rusqlite::Result<Counts> {
+    conn.query_row(
+        "SELECT (SELECT count(*) FROM questions), (SELECT count(*) FROM answers),
+                (SELECT count(*) FROM questions WHERE page IS NOT NULL)",
+        [],
+        |r| {
+            Ok(Counts {
+                questions: r.get(0)?,
+                answers: r.get(1)?,
+                pages: r.get(2)?,
+            })
+        },
+    )
+}
+
+/// Creates `path` empty, 0600: SQLite then writes into it, and nothing it
+/// holds is ever open to other accounts.
+fn private_empty(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map(drop)
+}
+
+/// Removes the temporary files a serfa killed mid-dump or mid-restore left
+/// in the base's folder: nobody else writes there.
+fn sweep(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if ["dump", "restore", "clean", "bak"]
+            .iter()
+            .any(|what| name.starts_with(&format!(".serfa-{what}-")))
+        {
+            forget(&entry.path());
+        }
+    }
+}
+
+/// Removes a file of serfa's own, missing or not; a failure goes to the
+/// log, and the next start sweeps what is left.
+fn forget(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => crate::log!("cannot remove {}: {e:?}", path.display()),
+    }
+}
+
+/// A file of the base's folder that does not outlive its use: `.<what>-<pid>-<n>`.
+pub struct Temp(pub PathBuf);
+
+impl Temp {
+    pub fn new(dir: &Path, what: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self(dir.join(format!(".serfa-{what}-{}-{n}.db", std::process::id())))
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut path = self.0.clone().into_os_string();
+            path.push(suffix);
+            forget(Path::new(&path));
+        }
+    }
+}
+
+/// The remedy for a base this account cannot reach.
+const RIGHTS: &str = "check that this account can read and write it and its folder";
+/// The remedy for a base SQLite cannot read.
+const DAMAGED: &str = "if it is damaged, move it aside or restore a copy";
+/// The remedy for a base another program holds.
+const LOCKED: &str = "another program holds it locked (a sqlite3 shell?): close it";
+/// The remedy for a SQLite base that is not serfa's.
+const FOREIGN: &str = "point -data at a serfa base, or move this file aside";
+/// The remedy for a symbolic link where a file of the base should be.
+const LINK: &str = "serfa does not follow symbolic links: point -data at the real file";
+
+/// The error of a statement, with its remedy: a lock held by another
+/// program is not damage.
+fn failed(e: rusqlite::Error) -> (String, &'static str) {
+    let remedy = match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => LOCKED,
+        _ => DAMAGED,
+    };
+    (e.to_string(), remedy)
+}
+
+/// Reads the base without writing to it: readable, whole (`quick_check`),
+/// of a version this serfa knows, with serfa's tables (an empty base is a
+/// new one).
+fn check(conn: &Connection) -> std::result::Result<(), (String, &'static str)> {
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(failed)?;
+    let check: String = conn
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(failed)?;
+    if check != "ok" {
+        return Err((format!("damaged base: {check}"), DAMAGED));
+    }
+    let version = version(conn)?;
+    if version > SCHEMA_VERSION {
+        return Err((
+            format!("made by a newer serfa (schema {version}, this one knows {SCHEMA_VERSION})"),
+            "upgrade serfa",
+        ));
+    }
+    let tables: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(failed)?;
+    if version == SCHEMA_VERSION || tables > 0 {
+        for shape in [
+            "SELECT id, schema, created_at, page FROM questions LIMIT 0",
+            "SELECT seq, question_id, answer, comment, valid, errors, created_at FROM answers LIMIT 0",
+        ] {
+            conn.prepare(shape)
+                .map_err(|e| (format!("not a serfa base: {e}"), FOREIGN))?;
+        }
+    }
+    if version >= 2 {
+        for shape in [
+            "SELECT id, updated_at FROM standalone_pages LIMIT 0",
+            "SELECT page_id, path, data FROM standalone_files LIMIT 0",
+        ] {
+            conn.prepare(shape)
+                .map_err(|e| (format!("not a serfa base: {e}"), FOREIGN))?;
+        }
+    }
+    if version >= 3 {
+        conn.prepare("SELECT provenance FROM answers LIMIT 0")
+            .map_err(|e| (format!("not a serfa base: {e}"), FOREIGN))?;
+    }
+    Ok(())
+}
+
+fn version(conn: &Connection) -> std::result::Result<i64, (String, &'static str)> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(failed)
+}
+
+/// Makes a checked base durable on macOS (`fullfsync`), waits for a busy
+/// base, and brings an older one to [`SCHEMA_VERSION`] in one transaction:
+/// a migration cut short leaves the base as it was.
+fn prepare(conn: &Connection) -> std::result::Result<(), (String, &'static str)> {
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(failed)?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(failed)?;
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(failed)?;
+    conn.pragma_update(None, "fullfsync", "ON")
+        .map_err(failed)?;
+    conn.pragma_update(None, "checkpoint_fullfsync", "ON")
+        .map_err(failed)?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(failed)?;
+    if version(conn)? < SCHEMA_VERSION {
+        conn.execute_batch(&format!(
+            "BEGIN; {SCHEMA} {PAGES_SCHEMA} {ANSWER_PROVENANCE_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+        ))
+        .map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// The lock file beside the base, locked for the life of the process.
+fn lock(path: &Path) -> Result<File> {
+    let name = beside(path, ".lock");
+    let file = create_private(&name)
+        .and_then(|f| restrict(&name).map(|()| f))
+        .map_err(|e| unavailable(path, &e, RIGHTS))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(unavailable(
+            path,
+            &"another serfa uses this base",
+            "stop it, or give this one another -data",
+        )),
+        Err(TryLockError::Error(e)) => Err(unavailable(path, &e, RIGHTS)),
+    }
+}
+
+/// `path` with `suffix` appended to its file name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Opens `path` for writing, creating it in 0600 if it is missing. A
+/// symbolic link is refused, dangling or not (`O_NOFOLLOW`).
+fn create_private(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Fails if `path` is a symbolic link: serfa would act on its target,
+/// and two links to one base would each get their own lock.
+fn not_a_link(path: &Path, suffix: &str) -> Result<()> {
+    let remedy = if suffix.is_empty() {
+        LINK
+    } else {
+        "serfa does not follow symbolic links: replace it with the file, or delete it while no serfa runs"
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(Error::Unavailable(format!(
+            "{}: is a symbolic link; {remedy}, then restart serfa (brew services restart serfa)",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Fails if the base has another name (a hard link): the lock is taken on
+/// a name, so a serfa on each name would both write, each to its own -wal.
+fn one_name(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.nlink() > 1 => Err(unavailable(
+            path,
+            &format!("has {} names (hard links)", m.nlink()),
+            "keep one: a serfa on each name would both write to it",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Takes group and other rights off a file, if it exists.
+fn restrict(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.permissions().mode() & 0o077 != 0 => {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A base serfa cannot serve: what, why, and what to do. A degraded serfa
+/// stays so until it restarts.
+fn unavailable(path: &Path, why: &dyn std::fmt::Display, remedy: &str) -> Error {
+    Error::Unavailable(format!(
+        "{}: {why}; {remedy}, then restart serfa (brew services restart serfa)",
+        path.display()
+    ))
+}
+
+/// A busy or full base is worth a retry later; anything else is a fault.
+fn db(e: rusqlite::Error) -> Error {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, DiskFull};
+    match e.sqlite_error_code() {
+        Some(DatabaseBusy | DatabaseLocked | DiskFull) => Error::Unavailable(e.to_string()),
+        _ => Error::Store(e.to_string()),
+    }
+}
+
+fn encode_errors(errors: &[SchemaError]) -> String {
+    let list: Vec<_> = errors
+        .iter()
+        .map(|e| serde_json::json!({"path": e.path, "message": e.message}))
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+fn decode_errors(text: &str) -> Vec<SchemaError> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(text).unwrap_or_default();
+    list.iter()
+        .map(|e| SchemaError {
+            path: e["path"].as_str().unwrap_or_default().to_owned(),
+            message: e["message"].as_str().unwrap_or_default().to_owned(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full disk or quota is worth a retry (503); anything else is a fault.
+    #[test]
+    fn no_room_is_unavailable() {
+        use std::io::{Error as Io, ErrorKind};
+        for full in [
+            Io::from(ErrorKind::StorageFull),
+            Io::from(ErrorKind::QuotaExceeded),
+            Io::from_raw_os_error(libc::ENOSPC),
+            Io::from_raw_os_error(libc::EDQUOT),
+        ] {
+            assert!(no_room(&full), "{full:?}");
+            assert!(matches!(io_refused(full), Refused::Unavailable(_)));
+        }
+        let denied = Io::from(ErrorKind::PermissionDenied);
+        assert!(!no_room(&denied));
+        assert!(matches!(io_error(denied), Error::Store(_)));
+        assert!(matches!(
+            io_error(Io::from_raw_os_error(libc::ENOSPC)),
+            Error::Unavailable(_)
+        ));
+    }
+    use rusqlite::ffi;
+
+    #[test]
+    fn a_busy_or_full_base_is_unavailable_the_rest_a_fault() {
+        let failure = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        for code in [ffi::SQLITE_BUSY, ffi::SQLITE_LOCKED, ffi::SQLITE_FULL] {
+            assert!(matches!(db(failure(code)), Error::Unavailable(_)), "{code}");
+        }
+        for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_CONSTRAINT] {
+            assert!(matches!(db(failure(code)), Error::Store(_)), "{code}");
+        }
+    }
+
+    /// A store in a folder of its own, removed with it.
+    fn a_store() -> (tempfile::TempDir, SqliteStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("serfa.db")).unwrap();
+        store
+            .insert_question(&Question {
+                id: "q".into(),
+                schema: Json("{}".into()),
+                created_at: Timestamp("2026-11-29T10:00:00Z".into()),
+                answers: Vec::new(),
+                has_page: false,
+            })
+            .unwrap();
+        (dir, store)
+    }
+
+    /// The `Store` contract: an answer is kept with its question; one for
+    /// a question that does not exist is `NotFound`.
+    #[test]
+    fn an_answer_is_kept_with_its_question() {
+        let (_dir, store) = a_store();
+        let answer = Answer {
+            answer: None,
+            comment: "kept".into(),
+            valid: true,
+            errors: Vec::new(),
+            created_at: Timestamp("2026-11-29T10:01:00Z".into()),
+            provenance: AnswerProvenance::Unknown,
+        };
+        store.append_answer("q", &answer).unwrap();
+        let answers = store.question("q").unwrap().unwrap().answers;
+        let comments: Vec<_> = answers.iter().map(|a| a.comment.as_str()).collect();
+        assert_eq!(comments, ["kept"]);
+        assert!(matches!(
+            store.append_answer("missing", &answer),
+            Err(Error::NotFound)
+        ));
+    }
+
+    /// A restore ends, and leaves its `.bak`. Bounded:
+    /// a restore that never ends fails here, in the first test binary.
+    #[test]
+    fn a_restore_ends_with_its_backup() {
+        let (dir, store) = a_store();
+        let copy = dir.path().join("copy.db");
+        std::io::copy(
+            &mut store.dump().unwrap(),
+            &mut File::create(&copy).unwrap(),
+        )
+        .unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        let restoring = store.clone();
+        std::thread::spawn(move || {
+            done.send(restoring.restore(&copy, || {}).map(|r| r.backup))
+                .unwrap();
+        });
+        let backup = ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the restore ends")
+            .unwrap();
+        assert!(backup.exists(), "{}", backup.display());
+    }
+}

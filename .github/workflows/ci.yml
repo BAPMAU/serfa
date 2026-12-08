@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Keep these check names in sync with the required contexts on main.
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Test form submissions in Chrome
+        working-directory: server/tests/browser
+        run: |
+          npm ci --include=dev --no-audit
+          npm test
+      - run: cargo test --locked
+      - run: node --test server/tests/dashboard.test.mjs
+      - run: node --test server/tests/contributing.test.mjs
+
+  rust:
+    name: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: No tracked file over 512 KB
+        run: git ls-files -z | xargs -0 -I{} find {} -size +512k | awk '{ print } END { exit (NR > 0) }'
+      - run: cargo fmt --check
+      - run: cargo build --locked
+      - run: cargo clippy --all-targets --locked -- -D warnings

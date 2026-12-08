@@ -1,0 +1,1047 @@
+//! The `serfa` command line (`docs/cli.md`): `serfa` alone, or `serfa serve`,
+//! runs the server; every other command is a client of the HTTP API of the
+//! serfa that runs, with the token read beside its database.
+
+mod admin;
+mod client;
+mod pages;
+mod prompt;
+mod text;
+mod watch;
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use client::Client;
+pub use client::Failure;
+pub(crate) use client::loopback_addr;
+
+pub const USAGE: &str = "\
+usage: serfa [serve] [--addr ADDR] [--data PATH]
+       serfa list [--json]
+       serfa show <id> [--json]
+       serfa answer <id> [<json> | -] [--comment TEXT] [--json]
+       serfa ask <id> --schema <file | -> [--page <file>] [--json]
+       serfa watch <id> [--after N] [--json]
+       serfa publish <id> <page.html> [<file or directory>…] [--json]
+       serfa pages [<prefix>] [--json]
+       serfa unpublish <id> [--json]
+       serfa dashboard
+       serfa mcp-headers
+       serfa dump <file> [--json]
+       serfa restore <file> [--json]
+       serfa --help | --version
+
+serfa alone, or serfa serve, runs the server. The other commands talk to the
+serfa that runs: --addr ADDR (or SERFA_ADDR, default 127.0.0.1:7777) and
+--data PATH (default ~/.serfa/serfa.db, whose token file they read).";
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq)]
+pub enum Invocation {
+    Serve {
+        addr: String,
+        data: PathBuf,
+    },
+    /// `--help`, `--version`: text for the standard output.
+    Print(String),
+    Command(Command),
+}
+
+/// A client command and the options common to all of them.
+#[derive(Debug, PartialEq)]
+pub struct Command {
+    pub name: Name,
+    pub addr: String,
+    pub data: PathBuf,
+    pub json: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Name {
+    List,
+    Show(String),
+    /// The value as JSON text, `-` for the standard input.
+    Answer {
+        id: String,
+        value: Option<String>,
+        comment: Option<String>,
+    },
+    /// The schema's file, `-` for the standard input; the page's file.
+    Ask {
+        id: String,
+        schema: String,
+        page: Option<PathBuf>,
+    },
+    /// Skips the first `after` answers.
+    Watch {
+        id: String,
+        after: usize,
+    },
+    Publish {
+        id: String,
+        page: PathBuf,
+        resources: Vec<PathBuf>,
+    },
+    Pages(Option<String>),
+    Unpublish(String),
+    Dashboard,
+    /// The `headersHelper` of Claude Code's MCP configuration.
+    McpHeaders,
+    Dump(PathBuf),
+    Restore(PathBuf),
+}
+
+/// The options that go with one command only.
+const COMMAND_OPTIONS: [&str; 4] = ["comment", "schema", "page", "after"];
+
+const DEFAULT_ADDR: &str = "127.0.0.1:7777";
+
+/// The `host:port` of the URL Claude Code gives a `headersHelper`
+/// (`http://127.0.0.1:7777/mcp`); the client then checks it is loopback.
+fn mcp_addr(url: &std::ffi::OsStr) -> Result<String, Failure> {
+    let url = url.to_string_lossy();
+    url.strip_prefix("http://")
+        .map(|rest| {
+            rest.split_once('/')
+                .map_or(rest, |(addr, _)| addr)
+                .to_owned()
+        })
+        .ok_or_else(|| {
+            Failure::argument(format!(
+                "CLAUDE_CODE_MCP_SERVER_URL is not an http:// URL: {}",
+                text::visible(&url, false)
+            ))
+        })
+}
+
+/// What `addr` names, as the system resolves it (`/etc/hosts`, DNS).
+pub async fn resolve(addr: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    Ok(tokio::net::lookup_host(addr).await?.collect())
+}
+
+/// The addresses `serve` listens on, `addr` resolved once by `resolve`:
+/// refused if one of them is not loopback, since `localhost` is whatever
+/// `/etc/hosts` says (#110).
+pub async fn listen_addrs(
+    addr: &str,
+    resolve: impl AsyncFnOnce(&str) -> std::io::Result<Vec<std::net::SocketAddr>>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addrs = resolve(addr).await.map_err(|e| e.to_string())?;
+    match addrs.iter().find(|a| !a.ip().is_loopback()) {
+        Some(other) => Err(format!(
+            "it names {other}, not a loopback address: write 127.0.0.1 or [::1]"
+        )),
+        None => Ok(addrs),
+    }
+}
+
+/// Whether the option `name` takes a value.
+fn valued(name: &str) -> bool {
+    matches!(name, "addr" | "data") || COMMAND_OPTIONS.contains(&name)
+}
+
+/// Whether `--json` is among the options, known before any error so that
+/// every error follows it: neither the value of an option
+/// (`--comment --json`) nor what follows `--` counts.
+fn wants_json(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => return false,
+            a if a.starts_with('-') && a.trim_start_matches('-') == "json" => return true,
+            a if a.starts_with('-') && valued(a.trim_start_matches('-')) => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The arguments as text: one that is not UTF-8 is refused (4), it
+/// cannot be a JSON value, an id or an option.
+pub fn args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<String>, Failure> {
+    let args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    let json = args.iter().any(|a| a == "--json");
+    args.into_iter()
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| Failure::invalid("an argument is not UTF-8 text".into()).json(json))
+        })
+        .collect()
+}
+
+/// Reads the arguments (without the program name). Options are `--long`,
+/// before or after the command; `-addr` style, which the brew formula and
+/// its plists used, still works. `env_addr` is `SERFA_ADDR`.
+pub fn parse(
+    args: impl IntoIterator<Item = String>,
+    env_addr: Option<String>,
+    home: PathBuf,
+) -> Result<Invocation, Failure> {
+    let args: Vec<String> = args.into_iter().collect();
+    let json = wants_json(&args);
+    let mut words = Vec::new();
+    let (mut addr, mut data, mut options_end) = (None, None, false);
+    let mut own = std::collections::BTreeMap::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        // `-` is the standard input, `-1` a negative answer.
+        let positional = options_end
+            || arg.strip_prefix('-').is_none_or(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit())
+            });
+        if positional {
+            words.push(arg);
+            continue;
+        }
+        // `--` ends the options: `serfa show -- -x`.
+        if arg == "--" {
+            options_end = true;
+            continue;
+        }
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| Failure::usage(format!("{arg} needs a value")).json(json))
+        };
+        match arg.trim_start_matches('-') {
+            "help" | "h" => return Ok(Invocation::Print(USAGE.into())),
+            "version" => return Ok(Invocation::Print(crate::VERSION.into())),
+            "addr" => addr = Some(value()?),
+            "data" => data = Some(PathBuf::from(value()?)),
+            "json" => {}
+            name => match COMMAND_OPTIONS.into_iter().find(|o| *o == name) {
+                Some(option) => {
+                    own.insert(option, value()?);
+                }
+                None => return Err(Failure::usage(format!("unknown option {arg}")).json(json)),
+            },
+        }
+    }
+    // Without HOME (launchd, a cron job) the default would be a path
+    // relative to wherever serfa runs. Read once the command is known: a
+    // wrong command says so first.
+    let data = move || match data {
+        Some(data) => Ok(data),
+        None if home.is_absolute() => Ok(home.join(".serfa").join("serfa.db")),
+        None => Err(Failure::usage("HOME is not set to a folder: give --data PATH").json(json)),
+    };
+    let mut words = words.into_iter();
+    let command = words.next();
+    let usage = |what: String| Err(Failure::usage(what).json(json));
+    let name = match command.as_deref() {
+        None | Some("serve") => {
+            if json {
+                return usage("serve does not take --json".into());
+            }
+            let addr = addr.unwrap_or_else(|| DEFAULT_ADDR.into());
+            // The `Host` guard does not keep the network out (#110).
+            if let Err(why) = client::loopback_addr(&addr) {
+                return Err(Failure::argument(format!("cannot listen on {addr}: {why}")));
+            }
+            return match words.next() {
+                Some(extra) => usage(format!("unexpected argument {extra}")),
+                None => Ok(Invocation::Serve {
+                    addr,
+                    data: data()?,
+                }),
+            };
+        }
+        Some("list") => Name::List,
+        Some("show") => match words.next() {
+            Some(id) => Name::Show(id),
+            None => return usage("show needs a question id".into()),
+        },
+        Some("answer") => {
+            let Some(id) = words.next() else {
+                return usage("answer needs a question id".into());
+            };
+            let (value, comment) = (words.next(), own.remove("comment"));
+            Name::Answer { id, value, comment }
+        }
+        Some("publish") => {
+            let (Some(id), Some(page)) = (words.next(), words.next()) else {
+                return usage("publish needs a page id and an HTML file".into());
+            };
+            Name::Publish {
+                id,
+                page: page.into(),
+                resources: words.by_ref().map(PathBuf::from).collect(),
+            }
+        }
+        Some("pages") => Name::Pages(words.next()),
+        Some("unpublish") => match words.next() {
+            Some(id) => Name::Unpublish(id),
+            None => return usage("unpublish needs a page id".into()),
+        },
+        Some("dashboard") if json => {
+            return usage("dashboard does not take --json".into());
+        }
+        Some("dashboard") => Name::Dashboard,
+        Some("mcp-headers") if json => {
+            return usage("mcp-headers does not take --json: it writes JSON".into());
+        }
+        Some("mcp-headers") => Name::McpHeaders,
+        Some(command @ ("dump" | "restore")) => match words.next() {
+            Some(file) if command == "dump" => Name::Dump(file.into()),
+            Some(file) => Name::Restore(file.into()),
+            None => return usage(format!("{command} needs a file")),
+        },
+        Some("watch") => {
+            let Some(id) = words.next() else {
+                return usage("watch needs a question id".into());
+            };
+            let after = match own.remove("after").map(|n| n.parse()) {
+                None => 0,
+                Some(Ok(n)) => n,
+                Some(Err(_)) => return usage("--after needs a whole number".into()),
+            };
+            Name::Watch { id, after }
+        }
+        Some("ask") => {
+            let Some(id) = words.next() else {
+                return usage("ask needs a question id".into());
+            };
+            let Some(schema) = own.remove("schema") else {
+                return usage("ask needs --schema <file | ->".into());
+            };
+            let page = own.remove("page").map(PathBuf::from);
+            Name::Ask { id, schema, page }
+        }
+        Some(other) => return usage(format!("unknown command {other}")),
+    };
+    if let Some(extra) = words.next() {
+        return usage(format!("unexpected argument {extra}"));
+    }
+    if let Some(option) = own.keys().next() {
+        let command = command.unwrap_or_default();
+        return usage(format!("--{option} does not go with {command}"));
+    }
+    let addr = addr
+        .or(env_addr.filter(|a| !a.is_empty()))
+        .unwrap_or_else(|| DEFAULT_ADDR.into());
+    Ok(Invocation::Command(Command {
+        name,
+        addr,
+        data: data()?,
+        json,
+    }))
+}
+
+impl Command {
+    /// Runs the command; the exit code of `docs/cli.md`.
+    pub async fn run(self) -> u8 {
+        let json = self.json;
+        match self.execute().await {
+            Ok(()) => 0,
+            Err(f) => f.json(json).report(),
+        }
+    }
+
+    async fn execute(self) -> Result<(), Failure> {
+        use std::io::IsTerminal;
+        // Nothing to send and nobody to ask: never wait for input that
+        // will not come.
+        let guided = matches!(
+            &self.name,
+            Name::Answer {
+                value: None,
+                comment: None,
+                ..
+            }
+        );
+        if guided && !std::io::stdin().is_terminal() {
+            return Err(Failure::usage(
+                "answer needs a value (JSON, or - to read it from the standard input) or --comment",
+            ));
+        }
+        let addr = match (&self.name, std::env::var_os("CLAUDE_CODE_MCP_SERVER_URL")) {
+            // The server Claude Code is about to connect to, whatever --addr says.
+            (Name::McpHeaders, Some(url)) => mcp_addr(&url)?,
+            _ => self.addr.clone(),
+        };
+        // `localhost` names 127.0.0.1 and [::1]: the CLI keeps to the one
+        // that proved itself, but Claude Code and the browser resolve it
+        // again on each connection, and may reach a squatter on the other.
+        if matches!(self.name, Name::McpHeaders | Name::Dashboard) && client::names_localhost(&addr)
+        {
+            let which = match self.name {
+                Name::McpHeaders => "the MCP URL",
+                _ => "--addr",
+            };
+            return Err(Failure::argument(format!(
+                "{addr}: write 127.0.0.1 in {which}, not localhost: localhost names two addresses, \
+                 and the one that did not prove itself may belong to another account"
+            )));
+        }
+        let numeric = matches!(
+            self.name,
+            Name::Publish { .. } | Name::Pages(_) | Name::Unpublish(_)
+        );
+        let client = Client::connect(&addr, &self.data.with_file_name("token"), numeric).await?;
+        let tz = jiff::tz::TimeZone::system();
+        match self.name {
+            Name::Publish {
+                id,
+                page,
+                resources,
+            } => pages::publish(&client, &id, &page, &resources, self.json).await,
+            Name::Pages(prefix) => pages::list(&client, prefix.as_deref(), self.json).await,
+            Name::Unpublish(id) => pages::unpublish(&client, &id, self.json).await,
+            Name::List => {
+                let body = client.get("/questions").await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(body)?));
+                }
+                out(&text::list(
+                    &client::parse_body::<Vec<text::Question>>(&body)?,
+                    &tz,
+                ))
+            }
+            Name::Show(id) => {
+                let body = client.get(&client::question_path(&id, "")).await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(body)?));
+                }
+                let page = client.has_page(&id).await?.then(|| client.page_link(&id));
+                out(&text::show(
+                    &client::parse_body::<text::Question>(&body)?,
+                    page,
+                    &tz,
+                ))
+            }
+            Name::Answer { id, value, comment } => {
+                let (value, comment) = match (value, comment) {
+                    (None, None) => {
+                        let q = client.get(&client::question_path(&id, "")).await?;
+                        let schema = client::parse_body::<text::Question>(&q)?.schema();
+                        let built = prompt::guided(&schema, &mut prompt::Terminal)
+                            .map_err(|prompt::Abandoned| Failure::interrupted("nothing sent"))?;
+                        let comment = Some(built.comment).filter(|c| !c.is_empty());
+                        (built.value, comment)
+                    }
+                    given => given,
+                };
+                let body = answer_body(value, comment)?;
+                let lost = format!("the answer may have been stored: check with serfa show {id}");
+                let path = client::question_path(&id, "/answers");
+                let stored = client
+                    .post(&path, body, &text::visible(&lost, false))
+                    .await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(stored)?));
+                }
+                let stored = client::parse_body::<text::Answer>(&stored)?;
+                out(&text::stored(&stored, &tz))?;
+                if !stored.valid() {
+                    eprintln!("{}", text::flagged(&stored));
+                }
+                Ok(())
+            }
+            Name::Watch { id, after } => watch::run(&client, &id, after, self.json).await,
+            // Printed, never passed to `open`: `ps` shows arguments to every account.
+            Name::Dashboard => out(&client.dashboard_link()),
+            Name::McpHeaders => out(&client.mcp_headers()),
+            Name::Dump(file) => {
+                let counts = admin::dump(&client, &file).await?;
+                let file = std::path::absolute(&file).unwrap_or(file);
+                if self.json {
+                    let json = serde_json::json!({
+                        "questions": counts.questions, "answers": counts.answers,
+                        "pages": counts.pages, "file": file.to_string_lossy(),
+                    });
+                    return out(&text::json_safe(&json.to_string()));
+                }
+                out(&text::visible(
+                    &format!(
+                        "dumped {} questions, {} answers, {} pages to {}",
+                        counts.questions,
+                        counts.answers,
+                        counts.pages,
+                        file.display()
+                    ),
+                    false,
+                ))
+            }
+            Name::Restore(file) => {
+                let base = read_base(&file, crate::http::MAX_RESTORE_BODY)?;
+                let lost = "the base may have been restored: check with serfa list";
+                let restored = client.post_base("/admin/restore", base, lost).await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(restored)?));
+                }
+                let r: admin::Restored = client::parse_body(&restored)?;
+                out(&text::visible(
+                    &format!(
+                        "restored {} questions, {} answers, {} pages; the previous base is in {}",
+                        r.questions, r.answers, r.pages, r.backup
+                    ),
+                    false,
+                ))
+            }
+            Name::Ask { id, schema, page } => {
+                let schema = match schema.as_str() {
+                    "-" => stdin("the schema", crate::http::MAX_QUESTION_BODY)?,
+                    file => read(
+                        std::path::Path::new(file),
+                        "the schema",
+                        crate::http::MAX_QUESTION_BODY,
+                    )?,
+                };
+                let html = page.as_deref().map(read_page).transpose()?;
+                let body = question_body(&id, &schema)?;
+                let lost =
+                    format!("the question may have been created: check with serfa show {id}");
+                let created = client
+                    .post("/questions", body, &text::visible(&lost, false))
+                    .await?;
+                let created = client::check_body(created)?;
+                if !self.json {
+                    out(&format!("created {}", text::visible(&id, false)))?;
+                }
+                let url = match html {
+                    None => None,
+                    Some(html) => {
+                        let path = client::question_path(&id, "/page");
+                        let lost =
+                            format!("the page may have been put: check with serfa show {id}");
+                        let put = async {
+                            let put = client.put_page(&path, html.into_bytes(), &lost).await?;
+                            let url = client::parse_body::<serde_json::Value>(&put)?
+                                .get("url")
+                                .cloned()
+                                .unwrap_or_default();
+                            url.as_str()
+                                .map(String::from)
+                                .ok_or_else(|| client::unexpected("PUT …/page gave no url"))
+                        };
+                        let context = format!(
+                            "{id} is created, but not its page; put it again with PUT /questions/{id}/page"
+                        );
+                        match put.await {
+                            Ok(url) => Some(url),
+                            Err(f) => {
+                                if self.json {
+                                    out(&text::json_safe(&created))?;
+                                }
+                                return Err(f.context(&text::visible(&context, false)));
+                            }
+                        }
+                    }
+                };
+                if self.json {
+                    // The page link rides along, as in GET /questions: added
+                    // to the text of the object, whatever the depth of its schema.
+                    let question = match &url {
+                        Some(url) => {
+                            let fields = created.trim_end();
+                            let fields = fields.strip_suffix('}').unwrap_or(fields);
+                            let url = serde_json::Value::from(url.as_str());
+                            format!("{fields},\"page_url\":{url}}}")
+                        }
+                        None => created,
+                    };
+                    return out(&text::json_safe(&question));
+                }
+                match url {
+                    Some(url) => out(&format!("page: {}", text::visible(&url, false))),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// `{"answer": <value>, "comment": "…"}`. The value goes as it was written,
+/// bytes included: it is only checked to be JSON, so that it cannot add a
+/// field to the body. The server judges it against the schema.
+fn answer_body(value: Option<String>, comment: Option<String>) -> Result<Vec<u8>, Failure> {
+    #[derive(serde::Serialize)]
+    struct Body<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answer: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
+    }
+    let value = match value.as_deref() {
+        Some("-") => Some(stdin("the answer", crate::http::MAX_ANSWER_BODY)?),
+        other => other.map(String::from),
+    };
+    let answer = match &value {
+        Some(text) => Some(
+            // JSON's own blanks around it are fine; any other byte is not.
+            serde_json::from_str::<&serde_json::value::RawValue>(text)
+                .map_err(|e| Failure::invalid(format!("the answer is not JSON: {e}")))?,
+        ),
+        None => None,
+    };
+    #[allow(
+        clippy::expect_used,
+        reason = "strings and JSON already parsed always serialize"
+    )]
+    let body = serde_json::to_vec(&Body { answer, comment }).expect("a body serializes");
+    Ok(body)
+}
+
+/// `{"id": "…", "schema": <schema>}`, the schema checked to be JSON only:
+/// the server judges it.
+fn question_body(id: &str, schema: &str) -> Result<Vec<u8>, Failure> {
+    #[derive(serde::Serialize)]
+    struct Body<'a> {
+        id: &'a str,
+        schema: &'a serde_json::value::RawValue,
+    }
+    // JSON's own blanks around it are fine; any other byte is not.
+    let schema = serde_json::from_str(schema)
+        .map_err(|e| Failure::invalid(format!("the schema is not JSON: {e}")))?;
+    #[allow(
+        clippy::expect_used,
+        reason = "strings and JSON already parsed always serialize"
+    )]
+    let body = serde_json::to_vec(&Body { id, schema }).expect("a body serializes");
+    // The server's limit is on the whole body, the id around the schema
+    // included: a schema just under it would still be refused.
+    let max = crate::http::MAX_QUESTION_BODY;
+    if body.len() > max {
+        return Err(Failure::invalid(format!(
+            "the question, schema and id together, is larger than the {max} bytes serfa takes"
+        )));
+    }
+    Ok(body)
+}
+
+/// The standard input, `max` bytes at most, what the server takes: `<
+/// /dev/zero` must not fill the memory, nor a text too large be sent only
+/// to be refused. `what` it holds names it in the error.
+fn stdin(what: &str, max: usize) -> Result<String, Failure> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(std::io::stdin(), (max as u64).saturating_add(1)),
+        &mut bytes,
+    )
+    .map_err(|e| Failure::invalid(format!("cannot read {what} on the standard input: {e}")))?;
+    if bytes.len() > max {
+        return Err(Failure::invalid(format!(
+            "{what} on the standard input is larger than {max} bytes"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| Failure::invalid(format!("{what} is not UTF-8 text")))
+}
+
+/// A file named in the arguments, `max` bytes at most: something else than
+/// a file, or a file that cannot be read, is a usage error (2); past `max`,
+/// or not UTF-8, it is refused (4), as the server would.
+fn read(path: &std::path::Path, what: &str, max: usize) -> Result<String, Failure> {
+    let shown = path.display();
+    let cannot = |e: std::io::Error| Failure::argument(format!("cannot read {shown}: {e}"));
+    let file = std::fs::File::open(path).map_err(cannot)?;
+    if !file.metadata().map_err(cannot)?.is_file() {
+        return Err(Failure::argument(format!("{shown} is not a file")));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, (max as u64).saturating_add(1)),
+        &mut bytes,
+    )
+    .map_err(cannot)?;
+    if bytes.len() > max {
+        return Err(Failure::invalid(format!(
+            "{shown} is larger than {max} bytes"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| Failure::invalid(format!("{what} is not UTF-8 text")))
+}
+
+/// The copy for `restore`: a file, `max` bytes at most, what the server
+/// takes, checked before a byte is read (`/dev/zero` never ends).
+fn read_base(path: &std::path::Path, max: usize) -> Result<Vec<u8>, Failure> {
+    let shown = path.display();
+    let cannot = |e: std::io::Error| Failure::argument(format!("cannot read {shown}: {e}"));
+    let file = std::fs::File::open(path).map_err(cannot)?;
+    let meta = file.metadata().map_err(cannot)?;
+    if !meta.is_file() {
+        return Err(Failure::argument(format!("{shown} is not a file")));
+    }
+    if meta.len() > max as u64 {
+        return Err(Failure::invalid(format!(
+            "{shown} is larger than {max} bytes"
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, (max as u64).saturating_add(1)),
+        &mut bytes,
+    )
+    .map_err(cannot)?;
+    Ok(bytes)
+}
+
+/// The page of `ask`, checked as the server would before the question is
+/// created: a page refused afterwards would leave the question without it.
+fn read_page(path: &std::path::Path) -> Result<String, Failure> {
+    let html = read(path, "the page", serfa_core::MAX_PAGE_BYTES)?;
+    if html.is_empty() {
+        return Err(Failure::invalid(format!("{} is empty", path.display())));
+    }
+    if crate::http::shows_nothing(&html) {
+        let message = format!("{}: {}", path.display(), crate::http::BLANK_PAGE);
+        return Err(Failure::invalid(message));
+    }
+    Ok(html)
+}
+
+/// Writes to the standard output, newline added. A closed pipe
+/// (`serfa list | head -n 1`) is not an error: whoever reads has had enough.
+fn out(text: &str) -> Result<(), Failure> {
+    let mut stdout = std::io::stdout().lock();
+    match writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => Err(Failure::output(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without HOME, the default base would be a relative path: refused.
+    #[test]
+    fn without_home_the_data_is_asked_for() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let parse = |w: &[&str]| super::parse(words(w), None, PathBuf::new());
+        assert!(matches!(parse(&["serve"]).map_err(|f| f.exit()), Err(2)));
+        assert!(matches!(parse(&["list"]).map_err(|f| f.exit()), Err(2)));
+        assert!(parse(&["serve", "--data", "/tmp/s.db"]).is_ok());
+        // A wrong command is told first.
+        let bogus = parse(&["bogus"]).err().map(|f| f.message().to_owned());
+        assert!(bogus.is_some_and(|m| m.contains("unknown command")));
+    }
+
+    fn parse(args: &str, env_addr: Option<&str>) -> Result<Invocation, u8> {
+        let args = args.split_whitespace().map(String::from);
+        super::parse(args, env_addr.map(String::from), "/home/me".into()).map_err(|f| f.exit())
+    }
+
+    fn command(name: Name, addr: &str, data: &str, json: bool) -> Invocation {
+        Invocation::Command(Command {
+            name,
+            addr: addr.into(),
+            data: data.into(),
+            json,
+        })
+    }
+
+    #[test]
+    fn serfa_alone_runs_the_server() {
+        let serve = |addr: &str, data: &str| {
+            Ok(Invocation::Serve {
+                addr: addr.into(),
+                data: data.into(),
+            })
+        };
+        let default = serve("127.0.0.1:7777", "/home/me/.serfa/serfa.db");
+        assert_eq!(parse("", None), default);
+        assert_eq!(parse("serve", None), default);
+        // SERFA_ADDR is for the client commands: the plists set no address.
+        assert_eq!(parse("", Some("127.0.0.1:1")), default);
+        assert_eq!(
+            parse("-addr 127.0.0.1:8 -data /x.db", None),
+            serve("127.0.0.1:8", "/x.db")
+        );
+        assert_eq!(
+            parse("serve --addr [::1]:8", None),
+            serve("[::1]:8", "/home/me/.serfa/serfa.db")
+        );
+        assert_eq!(parse("serve extra", None), Err(2));
+    }
+
+    /// The server listens where the CLI talks (#110): loopback only, by
+    /// the same rule; `:8`, all interfaces for the Go POC, is refused too.
+    #[test]
+    fn serve_takes_a_loopback_address_only() {
+        for ok in ["127.0.0.1:8", "[::1]:8", "localhost:8"] {
+            let serve = parse(&format!("serve --addr {ok}"), None);
+            assert!(matches!(serve, Ok(Invocation::Serve { .. })), "{ok}");
+        }
+        for no in ["0.0.0.0:8", "[::]:8", "192.0.2.1:8", ":8", "127.0.0.2:8"] {
+            assert_eq!(parse(&format!("serve --addr {no}"), None), Err(2), "{no}");
+            assert_eq!(parse(&format!("-addr {no}"), None), Err(2), "{no}");
+        }
+    }
+
+    /// What `serve` resolves is checked again: past the parser, an address
+    /// off loopback is still refused (#110).
+    #[tokio::test]
+    async fn serve_listens_on_loopback_addresses_only() {
+        for ok in ["127.0.0.1:8", "[::1]:8", "localhost:8"] {
+            let addrs = listen_addrs(ok, resolve).await.unwrap();
+            assert!(
+                !addrs.is_empty() && addrs.iter().all(|a| a.port() == 8),
+                "{ok}"
+            );
+        }
+        for no in ["0.0.0.0:8", "[::]:8", "192.0.2.1:8"] {
+            let why = listen_addrs(no, resolve).await.unwrap_err();
+            assert!(why.contains("not a loopback address"), "{no}: {why}");
+        }
+    }
+
+    #[test]
+    fn options_go_before_or_after_the_command() {
+        let show = command(Name::Show("q1".into()), "localhost:9", "/d/serfa.db", true);
+        assert_eq!(
+            parse("show q1 --json --addr localhost:9 --data /d/serfa.db", None),
+            Ok(show)
+        );
+        let show = command(Name::Show("q1".into()), "localhost:9", "/d/serfa.db", true);
+        assert_eq!(
+            parse("--json --addr localhost:9 --data /d/serfa.db show q1", None),
+            Ok(show)
+        );
+    }
+
+    #[test]
+    fn the_address_comes_from_the_option_then_the_environment() {
+        let data = "/home/me/.serfa/serfa.db";
+        assert_eq!(
+            parse("list", None),
+            Ok(command(Name::List, "127.0.0.1:7777", data, false))
+        );
+        assert_eq!(
+            parse("list", Some("[::1]:8")),
+            Ok(command(Name::List, "[::1]:8", data, false))
+        );
+        assert_eq!(
+            parse("list --addr localhost:9", Some("[::1]:8")),
+            Ok(command(Name::List, "localhost:9", data, false))
+        );
+    }
+
+    #[test]
+    fn answer_takes_a_value_a_comment_or_both() {
+        let answer = |value: Option<&str>, comment: Option<&str>| {
+            Ok(command(
+                Name::Answer {
+                    id: "q".into(),
+                    value: value.map(String::from),
+                    comment: comment.map(String::from),
+                },
+                "127.0.0.1:7777",
+                "/home/me/.serfa/serfa.db",
+                false,
+            ))
+        };
+        assert_eq!(parse("answer q {}", None), answer(Some("{}"), None));
+        assert_eq!(parse("answer q -", None), answer(Some("-"), None));
+        // A negative number is a value, not an option.
+        assert_eq!(parse("answer q -1.5", None), answer(Some("-1.5"), None));
+        assert_eq!(
+            parse("answer q --comment ok", None),
+            answer(None, Some("ok"))
+        );
+        assert_eq!(
+            parse("--comment ok answer q 3", None),
+            answer(Some("3"), Some("ok"))
+        );
+        // After --, even an option-looking value is one.
+        assert_eq!(parse("answer q -- --x", None), answer(Some("--x"), None));
+    }
+
+    #[test]
+    fn options_end_at_a_double_dash() {
+        let show = command(
+            Name::Show("-x".into()),
+            "127.0.0.1:7777",
+            "/home/me/.serfa/serfa.db",
+            true,
+        );
+        assert_eq!(parse("show --json -- -x", None), Ok(show));
+        assert_eq!(parse("show -- --json", None).map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn json_is_an_option_not_a_value() {
+        let answer = command(
+            Name::Answer {
+                id: "q".into(),
+                value: None,
+                comment: Some("--json".into()),
+            },
+            "127.0.0.1:7777",
+            "/home/me/.serfa/serfa.db",
+            false,
+        );
+        assert_eq!(parse("answer q --comment --json", None), Ok(answer));
+        assert!(!wants_json(&["show".into(), "--".into(), "--json".into()]));
+        assert!(wants_json(&["list".into(), "---json".into()]));
+        // Given twice, the last wins: `alias serfa='serfa --addr …'` can
+        // still be overridden.
+        let list = command(Name::List, ":2", "/home/me/.serfa/serfa.db", false);
+        assert_eq!(parse("list --addr :1 --addr :2", None), Ok(list));
+    }
+
+    #[test]
+    fn a_page_is_checked_before_anything_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.html");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(read_page(&empty).unwrap_err().exit(), 4);
+        let big = dir.path().join("big.html");
+        std::fs::write(&big, "x".repeat(serfa_core::MAX_PAGE_BYTES + 1)).unwrap();
+        assert_eq!(read_page(&big).unwrap_err().exit(), 4);
+        assert_eq!(read_page(&dir.path().join("none")).unwrap_err().exit(), 2);
+        // Not a file: never read, whatever it would give.
+        assert_eq!(
+            read_page(std::path::Path::new("/dev/zero"))
+                .unwrap_err()
+                .exit(),
+            2
+        );
+        let latin1 = dir.path().join("latin1.html");
+        std::fs::write(&latin1, b"caf\xe9").unwrap();
+        assert_eq!(read_page(&latin1).unwrap_err().exit(), 4);
+        let blank = dir.path().join("blank.html");
+        std::fs::write(&blank, "<title>t</title><!-- rewrite the <h1>Q</h1>").unwrap();
+        assert_eq!(read_page(&blank).unwrap_err().exit(), 4);
+    }
+
+    #[test]
+    fn a_usage_error_follows_json_wherever_it_is() {
+        let args = |a: &str| a.split_whitespace().map(String::from).collect::<Vec<_>>();
+        for line in ["--json --nope", "--nope --json", "list --json --addr"] {
+            let failure = super::parse(args(line), None, "/h".into()).unwrap_err();
+            assert!(format!("{failure:?}").contains("json: true"), "{line}");
+        }
+    }
+
+    #[test]
+    fn ask_needs_a_schema() {
+        let ask = |page: Option<&str>| {
+            Ok(command(
+                Name::Ask {
+                    id: "q".into(),
+                    schema: "-".into(),
+                    page: page.map(PathBuf::from),
+                },
+                "127.0.0.1:7777",
+                "/home/me/.serfa/serfa.db",
+                false,
+            ))
+        };
+        assert_eq!(parse("ask q --schema -", None), ask(None));
+        assert_eq!(
+            parse("--page p.html ask q --schema -", None),
+            ask(Some("p.html"))
+        );
+        for args in [
+            "ask q",
+            "ask --schema s.json",
+            "ask q --schema",
+            "list --page p",
+            "answer q 1 --schema s",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn watch_starts_after_n_answers() {
+        let watch = |after| {
+            Ok(command(
+                Name::Watch {
+                    id: "q".into(),
+                    after,
+                },
+                "127.0.0.1:7777",
+                "/home/me/.serfa/serfa.db",
+                true,
+            ))
+        };
+        assert_eq!(parse("watch q --json", None), watch(0));
+        assert_eq!(parse("watch q --after 3 --json", None), watch(3));
+        for args in [
+            "watch",
+            "watch q --after -1",
+            "watch q --after x",
+            "list --after 1",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn dump_and_restore_take_a_file() {
+        let data = "/home/me/.serfa/serfa.db";
+        let dump = command(Name::Dump("c.db".into()), "127.0.0.1:7777", data, false);
+        assert_eq!(parse("dump c.db", None), Ok(dump));
+        let restore = command(Name::Restore("c.db".into()), "127.0.0.1:7777", data, false);
+        assert_eq!(parse("restore c.db", None), Ok(restore));
+        for args in ["dump", "restore", "dump a b"] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_invocation_is_a_usage_error() {
+        // Nothing to send: never wait for input that will not come.
+        for args in ["answer", "answer q 1 2", "list --comment x"] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+        for args in [
+            "nope",
+            "show",
+            "show a b",
+            "list --nope",
+            "list --addr",
+            "serve --json",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+        assert!(matches!(parse("--version", None), Ok(Invocation::Print(_))));
+        assert!(matches!(
+            parse("list --help", None),
+            Ok(Invocation::Print(_))
+        ));
+    }
+
+    /// The arguments come as text; one that is not UTF-8 is refused (4),
+    /// in JSON only when `--json` is among them.
+    #[test]
+    fn the_arguments_are_text() {
+        use std::os::unix::ffi::OsStringExt;
+        let given = ["list", "--json"].map(std::ffi::OsString::from);
+        assert_eq!(args(given).unwrap(), ["list", "--json"]);
+        for json in [false, true] {
+            let mut given = vec![std::ffi::OsString::from_vec(b"\xff".to_vec())];
+            given.extend(json.then(|| "--json".into()));
+            let failure = args(given).unwrap_err();
+            assert_eq!(failure.exit(), 4);
+            assert!(format!("{failure:?}").contains(&format!("json: {json}")));
+        }
+    }
+
+    /// A file of exactly the limit is read whole: a page of 1 MiB is one
+    /// serfa takes.
+    #[test]
+    fn a_file_at_the_limit_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "x".repeat(serfa_core::MAX_PAGE_BYTES)).unwrap();
+        assert_eq!(read_page(&page).unwrap().len(), serfa_core::MAX_PAGE_BYTES);
+    }
+
+    /// The copy for `restore` is refused past the limit, before it is read;
+    /// at the limit, it is sent whole.
+    #[test]
+    fn a_base_is_bounded_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("copy.db");
+        std::fs::write(&base, b"12345").unwrap();
+        assert_eq!(read_base(&base, 5).unwrap(), b"12345");
+        let refused = read_base(&base, 4).unwrap_err();
+        assert_eq!(refused.exit(), 4);
+        assert!(refused.message().contains("larger than 4 bytes"));
+    }
+}

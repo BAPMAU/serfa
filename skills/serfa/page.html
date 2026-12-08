@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>serfa</title>
+<!-- Generic serfa answer page: builds a form from the question schema. Copied as is; never edited per question. -->
+<style>
+  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #1e8449; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 -apple-system, system-ui, sans-serif; color: var(--fg); max-width: 680px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .muted { color: var(--muted); }
+  .desc { margin: 8px 0 24px; white-space: pre-wrap; }
+  .field { margin: 0 0 20px; }
+  label.name { display: block; font-weight: 600; margin-bottom: 4px; }
+  .req { color: var(--bad); }
+  .help { color: var(--muted); font-size: 13px; margin: 2px 0 6px; white-space: pre-wrap; }
+  input[type=text], input[type=number], select, textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  textarea { min-height: 80px; font-family: ui-monospace, monospace; font-size: 13px; }
+  textarea.comment { font-family: inherit; font-size: inherit; }
+  .choices label { display: block; padding: 4px 0; cursor: pointer; }
+  button { font: inherit; font-weight: 600; background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer; }
+  .msg { margin-top: 14px; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; }
+  .msg.bad { background: #fdecea; color: var(--bad); }
+  .msg.ok { background: #e9f7ef; color: var(--ok); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+  .answer { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .answer pre { margin: 6px 0 0; font-size: 13px; white-space: pre-wrap; }
+  ul.list { padding: 0; list-style: none; }
+  ul.list li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main id="app"><p class="muted">Chargement…</p></main>
+<script>
+const app = document.getElementById('app');
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(k => k != null));
+  return n;
+};
+const fmt = d => new Date(d).toLocaleString('fr-FR');
+
+// Hosted by serfa at /questions/<id>/page, the page finds its question in its own URL.
+// serfa answers its own origin only (contract v2): the page works nowhere else.
+const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
+const api = location.origin;
+const id = hosted && decodeURIComponent(hosted[1]);
+// An error is {code, message, request_id, details} (docs/errors.md).
+// The message, then each faulty part (path: what), then the request id an
+// internal error is logged under: a refused answer shows why.
+const errorText = e => [
+  e?.message ?? e,
+  ...(e?.details ?? []).map(d => `${d.path || '/'} : ${d.message}`),
+  ...(e?.code === 'internal' && e?.request_id ? [`(requête ${e.request_id})`] : []),
+].join('\n');
+if (!id) app.replaceChildren(el('p', { className: 'msg bad', textContent: 'Aucune question : ouvre cette page par le lien que serfa donne.' }));
+else showForm(id).catch(err => app.replaceChildren(el('p', { className: 'msg bad',
+  textContent: err.refused ? err.message : `serfa injoignable sur ${api} : ${err.message}` })));
+
+async function showForm(id, confirmation) {
+  const res = await fetch(`${api}/questions/${encodeURIComponent(id)}`);
+  if (!res.ok) throw Object.assign(new Error(errorText((await res.json()).error)), { refused: true });
+  const q = await res.json();
+  const s = q.schema;
+  document.title = (s.title || q.id) + ' · serfa';
+
+  // A flat object schema becomes one field per property; anything else is a raw JSON textarea.
+  const isObject = s.type === 'object' && s.properties;
+  const required = new Set(s.required || []);
+  const readers = [];
+  const fields = isObject
+    ? Object.entries(s.properties).map(([name, p]) => field(name, p, required.has(name), readers))
+    : [rawField('Réponse (JSON)', s.description, readers, '')];
+  const comment = el('textarea', { className: 'comment', placeholder: 'Facultatif' });
+  const msg = el('div', { role: 'status' });
+  const send = el('button', { type: 'submit', textContent: 'Envoyer' });
+  const form = el('form', {},
+    ...fields,
+    el('div', { className: 'field' }, el('label', { className: 'name', textContent: 'Commentaire' }), comment),
+    send, msg);
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (send.disabled) return;
+    let answer;
+    try { answer = readers.length && isObject ? collect(readers) : readers[0]?.(); }
+    catch (err) { msg.className = 'msg bad'; msg.textContent = err.message; return; }
+    const body = { comment: comment.value.trim() };
+    if (answer !== undefined) body.answer = answer;
+    confirmation?.remove();
+    send.disabled = true;
+    msg.className = 'msg';
+    msg.textContent = 'Envoi en cours…';
+    let out;
+    try {
+      const r = await fetch(`${api}/questions/${encodeURIComponent(id)}/answers`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) {
+        const refusal = await r.json().catch(() => ({}));
+        msg.className = 'msg bad';
+        msg.textContent = `${r.status} · ${errorText(refusal.error) || r.statusText}`;
+        send.disabled = false;
+        return;
+      }
+      out = await r.json();
+    } catch {
+      msg.className = 'msg bad';
+      msg.textContent = 'Enregistrement incertain. Vérifie l’historique avant de renvoyer la réponse.';
+      send.disabled = false;
+      return;
+    }
+    msg.className = out.valid ? 'msg ok' : 'msg bad';
+    msg.textContent = out.valid ? 'Réponse enregistrée.' : 'Réponse enregistrée, mais non conforme au schéma :\n'
+      + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n');
+    form.replaceWith(msg);
+    const retry = el('button', { type: 'button', textContent: 'Actualiser l’historique' });
+    async function refreshHistory() {
+      retry.disabled = true;
+      try { await showForm(id, msg); }
+      catch { msg.after(retry); }
+      finally { retry.disabled = false; }
+    }
+    retry.onclick = refreshHistory;
+    await refreshHistory();
+  };
+
+  app.replaceChildren(
+    el('h1', { textContent: s.title || q.id }),
+    el('div', { className: 'muted', textContent: `${q.id} · créée le ${fmt(q.created_at)}` }),
+    s.description ? el('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
+    ...(confirmation ? [confirmation] : []), form, el('hr'),
+    el('h2', { textContent: `Réponses (${q.answers.length})` }),
+    ...q.answers.slice().reverse().map(a => el('div', { className: 'answer' },
+      el('div', { className: 'muted', textContent: fmt(a.created_at) + (a.valid === false ? ' · non conforme' : '') }),
+      a.answer !== undefined ? el('pre', { textContent: JSON.stringify(a.answer, null, 2) }) : null,
+      a.comment ? el('div', { textContent: a.comment }) : null)));
+}
+
+// Each reader returns the field's value, or undefined when left empty.
+function collect(readers) {
+  const out = {};
+  let any = false;
+  for (const read of readers) {
+    const [name, v] = read();
+    if (v !== undefined) { out[name] = v; any = true; }
+  }
+  return any ? out : undefined;
+}
+
+function field(name, p, isRequired, readers) {
+  const head = [
+    el('label', { className: 'name', textContent: p.title || name }, isRequired ? el('span', { className: 'req', textContent: ' *' }) : null),
+    p.description ? el('div', { className: 'help', textContent: p.description }) : null];
+  let input, read;
+  if (p.enum) {
+    const group = 'f_' + name;
+    input = el('div', { className: 'choices' }, ...p.enum.map(v => el('label', {},
+      el('input', { type: 'radio', name: group, value: JSON.stringify(v), checked: p.default === v }), ' ' + v)));
+    read = () => { const c = input.querySelector('input:checked'); return c ? JSON.parse(c.value) : undefined; };
+  } else if (p.type === 'boolean') {
+    input = el('select', {}, el('option', { value: '', textContent: '—' }),
+      el('option', { value: 'true', textContent: 'oui' }), el('option', { value: 'false', textContent: 'non' }));
+    read = () => input.value === '' ? undefined : input.value === 'true';
+  } else if (p.type === 'integer' || p.type === 'number') {
+    input = el('input', { type: 'number', step: p.type === 'integer' ? '1' : 'any' });
+    if (p.minimum !== undefined) input.min = p.minimum;
+    if (p.maximum !== undefined) input.max = p.maximum;
+    read = () => input.value === '' ? undefined : Number(input.value);
+  } else if (p.type === 'string') {
+    input = p.maxLength && p.maxLength <= 200 ? el('input', { type: 'text' }) : el('textarea', { className: 'comment' });
+    read = () => input.value === '' ? undefined : input.value;
+  } else {
+    return rawField(p.title || name, p.description, readers, name, isRequired);
+  }
+  readers.push(() => [name, read()]);
+  return el('div', { className: 'field' }, ...head, input);
+}
+
+// Fallback for arrays, nested objects or non-object schemas: the user types JSON.
+function rawField(label, help, readers, name, isRequired) {
+  const input = el('textarea', { placeholder: 'JSON' });
+  const read = () => {
+    if (input.value.trim() === '') return undefined;
+    try { return JSON.parse(input.value); } catch { throw new Error(`« ${label} » n’est pas du JSON valide.`); }
+  };
+  readers.push(name ? () => [name, read()] : read);
+  return el('div', { className: 'field' },
+    el('label', { className: 'name', textContent: label }, isRequired ? el('span', { className: 'req', textContent: ' *' }) : null),
+    help ? el('div', { className: 'help', textContent: help }) : null, input);
+}
+</script>
+</body>
+</html>

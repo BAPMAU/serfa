@@ -1,0 +1,16 @@
+# serfa's adapter against the jsonschema the bump brings.
+[package]
+name = "new"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../server/src/schema.rs"
+
+[dependencies]
+jsonschema = { version = "=0.63.1", default-features = false }
+referencing = "=0.63.2"
+percent-encoding = "2.3"
+serde_json = { version = "1", features = ["preserve_order"] }
+serfa-core = { path = "../../../core" }

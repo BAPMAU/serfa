@@ -1,0 +1,333 @@
+{
+  "description": "One case per line of the verdict changes accepted for jsonschema 0.60.2 to 0.63.1 (#108)",
+  "tests": [
+    {
+      "description": "#108 line 1 (0.61): `.` excludes every line terminator",
+      "schema": {
+        "pattern": "^a.b$"
+      },
+      "tests": [
+        {
+          "description": "a CR",
+          "data": "a\rb"
+        },
+        {
+          "description": "a LINE SEPARATOR",
+          "data": "a\u2028b"
+        },
+        {
+          "description": "a PARAGRAPH SEPARATOR",
+          "data": "a\u2029b"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 1 (0.61): `.` in a patternProperties key",
+      "schema": {
+        "patternProperties": {
+          "^a.b$": {}
+        },
+        "additionalProperties": false
+      },
+      "tests": [
+        {
+          "description": "a CR in a key",
+          "data": {
+            "a\rb": 1
+          }
+        }
+      ]
+    },
+    {
+      "description": "#108 line 2 (0.63): `\\d` is ASCII in a pattern with a lookaround",
+      "schema": {
+        "pattern": "^(?=.)\\d+$"
+      },
+      "tests": [
+        {
+          "description": "an ARABIC-INDIC DIGIT THREE",
+          "data": "٣"
+        },
+        {
+          "description": "a FULLWIDTH DIGIT THREE",
+          "data": "３"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 3 (0.63): `\\w` is ASCII in a pattern with a lookaround",
+      "schema": {
+        "pattern": "^(?=.)\\w+$"
+      },
+      "tests": [
+        {
+          "description": "accented letters",
+          "data": "été"
+        }
+      ]
+    },
+    {
+      "description": "#108 lines 4 and 12 (0.63): `\\s` is ECMA-262 in a pattern with a lookaround",
+      "schema": {
+        "pattern": "^(?=.)a\\sb$"
+      },
+      "tests": [
+        {
+          "description": "a NEXT LINE (line 4)",
+          "data": "a\u0085b"
+        },
+        {
+          "description": "a ZERO WIDTH NO-BREAK SPACE (line 12)",
+          "data": "a\ufeffb"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 5 (0.61): date-time wants a digit where RFC 3339 does",
+      "schema": {
+        "format": "date-time"
+      },
+      "tests": [
+        {
+          "description": "a sign in the year",
+          "data": "+026-01-01T00:00:00Z"
+        },
+        {
+          "description": "a dot in the offset",
+          "data": "2026-01-01T00:00:00+0.:00"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 6 (0.61): date wants a digit where RFC 3339 does",
+      "schema": {
+        "format": "date"
+      },
+      "tests": [
+        {
+          "description": "a slash in the year",
+          "data": "20/6-01-01"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 7 (0.62): contains evaluates no item in 2019-09",
+      "schema": {
+        "contains": {
+          "type": "string"
+        },
+        "unevaluatedItems": false
+      },
+      "tests": [
+        {
+          "description": "a string",
+          "data": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "description": "#108 line 8 (0.62): $recursiveRef goes to the outermost $recursiveAnchor",
+      "schema": {
+        "$id": "https://example.com/root",
+        "$recursiveAnchor": true,
+        "type": "object",
+        "properties": {
+          "m": {
+            "$ref": "middle"
+          }
+        },
+        "$defs": {
+          "middle": {
+            "$id": "middle",
+            "properties": {
+              "m2": {
+                "$ref": "inner"
+              }
+            }
+          },
+          "inner": {
+            "$id": "inner",
+            "$recursiveAnchor": true,
+            "properties": {
+              "m3": {
+                "$recursiveRef": "#"
+              }
+            }
+          }
+        }
+      },
+      "tests": [
+        {
+          "description": "an integer under a middle resource without $recursiveAnchor",
+          "data": {
+            "m": {
+              "m2": {
+                "m3": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "description": "#108 line 9 (0.62): contentEncoding beside an unknown media type",
+      "schema": {
+        "contentEncoding": "base64",
+        "contentMediaType": "image/png"
+      },
+      "tests": [
+        {
+          "description": "not base64",
+          "data": "%%%"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 13 (0.62): draft-06 defines no contentEncoding",
+      "schema": {
+        "contentEncoding": "base64"
+      },
+      "tests": [
+        {
+          "description": "not base64",
+          "data": "%%%"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 10 (0.63): an empty enum",
+      "schema": {
+        "enum": []
+      },
+      "tests": [
+        {
+          "description": "a number",
+          "data": 0
+        }
+      ]
+    },
+    {
+      "description": "#108 line 10 (0.63): equal members",
+      "schema": {
+        "enum": [
+          0,
+          0.0
+        ]
+      },
+      "tests": [
+        {
+          "description": "a member",
+          "data": 0
+        }
+      ]
+    },
+    {
+      "description": "#108 line 10 (0.63): repeated members",
+      "schema": {
+        "enum": [
+          "a",
+          "a",
+          "b"
+        ]
+      },
+      "tests": [
+        {
+          "description": "a member",
+          "data": "a"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 11 (0.63): a backreference to a group that did not match matches empty",
+      "schema": {
+        "pattern": "^(a)?\\1b$"
+      },
+      "tests": [
+        {
+          "description": "no a",
+          "data": "b"
+        }
+      ]
+    },
+    {
+      "description": "#108 line 14 (0.62): a schema that references itself",
+      "schema": {
+        "not": {
+          "$ref": "#"
+        }
+      },
+      "tests": [
+        {
+          "description": "a number",
+          "data": 1
+        }
+      ]
+    },
+    {
+      "description": "#108 schemas (0.63): a named backreference",
+      "schema": {
+        "pattern": "^(?<n>x)\\k<n>$"
+      },
+      "tests": [
+        {
+          "description": "twice",
+          "data": "xx"
+        }
+      ]
+    },
+    {
+      "description": "#108 schemas (0.63): $ref to the draft-07 meta-schema",
+      "schema": {
+        "$ref": "http://json-schema.org/draft-07/schema#"
+      },
+      "tests": [
+        {
+          "description": "a schema",
+          "data": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "description": "#108 schemas (0.63): $ref to the 2020-12 meta-schema",
+      "schema": {
+        "$ref": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "tests": [
+        {
+          "description": "a schema",
+          "data": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    {
+      "description": "#108 complements (0.61.1): a large bounded repetition",
+      "schema": {
+        "pattern": "^.{0,262144}$"
+      },
+      "tests": [
+        {
+          "description": "short",
+          "data": "a"
+        }
+      ]
+    },
+    {
+      "description": "#108 complements (0.61.1): a bounded repetition of a class",
+      "schema": {
+        "pattern": "[^\\p{C}]{1,2048}"
+      },
+      "tests": [
+        {
+          "description": "short",
+          "data": "a"
+        }
+      ]
+    }
+  ]
+}

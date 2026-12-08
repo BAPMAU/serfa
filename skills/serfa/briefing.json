@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "title": "Envoi des emails : sortir du chemin de la requête",
+  "description": "Choisir l'architecture d'envoi des emails ; la file et le périmètre de la v1 en découlent.",
+  "properties": {
+    "archi": { "description": "Architecture d'envoi.", "enum": ["retry", "queue", "saas"], "default": "queue" },
+    "store": { "description": "Support de la file, si archi = queue.", "enum": ["pg", "redis", "sqs"], "default": "pg" },
+    "delay": { "description": "Retard d'envoi acceptable, de 1 (instantané) à 5 (quelques heures).", "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+    "prio": { "description": "Critères d'arbitrage, du plus important au moins important.", "type": "array", "items": { "enum": ["rel", "lat", "ops", "cost"] }, "uniqueItems": true, "minItems": 4, "maxItems": 4, "default": ["rel", "lat", "ops", "cost"] },
+    "v1": { "description": "Ce qui entre dans la v1.", "type": "array", "items": { "enum": ["backoff", "dlq", "dedup", "dash"] }, "uniqueItems": true, "default": ["backoff", "dlq"] },
+    "constraints": { "description": "Une contrainte oubliée.", "type": "string" }
+  },
+  "additionalProperties": false
+}

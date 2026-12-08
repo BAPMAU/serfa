@@ -1,0 +1,5 @@
+disallowed-methods = [
+    # #79: a stream that reads through spawn_blocking is Pending on its first
+    # poll, so `now_or_never().is_none()` passes whether it waits or reads.
+    { path = "futures_util::FutureExt::now_or_never", reason = "one poll cannot tell waiting from reading: wait a bound (tokio::time::timeout)" },
+]

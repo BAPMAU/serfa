@@ -1,0 +1,8 @@
+[package]
+name = "serfa-core"
+description = "serfa domain: questions, answers, their invariants and the ports they need. No external dependency."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

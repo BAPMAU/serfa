@@ -1,0 +1,104 @@
+name: Mutation tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: core, or the whole workspace (server/ included, split in shards)
+        type: choice
+        options: [core, workspace]
+        default: core
+  # Not a required check: red, it lists survivors on the lines of the PR, judged at review.
+  pull_request:
+    branches: [main]
+    paths: ['core/src/**', 'server/src/**', '.github/workflows/mutation.yml']
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels its running campaign; manual runs never cancel each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope != 'workspace'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-mutants
+        run: time -p cargo install --locked --version 27.1.0 cargo-mutants
+      - name: Measure mutations in core
+        run: |
+          rustc --version
+          cargo mutants --version
+          time -p cargo mutants --package serfa-core --file 'core/**' \
+            --test-package serfa-core --jobs 1 --baseline run --timeout 20 \
+            --cargo-arg=--locked --output "$RUNNER_TEMP"
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-mutation-results
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore
+
+  # Mutants of server/ run here, never on a Mac where serfa is installed: a mutant
+  # that ignores --addr would reach 127.0.0.1:7777.
+  workspace:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'workspace'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-mutants
+        run: time -p cargo install --locked --version 27.1.0 cargo-mutants
+      - name: Measure mutations in the workspace
+        run: |
+          rustc --version
+          cargo mutants --version
+          time -p cargo mutants --workspace --shard ${{ matrix.shard }}/8 \
+            --jobs 1 --baseline run --cargo-arg=--locked --output "$RUNNER_TEMP"
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-mutation-results-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore
+
+  # The PR is checked out as its merge into main: HEAD^1 is main, so HEAD^1..HEAD is
+  # what the PR changes. Measured on #101: about 4 min fixed, plus 25 s per mutant of server/.
+  in-diff:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install cargo-mutants
+        run: time -p cargo install --locked --version 27.1.0 cargo-mutants
+      - name: Mutate the lines the PR changes
+        run: |
+          git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+          time -p cargo mutants --workspace --in-diff "$RUNNER_TEMP/pr.diff" \
+            --jobs 1 --baseline run --cargo-arg=--locked --output "$RUNNER_TEMP"
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in-diff-mutation-results
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore

@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    open-pull-requests-limit: 0
+    schedule:
+      interval: weekly
+    groups:
+      # referencing gives server/src/schema.rs the meta-schemas jsonschema
+      # embeds: both move together (CONTRIBUTING.md, « Monter jsonschema »).
+      jsonschema:
+        patterns:
+          - jsonschema
+          - referencing
+  - package-ecosystem: npm
+    directory: /server/tests/browser
+    open-pull-requests-limit: 0
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    open-pull-requests-limit: 0
+    schedule:
+      interval: weekly

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["core", "server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+# A handler or a use case that panics answers 500 and serfa goes on
+# (error::catch_panic, blocking): that needs unwinding, never "abort".
+panic = "unwind"
+strip = true
+lto = true
+codegen-units = 1
+# serfa is I/O bound: size over speed (8.3 MB at opt-level 3, 4.7 MB at "z").
+opt-level = "z"
+
+# Stripping proc-macro dylibs breaks them on macOS ("mis-aligned LINKEDIT").
+[profile.release.build-override]
+strip = false

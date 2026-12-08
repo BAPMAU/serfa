@@ -1,0 +1,41 @@
+[package]
+name = "serfa"
+description = "Question/answer server: ask over MCP (id + JSON Schema), answer over HTTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serfa-core = { path = "../core" }
+axum = "0.8"
+# std: catch_unwind, for a handler that panics.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hmac-sha256 = "1.1"
+# Tells a body over the limit from one cut off (already in the tree, by axum).
+http-body-util = "0.1"
+jiff = "1.0"
+jsonschema = { version = "0.63", default-features = false }
+# The 2020-12 meta-schemas jsonschema embeds (its own dependency): their keywords.
+referencing = "0.63"
+# getuid: the CLI refuses a token file another account owns.
+libc = "0.2"
+percent-encoding = "2.3"
+# The CLI is a client of the HTTP API: plain HTTP on loopback, no TLS.
+reqwest = { version = "0.13", default-features = false }
+rmcp = { version = "3.8", features = ["server", "transport-streamable-http-server"] }
+# backup: restore loads a copy into the base while the service runs.
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: a schema keeps its properties in the order the client sent them.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+# Stopping: the token that ends the events streams (already in the tree, by rmcp).
+tokio-util = "0.7"
+tar = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+scraper = { version = "0.29.0", default-features = false }
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rmcp = { version = "3.8", features = ["client", "transport-streamable-http-client-reqwest"] }
+tempfile = "3"

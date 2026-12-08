@@ -1,0 +1,300 @@
+//! serfa's adapters around `serfa-core`: SQLite storage, JSON Schema
+//! validation, the system clock, an in-process answer signal, the HTTP and
+//! MCP entry points, and the command line, a client of the HTTP API.
+
+// #11: no panic outside tests. An exception is written where it is, with
+// its reason (#[allow(..., reason = "...")]).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::arithmetic_side_effects,
+        clippy::let_underscore_must_use
+    )
+)]
+
+pub mod cli;
+pub mod error;
+pub mod http;
+pub mod json;
+pub mod log;
+pub mod mcp;
+mod pages;
+pub mod schema;
+pub mod sqlite;
+pub mod token;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::value::RawValue;
+use serfa_core::{Answer, AnswerSignal, Clock, Json, Question, Serfa, Timestamp};
+use tokio::sync::broadcast;
+
+/// `serfa -version`: `SERFA_VERSION` at build time (the brew formula sets it),
+/// else the crate version.
+pub const VERSION: &str = match option_env!("SERFA_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Everything an entry point needs: the use cases, the answer signal and the
+/// token every request must carry; the store itself, for `dump` and
+/// `restore`.
+#[derive(Clone)]
+pub struct App {
+    pub serfa: Arc<Serfa>,
+    pub answers: broadcast::Sender<String>,
+    pub token: Arc<str>,
+    /// The store itself, for `dump` and `restore`; `None` when serfa runs
+    /// degraded, its base unusable.
+    pub store: Option<sqlite::SqliteStore>,
+    /// Bumped by each restore: the `events` streams opened before it close.
+    pub restores: Arc<std::sync::atomic::AtomicU64>,
+    /// Why serfa runs degraded, if it does.
+    pub degraded: Option<Arc<str>>,
+    /// Cancelled when serfa stops: the `events` streams end, so the
+    /// graceful shutdown does not wait for them forever. MCP calls are
+    /// left to finish within the grace: cancelling the SDK cut a call
+    /// whose work was done.
+    pub stopping: tokio_util::sync::CancellationToken,
+}
+
+impl App {
+    /// Opens the database at `db`, and the token beside it (`token`, created
+    /// on first start).
+    ///
+    /// A base or a token that cannot be served (another serfa holds the
+    /// base, damaged, newer, rights, folder) does not stop serfa: it starts
+    /// degraded, every request but the loopback guard's answering
+    /// `storage_unavailable`, and its log says why and what to do. Exiting
+    /// would only have launchd restart it every 10 seconds, and clients
+    /// would see a server that does not answer instead of the cause.
+    pub fn open(db: &Path) -> Self {
+        let (answers, _) = broadcast::channel(64);
+        let mut causes = Vec::new();
+        let (store, admin): (Box<dyn serfa_core::Store>, _) = match sqlite::SqliteStore::open(db) {
+            Ok(store) => (Box::new(store.clone()), Some(store)),
+            Err(e) => {
+                causes.push(e.to_string());
+                (Box::new(Unavailable(e)), None)
+            }
+        };
+        let path = db.with_file_name("token");
+        let token = token::load_or_create(&path).unwrap_or_else(|e| {
+            causes.push(format!(
+                "{e}, then restart serfa (brew services restart serfa)"
+            ));
+            // No header can carry a line feed: no request matches it, and
+            // the degraded layer answers before the token is checked.
+            "\n".into()
+        });
+        let degraded = (!causes.is_empty()).then(|| {
+            let cause = causes.join(" | ");
+            crate::log!("serfa starts degraded: {cause:?}");
+            Arc::from(cause)
+        });
+        let serfa = Serfa::new(
+            store,
+            Box::new(schema::JsonSchema),
+            Box::new(SystemClock),
+            Box::new(Broadcast(answers.clone())),
+        );
+        Self {
+            serfa: Arc::new(serfa),
+            answers,
+            token: token.into(),
+            store: admin,
+            restores: Default::default(),
+            degraded,
+            stopping: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+
+    /// The server to hand to `axum::serve`: the router, told for each
+    /// connection the local address it arrived at (`GET /proof`).
+    pub fn service(
+        &self,
+    ) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, http::Local>
+    {
+        self.router()
+            .into_make_service_with_connect_info::<http::Local>()
+    }
+
+    /// The whole server: the dashboard at `/`, MCP at `/mcp`, the HTTP API
+    /// under `/questions`, all behind the loopback guard, then the token;
+    /// every error leaves in the format of `docs/errors.md`.
+    pub fn router(&self) -> axum::Router {
+        let mut router = http::router(self.clone())
+            .nest("/mcp", mcp::router(self.serfa.clone()))
+            .layer(axum::middleware::from_fn_with_state(
+                self.token.clone(),
+                http::authorized,
+            ));
+        if let Some(cause) = &self.degraded {
+            router = router.layer(axum::middleware::from_fn_with_state(
+                cause.clone(),
+                refuse_all,
+            ));
+        }
+        router
+            .layer(axum::middleware::from_fn(http::loopback_only))
+            .layer(axum::middleware::from_fn(error::catch_panic))
+            .layer(axum::middleware::from_fn(error::render))
+            .layer(axum::middleware::from_fn(pages::isolate))
+    }
+}
+
+/// A degraded serfa answers every request with the cause, for the log.
+async fn refuse_all(
+    axum::extract::State(cause): axum::extract::State<Arc<str>>,
+    _: axum::extract::Request,
+    _: axum::middleware::Next,
+) -> error::ApiError {
+    serfa_core::Error::Unavailable(cause.to_string()).into()
+}
+
+/// Runs a use case off the async runtime: SQLite calls block. A panic in
+/// it is an internal error, its message for the log: the request gets a
+/// 500, the server goes on.
+pub async fn blocking<T: Send + 'static>(
+    serfa: &Arc<Serfa>,
+    f: impl FnOnce(&Serfa) -> serfa_core::Result<T> + Send + 'static,
+) -> serfa_core::Result<T> {
+    let serfa = serfa.clone();
+    tokio::task::spawn_blocking(move || f(&serfa))
+        .await
+        .unwrap_or_else(|e| Err(serfa_core::Error::Store(format!("use case failed: {e}"))))
+}
+
+/// The store of a degraded serfa: every call fails with the reason the
+/// base could not be opened.
+struct Unavailable(serfa_core::Error);
+
+impl serfa_core::Store for Unavailable {
+    fn insert_question(&self, _: &Question) -> serfa_core::Result<()> {
+        Err(self.0.clone())
+    }
+    fn append_answer(&self, _: &str, _: &Answer) -> serfa_core::Result<()> {
+        Err(self.0.clone())
+    }
+    fn question(&self, _: &str) -> serfa_core::Result<Option<Question>> {
+        Err(self.0.clone())
+    }
+    fn questions(&self) -> serfa_core::Result<Vec<Question>> {
+        Err(self.0.clone())
+    }
+    fn set_page(&self, _: &str, _: &str) -> serfa_core::Result<()> {
+        Err(self.0.clone())
+    }
+    fn page(&self, _: &str) -> serfa_core::Result<Option<String>> {
+        Err(self.0.clone())
+    }
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(jiff::Timestamp::now().to_string())
+    }
+}
+
+/// Publishes the id of each question that just got an answer.
+struct Broadcast(broadcast::Sender<String>);
+
+impl AnswerSignal for Broadcast {
+    fn answer_added(&self, question_id: &str) {
+        match self.0.send(question_id.to_owned()) {
+            // Its only error: no subscriber, nobody is watching.
+            Ok(_) | Err(broadcast::error::SendError(_)) => {}
+        }
+    }
+}
+
+// ---- JSON views shared by HTTP and MCP ----
+
+#[derive(Serialize)]
+pub struct QuestionView {
+    id: String,
+    schema: Box<RawValue>,
+    created_at: String,
+    answers: Vec<AnswerView>,
+    /// Only `GET /questions` sets it: the page link, `null` without a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_url: Option<Option<String>>,
+}
+
+#[derive(Serialize)]
+pub struct AnswerView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<Box<RawValue>>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    comment: String,
+    valid: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    errors: Vec<ErrorView>,
+    created_at: String,
+    provenance: &'static str,
+}
+
+#[derive(Serialize)]
+struct ErrorView {
+    path: String,
+    message: String,
+}
+
+impl From<Question> for QuestionView {
+    fn from(q: Question) -> Self {
+        Self {
+            id: q.id,
+            schema: raw(q.schema),
+            created_at: q.created_at.0,
+            answers: q.answers.into_iter().map(AnswerView::from).collect(),
+            page_url: None,
+        }
+    }
+}
+
+impl From<Answer> for AnswerView {
+    fn from(a: Answer) -> Self {
+        Self {
+            answer: a.answer.map(raw),
+            comment: a.comment,
+            valid: a.valid,
+            errors: a
+                .errors
+                .into_iter()
+                .map(|e| ErrorView {
+                    path: e.path,
+                    message: e.message,
+                })
+                .collect(),
+            created_at: a.created_at.0,
+            provenance: a.provenance.as_str(),
+        }
+    }
+}
+
+/// Stored JSON goes out byte for byte.
+fn raw(json: Json) -> Box<RawValue> {
+    RawValue::from_string(json.0).unwrap_or_else(|_| RawValue::NULL.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A use case that panics is an internal error; the next one runs.
+    #[tokio::test]
+    async fn a_panic_in_a_use_case_is_an_internal_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::App::open(&dir.path().join("serfa.db"));
+        let r: serfa_core::Result<()> = super::blocking(&app.serfa, |_| panic!("boom")).await;
+        assert!(matches!(r, Err(serfa_core::Error::Store(_))), "{r:?}");
+        assert!(super::blocking(&app.serfa, |s| s.list()).await.is_ok());
+    }
+}
