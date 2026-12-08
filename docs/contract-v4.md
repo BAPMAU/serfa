@@ -1,52 +1,92 @@
-# Contrat v4 — Pages autonomes
+# Serfa contract v4 — Standalone pages and answer provenance
 
-Le [contrat v3](contract-v3.md) reste applicable aux questions, au dashboard, à MCP et à la preuve du serveur. Le v4 ajoute les pages autonomes et la provenance des réponses. Les pages autonomes restent en base jusqu'à leur suppression.
+[Contract v3](contract-v3.md) still applies to questions, the dashboard,
+MCP, and server proof. V4 adds standalone pages and answer provenance.
+Standalone pages stay in the database until they are deleted.
 
-## Routes HTTP
+## HTTP routes
 
-| Route | Accès | Résultat |
+| Route | Access | Result |
 |---|---|---|
-| `PUT /pages/{id}` | Bearer | Tar `application/x-tar`. Remplace atomiquement tous les fichiers. Répond `200 {"url": "..."}` avec un lien stable. |
-| `GET /pages` | Bearer | Tableau des pages, de la dernière mise à jour à la plus ancienne. Chaque entrée contient `id`, `url`, `files`, `bytes` et `updated_at`. |
-| `DELETE /pages/{id}` | Bearer | Supprime la page et ses fichiers. Répond `204`, ou `404` si elle est absente. |
-| `GET /p/<clé>/<id>/<chemin>` | Clé de la page | Sert le fichier demandé. Le chemin vide sert `index.html`. Le lien sans slash final redirige vers le lien avec slash. |
+| `PUT /pages/{id}` | Bearer | Accepts an `application/x-tar` archive. Atomically replaces all files. Returns `200 {"url": "..."}` with a stable link. |
+| `GET /pages` | Bearer | Returns pages ordered by latest update first. Each entry contains `id`, `url`, `files`, `bytes`, and `updated_at`. |
+| `DELETE /pages/{id}` | Bearer | Removes the page and its files. Returns `204`, or `404` if the page is missing. |
+| `GET /p/<key>/<id>/<path>` | Page key | Serves the requested file. An empty path serves `index.html`. A link without the trailing slash redirects to the link with the slash. |
 
-L'identifiant comporte un à quatre segments séparés par `/`, sur 128 caractères au plus. Chaque segment contient des lettres ASCII, des chiffres, `.`, `_` ou `-`. Les segments vides, `.` et `..` sont refusés.
+The ID has one to four slash-separated segments and is at most 128
+characters long. Each segment uses ASCII letters, digits, `.`, `_`, or `-`.
+Empty segments, `.`, and `..` are rejected.
 
-Le tar doit contenir `index.html` à la racine, dont le `<body>`, lu comme un navigateur, contient un élément ou du texte : un commentaire, un `<script>` ou un `<style>` non fermé qui avale la page est refusé. Seuls les fichiers ordinaires sont acceptés. Les entrées de dossier sont ignorées. Chaque chemin de fichier est unique, relatif, en UTF-8, et fait au plus 256 octets. Les segments vides, `.` et `..`, l'antislash et les caractères de contrôle sont refusés. Les extensions acceptées, qui fixent le type de contenu, sont `html`, `css`, `js`, `json`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `ico`, `woff2`, `woff`, `txt`, `csv` et `pdf`.
+The archive must contain `index.html` at its root. Its `<body>` must contain
+an element or text when parsed as a browser would parse it. A comment,
+`<script>`, or `<style>` left open and consuming the page is rejected.
+Serfa accepts only regular files and ignores directory entries. Each file
+path must be unique, relative, encoded in UTF-8, and at most 256 bytes.
+Empty segments, `.`, `..`, backslashes, and control characters are
+rejected. The extension sets the content type. Supported extensions are
+`html`, `css`, `js`, `json`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`,
+`avif`, `ico`, `woff2`, `woff`, `txt`, `csv`, and `pdf`.
 
-Une entrée invalide répond `400 request_invalid` avec son chemin dans `details`. Au-delà de 64 Mio de fichiers, 1 000 fichiers ou 68 Mio de tar sur le fil, le serveur répond `413 payload_too_large` et ferme la connexion HTTP/1. Un dépôt refusé conserve la page précédente.
+Invalid entries return `400 request_invalid` with their path in `details`.
+Above 64 MiB of files, 1,000 files, or a 68 MiB tar archive on the wire,
+Serfa returns `413 payload_too_large` and closes the HTTP/1 connection.
+A rejected upload leaves the previous page intact.
 
-Les fichiers restent dans SQLite depuis le schéma 2. `dump` les inclut et `restore` revalide les identifiants, chemins, extensions, tailles et fichiers d'entrée. Une copie plus ancienne est migrée au chargement. Les compteurs historiques de pages de `restore` concernent les pages de questions.
+SQLite has stored these files since schema version 2. `dump` includes
+them, and `restore` revalidates IDs, paths, extensions, sizes, and entry
+files. An older backup is migrated on load. The original `restore` page
+counts still refer to question pages.
 
-## Modèle de menace
+## Threat model
 
-Les pages de questions sont de confiance au sens du v3. Serfa traite les pages autonomes comme du contenu non fiable. Chaque réponse de `/p/…` porte `Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` et `Cache-Control: no-cache`.
+Question pages are trusted under the v3 contract. Serfa treats standalone
+pages as untrusted content. Every `/p/…` response includes
+`Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+`Cache-Control: no-cache`.
 
-La clé est un HMAC-SHA256 de l'identifiant sous `serfa-page:` suivi du token. Le serveur compare la clé aux HMAC des préfixes possibles avant de lire la base. Une mauvaise clé répond `401`. Une clé valide avec un fichier ou un identifiant absent répond `404`. Le lien donne accès à toute la page et reste valable tant que le token est le même. Il peut figurer dans l'historique ou être exposé à un processus qui écoute sur le port lorsque serfa est arrêté. Le journal masque les clés présentes dans le chemin.
+The key is the HMAC-SHA256 of the ID, using `serfa-page:` followed by the token
+as the HMAC key. Before reading the database, Serfa compares the key with
+the HMACs of possible ID prefixes. A wrong key returns `401`. A valid key
+with an unknown ID or file returns `404`. The link grants access to the
+entire page and stays valid while the token stays the same. It may appear
+in browser history or reach a process listening on the port while Serfa is
+stopped. The log masks keys in the path.
 
-| Surface | Traitement | Test |
+| Surface | Protection | Test |
 |---|---|---|
-| Script d'une page autonome et ressource ouverte directement | Origine opaque pour le HTML et le SVG, types fixés, `nosniff`. Le garde d'origine refuse les écritures avec `Origin: null`. | `standalone_page_is_sandboxed`, `standalone_page_types` |
-| Lien autonome | Clé par page, distincte des clés des questions et du dashboard. | `standalone_page_keys` |
-| Chemin | Décodage unique par segment, recherche exacte en base, aucune liste de répertoire. | `standalone_page_paths` |
-| Taille | 64 Mio de fichiers, 1 000 fichiers. | `standalone_page_limits` |
-| Hébergement lancé par une session ou un skill | Publication avec `serfa publish`. | `the_skill_never_serves_a_page_itself` |
-| Adresse d'écoute hors bouclage | Refusée au démarrage, avant d'écouter, sans créer ni base ni token : `127.0.0.1`, `[::1]`, ou `localhost` s'il ne résout qu'en bouclage. `0.0.0.0` et `::` sont refusés. Le garde `Host` reste contre le DNS rebinding. | `an_address_off_loopback_is_refused`, `serve_listens_on_what_it_checked` |
-| En-tête `Host` | Un seul, sous la forme `hôte` ou `hôte:port` : l'hôte vaut `localhost`, `127.0.0.1` ou `[::1]`, le port va de 1 à 65535 sans zéro en tête, la règle de la CLI. Un userinfo, un chemin, une requête, un fragment, un port vide ou non numérique, une espace ou un second `Host` répondent `403 forbidden_origin`, sur `/mcp` comme ailleurs (#131). Le garde d'origine compare l'`Origin` à ce même `Host`. Le message du refus ne recopie du `Host` reçu que 64 caractères au plus, échappés ; le journal n'en garde rien (#135). Une cible en forme absolue (`GET http://hôte/chemin`) répond `403 forbidden_origin`, même si elle nomme serfa : RFC 9112 la fait passer avant `Host`, et serfa n'est pas un proxy (#135). | `host_is_a_strict_authority`, `a_refused_host_is_cut_and_escaped`, `a_target_in_absolute_form_is_refused`, `loopback_only` |
+| Standalone page scripts and assets opened directly | HTML and SVG have an opaque origin. Content types are fixed and `nosniff` applies. The origin guard rejects writes with `Origin: null`. | `standalone_page_is_sandboxed`, `standalone_page_types` |
+| Standalone page link | A key per page, separate from question and dashboard keys. | `standalone_page_keys` |
+| Path | Decode once per segment, look up the exact path in the database, and keep directory listings disabled. | `standalone_page_paths` |
+| Size | 64 MiB of files and 1,000 files. | `standalone_page_limits` |
+| Hosting started by a session or skill | Publish through `serfa publish`. | `the_skill_never_serves_a_page_itself` |
+| Listen address outside loopback | Rejected at startup before binding or creating a database or token. Valid addresses are `127.0.0.1`, `[::1]`, and `localhost` when it resolves only to loopback. `0.0.0.0` and `::` are rejected. The `Host` guard still protects against DNS rebinding. | `an_address_off_loopback_is_refused`, `serve_listens_on_what_it_checked` |
+| `Host` header | Exactly one value of the form `host` or `host:port`. The host is `localhost`, `127.0.0.1`, or `[::1]`. As in the CLI, the port is between 1 and 65535 with no leading zero. User information, a path, query, fragment, empty or non-numeric port, space, or second `Host` header returns `403 forbidden_origin` on every route, including `/mcp` (#131). The origin guard checks `Origin` against that same `Host`. The error quotes up to 64 escaped characters of the received header. The log omits the header (#135). An absolute-form target (`GET http://host/path`) returns `403 forbidden_origin` even when it names Serfa. RFC 9112 gives the target priority over `Host` and Serfa serves only origin requests (#135). | `host_is_a_strict_authority`, `a_refused_host_is_cut_and_escaped`, `a_target_in_absolute_form_is_refused`, `loopback_only` |
 
-Les images, feuilles de styles et scripts classiques relatifs se chargent. L'origine opaque interdit l'accès au stockage de serfa. Sans CORS, elle bloque les polices, les modules et la lecture par `fetch` de ressources même voisines. Les gardes loopback et d'origine du v3 s'appliquent aussi aux nouvelles routes. Le v4 conserve les outils MCP du v3.
+Relative images, stylesheets, and classic scripts load. The opaque origin
+blocks access to Serfa's storage. Without CORS, it also blocks fonts,
+modules, and `fetch` reads, even for neighboring assets. V3's loopback and
+origin guards also apply to the new routes. V4 keeps the v3 MCP tools.
 
-## Provenance des réponses (#17)
+## Answer provenance (#17)
 
-Chaque réponse JSON contient `provenance`, le justificatif vérifié par le serveur lors de l'écriture. Le champ est visible dans MCP, dans les réponses HTTP et dans les événements SSE.
+Each JSON answer includes `provenance`, the credential the server verified
+when it stored the answer. MCP, HTTP responses, and SSE events expose this
+field.
 
-| Valeur | Justificatif |
+| Value | Credential |
 |---|---|
-| `account_token` | Le token du compte transmis en Bearer. Il prime si la clé de question est aussi valide. |
-| `question_key` | La clé de la question transmise par le cookie autorisé. |
-| `unknown` | Aucun justificatif enregistré, par exemple pour une réponse créée avant le schéma SQLite 3. |
+| `account_token` | The account token sent as Bearer. It takes priority if the question key is also valid. |
+| `question_key` | The question key sent in the authorized cookie. |
+| `unknown` | No credential was recorded, such as for an answer created before SQLite schema version 3. |
 
-Le corps de `POST /questions/{id}/answers` accepte uniquement `answer` et `comment`. Le serveur déduit la provenance de l'authentification. Le contenu de la réponse et le commentaire restent non fiables, quel que soit le justificatif. L'identité de l'auteur et l'intervention d'un humain restent indéterminées.
+The body of `POST /questions/{id}/answers` accepts only `answer` and
+`comment`. Serfa derives provenance from authentication. The answer and
+comment are still untrusted regardless of the credential. Provenance leaves
+the author's identity and any human involvement unknown.
 
-Le schéma SQLite 3 donne `unknown` aux réponses existantes. `dump` et `restore` conservent le champ et la restauration d'une sauvegarde plus ancienne applique le même défaut. `restore` reprend la provenance de la copie telle quelle : une copie retouchée avec `sqlite3` peut l'avoir changée, comme le reste de ses lignes, et seul le détenteur du token peut la recharger.
+SQLite schema version 3 assigns `unknown` to existing answers. `dump` and
+`restore` preserve the field. Restoring an older backup applies the same
+default. `restore` takes provenance from the backup as provided. A backup
+edited with `sqlite3` may contain changes to provenance or any other row
+data. Only the token holder can restore it.

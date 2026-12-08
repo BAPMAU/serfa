@@ -1,22 +1,22 @@
-# Migrer du prototype Go vers Serfa en Rust
+# Migrate from the Go prototype to Serfa in Rust
 
-Si le prototype a été installé avec Homebrew, réinstallez depuis `main` puis
-redémarrez le service.
+If you installed the prototype with Homebrew, reinstall from `main` and
+restart the service.
 
 ```sh
 brew reinstall --HEAD serfa
 brew services restart serfa
 ```
 
-Le serveur Rust démarre avec une base SQLite dans `~/.serfa/serfa.db`. Il
-n’importe pas les questions et réponses de `~/.serfa/store.json` et ne lit plus
-ce fichier : supprimez-le, ou conservez-le à part si vous avez besoin des données
-du prototype.
+The Rust server uses a SQLite database at `~/.serfa/serfa.db`. It leaves
+`~/.serfa/store.json` untouched and does not import its questions or answers.
+Keep that file separately if you need the prototype data, or remove it when
+you no longer need it.
 
-La connexion MCP configurée pour le prototype n’envoie pas le jeton requis
-par le serveur Rust. L’enregistrement local prend le dessus sur une
-configuration utilisateur. Retirez-le depuis le projet où vous l’avez créé,
-puis suivez [la configuration MCP du README](../README.md#brancher-le-mcp).
+The prototype MCP configuration predates the token required by the Rust
+server. A project-level registration takes priority over your user
+configuration. Remove the old registration from the project where it was
+created and follow the [README setup](../README.md#connect-an-mcp-client).
 
 ```sh
 claude mcp remove serfa -s local

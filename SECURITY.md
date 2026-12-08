@@ -1,43 +1,41 @@
-# Politique de sécurité
+# Security policy
 
-## Versions prises en charge
+## Supported versions
 
-Avant la première release stable, les correctifs de sécurité sont apportés à
-`main`. Utilisez le dernier build de `main` (Homebrew `--HEAD` ou compilation
-depuis les sources). Le prototype Go et les anciens builds ne reçoivent pas de
-correctifs.
+Until the first stable release, security fixes go to `main`. Use the latest
+build of `main` through Homebrew `--HEAD` or build it from source. Security
+fixes cover the current Rust build.
 
-## Signaler une vulnérabilité en privé
+## Report a vulnerability privately
 
-Une fois le signalement privé activé, ouvrez les
-[avis de sécurité du dépôt](https://github.com/BAPMAU/serfa/security/advisories)
-et choisissez **Report a vulnerability**. Si le bouton est indisponible,
-contactez le mainteneur par un canal privé dont vous disposez déjà. Gardez les
-détails confidentiels jusqu’à la coordination de la publication. Évitez de
-publier le signalement dans une issue, une discussion ou une PR.
+Open the [repository security advisories](https://github.com/BAPMAU/serfa/security/advisories)
+and choose **Report a vulnerability**. If the button is unavailable, contact
+the maintainer through a private channel you already use. Keep the details
+confidential until disclosure is coordinated. Use the private channel for the
+report and any follow-up.
 
-Indiquez la version (`serfa --version`) et le commit si connu, le système et
-les versions du navigateur ou du client MCP concernés, les étapes minimales
-avec des données fictives, le comportement observé et son impact. Expurgez les
-extraits de journaux. Omettez le jeton, les cookies, les liens avec leur clé,
-les bases et les réponses réelles.
+Include the version from `serfa --version`, the commit if known, your operating
+system, the relevant browser or MCP client version, basic reproduction steps
+with sample data, the observed behavior, and its impact. Redact log excerpts
+and omit tokens, cookies, links containing keys, databases, and real answers.
 
-## Périmètre local
+## Local access
 
-Par défaut, Serfa écoute sur `127.0.0.1` et stocke les données dans une base
-SQLite locale au compte. Le serveur n’écoute que sur le bouclage :
-`serfa serve --addr` refuse au démarrage toute adresse autre que `127.0.0.1`,
-`[::1]` ou `localhost`, `0.0.0.0` compris. Pour parler au serveur, utilisez la
-CLI : elle vérifie la preuve du serveur avant d’envoyer le jeton. Le helper
-`serfa mcp-headers` fait cette vérification à la connexion de Claude Code.
-Gardez une adresse IP de bouclage explicite dans la configuration et ouvrez les
-liens seulement pendant que votre serveur tourne sur ce port.
+By default, Serfa listens on `127.0.0.1` and stores data in a SQLite
+database owned by the account. The server accepts only loopback addresses.
+At startup, `serfa serve --addr` accepts `127.0.0.1`, `[::1]`, or `localhost`
+and rejects other values, including `0.0.0.0`.
 
-| Surface | Accès et précautions |
+Use the CLI to contact the server. It verifies the server's proof before
+sending the token. The `serfa mcp-headers` helper runs the same check when
+Claude Code connects. Configure an explicit loopback IP address and open
+links only while your server is running on that port.
+
+| Surface | Access and precautions |
 | --- | --- |
-| Liens avec une clé | Le lien de question donne accès à sa question et à ses réponses, y compris pour répondre. Le lien du tableau de bord donne accès à la liste des questions et à leurs liens. Le lien d’une page autonome ouvre cette page et ses ressources. Traitez ces liens comme des accès confidentiels, y compris dans l’historique, les captures et les journaux. |
-| Pages de questions | Leur JavaScript partage l’origine de Serfa. Il peut agir sur les questions déjà ouvertes dans ce navigateur et accéder à toutes les questions si le tableau de bord y a été ouvert. Déposez uniquement des pages de confiance. |
-| Pages HTML autonomes | Le navigateur les exécute dans un bac à sable avec une origine opaque. Elles sont isolées des pages de questions et du tableau de bord. Elles peuvent charger du contenu externe, qui reçoit les données qu’elles lui envoient. |
+| Links with keys | A question link grants access to that question, its answers, and the ability to reply. A dashboard link grants access to the question list and its links. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
+| Question pages | Their JavaScript shares Serfa's origin. It can act on questions already opened in that browser and access all questions if the dashboard has been opened. Upload pages from sources you trust. |
+| Standalone HTML pages | The browser runs them in a sandbox with an opaque origin, isolated from question pages and the dashboard. They can still load external content and send data to it. |
 
-Les limites et garanties sont détaillées dans le [contrat v3](docs/contract-v3.md#la-preuve-du-serveur-17)
-et le [contrat v4](docs/contract-v4.md#modèle-de-menace).
+See the [server proof in contract v3](docs/contract-v3.md#server-proof-17) and
+the [threat model in contract v4](docs/contract-v4.md#threat-model) for details.

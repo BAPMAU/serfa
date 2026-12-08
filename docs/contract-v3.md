@@ -1,196 +1,458 @@
-# Contrat v3 de serfa
+# Serfa contract v3
 
-Ce que serfa promet à ses clients : un agent par MCP, une page, le dashboard ou un script par HTTP. Le serveur Rust (`server/`) le respecte.
+This contract describes the guarantees Serfa makes to agents using MCP and
+to pages, the dashboard, and scripts using HTTP. The Rust server
+(`server/`) implements it.
 
-Le v3 reprend le [contrat v2](contract-v2.md) et ajoute le **dashboard** (#33, conçu par le spike #4 dans [`dashboard.md`](dashboard.md)) : une page servie à `/` qui liste toutes les questions et mène chacune à sa page. Ce qui change :
+V3 builds on [contract v2](contract-v2.md) and adds the
+[dashboard](dashboard.md) (#33, designed in prototype #4). The page at `/`
+lists all questions and links to their pages.
 
-- `GET /` sert le dashboard, sans token ni clé ;
-- une **clé du dashboard** ouvre `GET /questions`, et rien d'autre ;
-- `GET /questions` et `list_questions` rendent la plus récente en tête, et `GET /questions` donne à chaque question son `page_url`.
-- `GET /proof` permet à un client de vérifier son serveur avant de lui envoyer le token (#17).
+- `GET /` serves the dashboard without a token or key.
+- A dashboard key grants access only to `GET /questions`.
+- `GET /questions` and `list_questions` return the newest questions first.
+  `GET /questions` also includes a `page_url` for each question.
+- `GET /proof` lets a client verify the server before sending its token (#17).
 
-Le token, la clé et le lien d'une page, et les origines sont ceux du v2. La CLI ([`cli.md`](cli.md)) y ajoute `POST /questions`, qui crée une question comme l'outil MCP `create_question`, et deux routes d'administration, `GET /admin/dump` et `POST /admin/restore`, pour `serfa dump` et `serfa restore`.
+V3 keeps v2's token, question key, page link, and origin rules. The
+[CLI](cli.md) adds `POST /questions`, which creates a question like the MCP
+tool `create_question`, and two administration routes. `serfa dump` uses
+`GET /admin/dump` and `serfa restore` uses `POST /admin/restore`.
 
-## Le dashboard
+## Dashboard
 
 ```mermaid
 sequenceDiagram
   participant T as Terminal
-  participant N as Navigateur
+  participant N as Browser
   participant S as serfa
-  T-->>N: http://127.0.0.1:7777/#key=<clé du dashboard> (serfa dashboard, #34)
-  N->>S: GET / (le fragment reste dans le navigateur)
-  S-->>N: 200, la page, sans aucune donnée
-  N->>N: clé rangée en localStorage, fragment effacé de l'adresse
-  N->>S: GET /questions (Authorization: Bearer <clé du dashboard>)
-  S-->>N: 200, la plus récente en tête, chacune avec page_url
-  N->>S: clic sur une ligne : GET /questions/{id}/page?key=… (v2)
+  T-->>N: http://127.0.0.1:7777/#key=<dashboard key> (serfa dashboard, #34)
+  N->>S: GET / (the fragment stays in the browser)
+  S-->>N: 200, page without data
+  N->>N: Save the key in localStorage and remove the fragment
+  N->>S: GET /questions (Authorization: Bearer <dashboard key>)
+  S-->>N: 200, newest first, with page_url for each question
+  N->>S: On row click, GET /questions/{id}/page?key=… (v2)
 ```
 
-- **La page** est du HTML embarqué dans le binaire. Elle ne porte aucune donnée : avec `GET /proof`, c'est la seule route ouverte sans token ni clé. Le `Host` reste vérifié (`403` hors loopback).
-- **La clé du dashboard** : HMAC-SHA256 du message vide sous le token, en hexadécimal, soit la clé de l'id vide. Aucune question n'a l'id vide (le cœur le refuse), donc aucune clé de page ne lui est égale. Elle reste valable après un redémarrage, tant que le token ne change pas.
-- **Le lien** : `http://<hôte>/#key=<clé>`. Le fragment ne part jamais vers le serveur ni dans un `Referer`. La page range la clé dans le `localStorage` de son origine, port compris, puis efface le fragment. Un lien collé dans un onglet déjà ouvert sur `/` recharge la page.
-- **L'envoi** : `Authorization: Bearer <clé du dashboard>`, sur `GET /questions` seulement (query string comprise). En elle-même, elle n'ouvre ni une question seule, ni une page, ni ses événements, ni `/mcp`, ni `PUT …/page`, et elle ne vaut rien en cookie. Rien ne part automatiquement : le dashboard n'ouvre aucune surface CSRF.
-- **Ce qu'elle donne** : `GET /questions` rend le `page_url` de chaque question, donc la clé de chaque question qui a une page. Le lien de page pose le cookie qui ouvre `POST …/answers`. Qui détient la clé du dashboard lit donc toutes les questions et peut répondre à toutes celles qui ont une page. Il ne peut ni créer une question, ni déposer une page, ni passer par `/mcp`.
-- **Un `401`** efface la clé rangée, et la page demande le lien de `serfa dashboard`.
-- **Contenu non fiable** (#17) : l'id, le titre et tout ce que porte une question viennent de clients non fiables. Le dashboard les écrit par `textContent`, jamais en HTML.
-- **Ce qu'elle étend : ce qu'une page lit.** Le script d'une page de question est servi sur la même origine. Il lit donc `serfa_dashboard_key` dans le `localStorage`, et par `GET /questions` les clés de toutes les questions. En v2, une page n'atteignait que les questions dont ce navigateur avait déjà ouvert la page, par leurs cookies `HttpOnly` qu'elle ne lit pas mais que le navigateur joint. Une fois le dashboard ouvert dans ce navigateur, une page atteint toutes les questions. Le choix reste celui du v2 : les pages sont de confiance, écrites par le porteur du token, qui échappe tout texte venu d'ailleurs et épingle ses scripts tiers par SRI.
+- **Page.** The binary embeds the dashboard HTML. It contains no question
+  data. Only the dashboard and `GET /proof` are open without a token or
+  key. Serfa still checks `Host` and returns `403` for a non-loopback host.
+- **Dashboard key.** The hexadecimal HMAC-SHA256 of the empty message,
+  using the token as the HMAC key. This is the key for an empty ID, which
+  the core rejects for questions, so a question key cannot match it.
+  The dashboard key survives restarts while the token stays the same.
+- **Link.** `http://<host>/#key=<key>`. The fragment stays in the browser
+  and is omitted from `Referer`. The page saves the key to its origin's
+  `localStorage`, including the port, and removes the fragment. Pasting
+  a link into a tab already open at `/` reloads the page.
+- **Sending the key.** The page sends `Authorization: Bearer <dashboard key>`
+  only on `GET /questions`, including with a query string. The key alone
+  grants no access to individual questions, pages, events, `/mcp`, or
+  `PUT …/page`. It has no effect as a cookie. The browser does not send the
+  key automatically, so the dashboard exposes no CSRF surface of its own.
+- **What the key grants.** `GET /questions` returns each question's
+  `page_url`, so anyone with the dashboard key can read every question and
+  get the key for each question with a page. A page link sets the cookie
+  that enables `POST …/answers`. Creating questions, uploading pages, and
+  using `/mcp` still require the account token.
+- **A `401` response.** The page clears the stored key and asks for the link
+  from `serfa dashboard`.
+- **Untrusted content (#17).** Question IDs, titles, and other data come
+  from untrusted clients. The dashboard renders them through `textContent`.
+- **What a question page can read.** Its script runs on the same origin and
+  can read `serfa_dashboard_key` from `localStorage`, then get every
+  question key through `GET /questions`. In v2, a page could reach only
+  questions whose pages the browser had opened. The browser sent their
+  `HttpOnly` cookies even though the script could not read them. Once the
+  dashboard has been opened in that browser, a question page can reach all
+  questions. As in v2, pages are trusted. The token holder writes them,
+  escapes text from other sources, and pins third-party scripts with SRI.
 
-## Modèle de menace (#17)
+## Threat model (#17)
 
-serfa tourne en local, sur un Mac qui peut avoir plusieurs comptes, et reçoit des réponses de n'importe qui. Aucun site web, aucun autre compte et aucun contenu ne doit pouvoir lire les données du compte, écrire à sa place, ni tromper l'agent qui les lit.
+Serfa runs locally on a Mac with potentially several accounts and accepts
+answers from anyone who has access to a question. Web pages, other accounts,
+and untrusted content must be unable to read the account's data, write on
+its behalf, or mislead the agent reading it.
 
-**De confiance** :
-- le compte qui fait tourner serfa, et tout ce qui tient son token : ses agents par MCP, ses scripts, la CLI. Un agent est de confiance pour ce qu'il fait du token, pas pour ce qu'il écrit : un texte qu'il a lu peut l'avoir piégé, et ses `title` et `description` sont du contenu comme un autre (plus bas) ;
-- les pages que le porteur du token dépose : elles partagent l'origine de serfa (v2). L'agent qui les écrit y échappe tout texte venu d'ailleurs ;
-- le navigateur de ce compte, qui garde la clé du dashboard et les cookies des pages. Le lien du dashboard ne se donne pas : il lit toutes les questions.
+**Trusted parties**
 
-**Pas de confiance** :
-- **les autres comptes de la machine** : ils joignent le loopback, lisent les lignes de commande (`ps`), lisent tout fichier ouvert aux autres, et peuvent écouter un port libre ;
-- **tout site web** ouvert dans le navigateur : il envoie des requêtes à `127.0.0.1` (formulaires, `fetch` sans CORS, DNS rebinding) ;
-- **qui tient le lien d'une page** : il lit cette question et y répond. Une réponse n'est pas forcément écrite par un humain ;
-- **le contenu** : les réponses et les commentaires, mais aussi l'id, le `title` et la `description` d'un schéma. Tout ce qui l'affiche à un humain l'échappe : le dashboard et les pages du skill par `textContent`, la CLI par `\u{…}` ([`cli.md`](cli.md#contenu-non-fiable-17)), le journal par l'échappement de ses chemins.
+- The account running Serfa and anything that holds its token, including
+  its MCP agents, scripts, and CLI. An agent is trusted to handle the
+  token. Treat its output, including schema `title` and `description`,
+  as untrusted content because inputs it read may have misled it.
+- Pages uploaded by the token holder. They share Serfa's origin as in v2.
+  The agent that writes them escapes text from other sources.
+- The account's browser, which stores the dashboard key and question page
+  cookies. Keep the dashboard link private because it reads every question.
 
-**Hors du modèle** : l'administrateur de la machine ; un programme qui tourne sous le même compte, qui lit le token comme serfa ; le fournisseur du modèle, qui voit ce que voit l'agent.
+**Untrusted parties and content**
 
-### L'inventaire de #17
+- Other machine accounts can connect to loopback, read command lines with
+  `ps`, read files open to other accounts, and listen on an unused port.
+- Any website open in the browser can send requests to `127.0.0.1` using
+  forms, `fetch` without CORS, or DNS rebinding.
+- A person or process with a question link can read and answer that
+  question. Treat the author of an answer as unknown.
+- Answers, comments, question IDs, and schema `title` and `description`
+  are untrusted. Every interface that shows them to a person escapes
+  them. The dashboard and skill pages use `textContent`, the CLI uses
+  `\u{…}` (see [Untrusted content](cli.md#untrusted-content-17)), and the
+  log escapes request paths.
 
-| Ligne | Traitement | Test |
+The machine administrator, programs running under the same account that
+can read the token, and the model provider that sees the agent's context
+are outside this threat model.
+
+### Threat inventory (#17)
+
+| Surface | Protection | Test |
 |---|---|---|
-| `Host` vérifié sur toutes les routes | `403` hors loopback, `/` et `/mcp` compris (v2) | `go_poc_defects`, `loopback_only` |
-| CSRF des écritures | token ou clé de page ; un `Origin`, s'il est présent, doit être celui de serfa, `null` compris (v2). La CLI et les scripts n'en envoient pas | `go_poc_defects` |
-| CORS | aucun en-tête CORS, pour aucune origine (v2) | `no_cors`, `go_poc_defects` |
-| Local Network Access de Chrome | quand l'utilisateur laisse une page publique joindre le loopback, ses requêtes arrivent comme celles de tout site : sans token, avec une `Origin` étrangère, donc `401` ou `403`, et sans CORS, rien de lisible | `go_poc_defects`, `no_cors` |
-| Fichiers en 0600, dossier en 0700 | [Le stockage](#le-stockage-11-17) | `go_poc_defects`, `storage` |
-| Authentification sur le loopback | le token par compte (v2, #12) | `go_poc_defects`, `token` |
-| XSS du dashboard | `textContent`, jamais de HTML (#33) | `dashboard` |
-| Séquences ANSI et OSC dans la CLI | échappées, en texte comme en `--json` ([`cli.md`](cli.md#contenu-non-fiable-17)) | `untrusted_content_is_escaped`, `cli::text` |
-| `title` et `description` du schéma | du contenu comme un autre : échappés partout où un humain les lit | `untrusted_content_is_escaped`, `dashboard` |
-| `$ref` et `$schema` sans fichier ni réseau | [Les schémas](#les-schémas-11) | `go_poc_defects`, `schema_validation` |
-| Messages sans état du système de fichiers | un fichier existant, absent, illisible, qui n'est pas du JSON ou un dossier : le même refus | `go_poc_defects` |
-| Fichiers de travail du skill dans `/tmp/serfa` | un dossier par question, créé par `mktemp -d` pour le seul compte (0700, #57) | |
-| Repli du skill sans serfa, page servie sur le loopback | retiré : sans serfa, l'agent pose la question dans le chat (#72) | `the_skill_never_serves_a_page_itself` |
-| Préfixe Homebrew réservé au premier compte | écarté : c'est le modèle de Homebrew, et les données de serfa n'y vivent pas (`~/.serfa`). Un second compte qui lance le binaire d'un autre lui fait confiance, comme pour tout outil de Homebrew | |
-| Port squatté par un autre compte, `[::1]` compris | le client vérifie le serveur avant d'envoyer le token ([La preuve du serveur](#la-preuve-du-serveur-17)) ; le skill ne l'envoie que par la CLI, ou par un `curl` juste après `serfa list` (#68) ; reste exposé un lien ouvert dans le navigateur pendant le squat | `proof`, `a_squatter_never_gets_the_token` |
-| Journal `var/log/serfa.log` lisible par tous | refermé en 0600 au démarrage ; passé 10 Mio, copié dans `serfa.log.1` (0600) puis vidé ([Le processus](#le-processus-11)) | `the_log_is_private_and_bounded` |
-| Provenance d'une réponse, visible par l'agent | justificatif vérifié lors de l'écriture, voir le [contrat v4](contract-v4.md#provenance-des-réponses-17) | `answer_provenance_comes_from_the_verified_credential` |
-| Quotas et limite de débit | à décider (points ouverts) | |
+| `Host` on every route | Non-loopback hosts return `403`, including on `/` and `/mcp` (v2). | `go_poc_defects`, `loopback_only` |
+| CSRF on writes | A token or question key is required. If `Origin` is present, it must be Serfa's origin. `null` is rejected (v2). The CLI and scripts omit the header. | `go_poc_defects` |
+| CORS | Serfa sends no CORS headers (v2). | `no_cors`, `go_poc_defects` |
+| Chrome Local Network Access | When the user allows a public page to reach loopback, the requests still lack a token and have a foreign `Origin`, so they receive `401` or `403`. No CORS headers let the page read the response. | `go_poc_defects`, `no_cors` |
+| File mode 0600 and directory mode 0700 | [Storage](#storage-11-17). | `go_poc_defects`, `storage` |
+| Loopback authentication | A per-account token (v2, #12). | `go_poc_defects`, `token` |
+| Dashboard XSS | Insert content as text through `textContent` (#33). | `dashboard` |
+| ANSI and OSC sequences in the CLI | Escape sequences in text and `--json`. See [Untrusted content](cli.md#untrusted-content-17). | `untrusted_content_is_escaped`, `cli::text` |
+| Schema `title` and `description` | Escape them wherever a person can read them. | `untrusted_content_is_escaped`, `dashboard` |
+| File and network access through `$ref` or `$schema` | [Schemas](#schemas-11). | `go_poc_defects`, `schema_validation` |
+| File system state in error messages | Files that are present, missing, unreadable, invalid JSON, or directories all get the same refusal. | `go_poc_defects` |
+| Skill working files in a shared temporary location | `mktemp -d` creates a separate directory for each question in mode 0700 (#57). | |
+| Skill fallback that hosted pages on loopback | The fallback was removed. If Serfa is unavailable, the agent asks in chat (#72). | `the_skill_never_serves_a_page_itself` |
+| Homebrew prefix restricted to the first account | This is Homebrew's model. Serfa stores data in `~/.serfa`. An account running another account's Homebrew binary trusts it like any other Homebrew tool. | |
+| Port occupied by another account, including `[::1]` | The client checks [server proof](#server-proof-17) before sending the token. The skill uses the CLI or runs `curl` just after `serfa list` (#68). A link opened while the other account controls the port is still exposed. | `proof`, `a_squatter_never_gets_the_token` |
+| `var/log/serfa.log` readable by all accounts | Restore mode 0600 at startup. Above 10 MiB, copy it to `serfa.log.1` in mode 0600 and truncate it. See [Process](#process-11). | `the_log_is_private_and_bounded` |
+| Answer provenance visible to the agent | The server records the credential verified at write time. See [contract v4](contract-v4.md#answer-provenance-17). | `answer_provenance_comes_from_the_verified_credential` |
+| Quotas and rate limiting | Open questions. | |
 
-Les tests sont dans `server/tests/contract.rs`, sauf `untrusted_content_is_escaped` et `a_squatter_never_gets_the_token`, dans `server/tests/cli.rs`, `the_skill_never_serves_a_page_itself`, dans `server/tests/skill.rs`, et `cli::text`, dans `server/src/cli/text.rs`. Les quatre défauts du POC Go (DNS rebinding, CSRF suivi d'une injection de prompt, un schéma qui lit les fichiers, un store lisible par les autres comptes et ouvert sans authentification) sont rejoués tels quels par `go_poc_defects`.
+Most tests are in `server/tests/contract.rs`. The exceptions are
+`untrusted_content_is_escaped` and `a_squatter_never_gets_the_token` in
+`server/tests/cli.rs`, `the_skill_never_serves_a_page_itself` in
+`server/tests/skill.rs`, and `cli::text` in `server/src/cli/text.rs`.
+`go_poc_defects` replays four specific defects from the Go prototype.
+It covers DNS rebinding, CSRF followed by prompt injection, a schema that
+reads files, and a store readable by other accounts and open without
+authentication.
 
-## La preuve du serveur (#17)
+## Server proof (#17)
 
-Un autre compte du Mac peut écouter `127.0.0.1:7777` pendant que serfa est arrêté, par exemple à l'ouverture de sa session, avant celle du compte de serfa. Un client qui lui enverrait le token lui ouvrirait tout. Avant de l'envoyer, le client demande donc au serveur de prouver qu'il le tient :
+Another account can listen on `127.0.0.1:7777` while Serfa is stopped,
+such as when that account logs in first. Sending the token to that server
+would grant it full access. The client asks the server to prove it holds
+the token before sending it.
 
-1. Le client tire 32 octets au hasard, en hexadécimal : le défi.
-2. `GET /proof?challenge=<défi>`, sans token. serfa répond `200 {"proof": "<preuve>"}`, où la preuve est HMAC-SHA256 du défi, d'une espace et de l'adresse locale de la connexion (`<défi> 127.0.0.1:7777`), sous la clé `serfa-proof:` suivie du token, en hexadécimal.
-3. Le client calcule la même preuve depuis son fichier `token` et l'adresse qu'il a jointe. Si elle est égale, il envoie ses requêtes avec le token, toutes vers cette adresse : `localhost` en désigne deux, `127.0.0.1` et `[::1]`, et la CLI s'en tient à celle qui a prouvé. Sinon, il s'arrête sans avoir envoyé le token, et sans montrer ce que le serveur a dit.
+1. The client generates a challenge from 32 random bytes, encoded in
+   hexadecimal.
+2. It sends `GET /proof?challenge=<challenge>` without a token. Serfa
+   returns `200 {"proof": "<proof>"}`. The proof is the hexadecimal
+   HMAC-SHA256 of the challenge, a space, and the local address of the
+   connection (`<challenge> 127.0.0.1:7777`). The HMAC key is
+   `serfa-proof:` followed by the token.
+3. The client computes the same proof from its `token` file and the
+   address it reached. If the proofs match, it sends all authenticated
+   requests to that address. `localhost` can resolve to `127.0.0.1` and
+   `[::1]`, and the CLI uses the address that provided the proof.
+   If verification fails, the client stops before sending the token
+   or showing the server's reply.
 
-- **Pourquoi l'adresse** : sans elle, la preuve se relaierait. Un squatteur sur `[::1]:7777`, pendant que serfa écoute `127.0.0.1:7777`, passerait le défi à serfa et rendrait sa preuve à un client qui dit `localhost`. Avec elle, serfa prouve pour `127.0.0.1:7777`, et le client, qui a joint `[::1]:7777`, refuse. Il en va de même pour un relais sur un autre port.
-- **Ce que la preuve ne livre pas** : rien sur le token, puisque le défi change à chaque fois. Ni la clé d'une question, qui est un HMAC sous le token lui-même et non sous `serfa-proof:` suivi du token : aucun défi ne donne la clé d'un id, même ancien.
-- **Qui vérifie** : la CLI, avant chaque commande, `serfa dashboard` comprise ([`cli.md`](cli.md)). L'agent passe par `serfa mcp-headers`, le `headersHelper` de Claude Code, lancé à chaque connexion MCP : il vérifie, puis donne l'en-tête `Authorization`. Le MCP se branche par `claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$(brew --prefix)/opt/serfa/bin/serfa mcp-headers\"}"`, et le token ne passe plus en argument de commande ni dans `~/.claude.json`. Un script qui appelle `curl` vérifie d'abord par une commande serfa (`serfa list > /dev/null`).
-- **Un serveur sans preuve** : un serfa plus ancien que la CLI répond `401` à `/proof`, comme à toute route inconnue sans token ; il ne se distingue pas d'un squatteur, et la CLI conseille `brew services restart serfa`. Un serfa dégradé répond `503` sans preuve : la CLI sort aussi en `7`, en disant que, si c'est serfa, son journal dit pourquoi.
-- **Une IP, jamais `localhost`**, pour ce que serfa ne joint pas lui-même. `localhost` désigne `127.0.0.1` et `[::1]`, et serfa n'écoute que sur la première : un autre compte peut tenir l'autre pendant que serfa tourne. La CLI s'en tient à l'adresse qui a prouvé, mais Claude Code et le navigateur résolvent `localhost` à chaque connexion. `serfa mcp-headers` refuse donc une URL MCP en `localhost`, et `serfa dashboard` une adresse en `localhost` (code `2`), en demandant `127.0.0.1`.
-- **Ce qui reste exposé** :
-  - un navigateur qui ouvre un lien de serfa pendant qu'un squatteur tient le port lui donne ce que l'origine garde, la clé du dashboard et les cookies des pages. Un lien de page écrit avec `localhost` (`serfa show`, `serfa ask` lancés avec `--addr localhost:…`) peut y mener même pendant que serfa tourne ;
-  - l'en-tête MCP vit toute une session : Claude Code lance `serfa mcp-headers` à la connexion, puis le garde. Avec une URL en IP, un squatteur ne prend le port que si serfa s'arrête pendant la session ; la requête MCP suivante lui porte alors le token ;
-  - un MCP branché par `--header`, comme avant #17, marche toujours, mais sans vérification : le rebrancher par `claude mcp add-json` (README). Un client MCP autre que Claude Code, sans `headersHelper`, envoie aussi son en-tête sans vérifier.
+- **Why the address matters.** A proof for `127.0.0.1:7777` cannot verify
+  the end of a connection at `[::1]:7777` or at another port. This prevents
+  another process from relaying the challenge to the real server and
+  returning its proof.
+- **Why the token and page keys stay private.** The challenge changes
+  with every request. Page keys use an HMAC directly under the token,
+  so this proof cannot produce a question key.
+- **Who verifies.** The [CLI](cli.md) verifies before every command,
+  including `serfa dashboard`. Claude Code runs `serfa mcp-headers` as its
+  `headersHelper` at every MCP connection. The helper verifies the server
+  and then supplies `Authorization`. Register the server with
+  `claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$(brew --prefix)/opt/serfa/bin/serfa mcp-headers\"}"`.
+  The helper keeps the token out of command arguments and `~/.claude.json`.
+  Before using `curl`, verify the server through a CLI command such as
+  `serfa list > /dev/null`.
+- **Servers without a proof.** A version of Serfa older than the CLI
+  returns `401` on `/proof`, like any unknown route without a token. The
+  CLI cannot distinguish it from another process and suggests
+  `brew services restart serfa`. A degraded server returns `503` without
+  a proof. The CLI exits with `7` and points to the log for the cause.
+- **Use an explicit IP for connections that Serfa does not make itself.**
+  In this version, Serfa binds `127.0.0.1` by default and another account
+  may be listening on `[::1]`. The CLI sticks to the verified address.
+  Claude Code and the browser resolve `localhost` on each connection.
+  `serfa mcp-headers` rejects an MCP URL with `localhost`.
+  `serfa dashboard` rejects that address with exit code `2`. Both direct
+  the user to `127.0.0.1`.
+- **Remaining exposure**
+  - When the browser opens a Serfa link and another account owns the port,
+    that process can receive the origin's dashboard key and page cookies.
+    A page link using `localhost`, such as one from `serfa show` or
+    `serfa ask` run with `--addr localhost:…`, can reach it even while
+    Serfa is running.
+  - Claude Code runs the helper at connection time and keeps the header
+    for the MCP session. If Serfa stops and another process takes the
+    port during that session, the next request can send it the token
+    even with a literal IP.
+  - An MCP registration made with `--header` still works without
+    verifying the server. Re-register it with `claude mcp add-json` as
+    shown in the README. Other MCP clients without a `headersHelper`
+    also send their header without verifying the server.
 
-## Modèle
+## Data model
 
-Celui du [v1](contract-v1.md#modèle). `GET /questions` ajoute à chaque question :
+V3 keeps the [v1 data model](contract-v1.md#data-model).
+`GET /questions` adds a field to each question.
 
-| Champ | Type | Sens |
+| Field | Type | Meaning |
 |---|---|---|
-| `page_url` | chaîne ou `null` | le lien à clé de sa page, le même que celui que renvoie `PUT /questions/{id}/page` ; `null` sans page |
+| `page_url` | String or `null` | The page link with its key, as returned by `PUT /questions/{id}/page`. Without a page, the value is `null`. |
 
-`page_url` n'apparaît que dans `GET /questions` : ni `GET /questions/{id}`, ni les outils MCP ne le portent.
+Only `GET /questions` includes `page_url`. The individual question
+endpoint and MCP tools omit it.
 
-### Les entrées (#11)
+### Inputs (#11)
 
-- **L'id** d'une nouvelle question : 1 à 128 caractères parmi les lettres ASCII, les chiffres, `.`, `_` et `-`, sans être `.` ni `..`. Il passe tel quel dans une URL, sans encodage, et aucun caractère Unicode ne s'y fait passer pour un autre (restent les confusions de l'ASCII, `l` et `1`, `O` et `0`). Les questions créées avant cette règle gardent leur id.
-- **Le corps d'une réponse** est un objet JSON qui ne porte que `answer` et `comment`, tous deux facultatifs, 1 Mio au plus. `answer: null` vaut absent. Un champ inconnu (`anwser`), un champ en double (à n'importe quelle profondeur de `answer` : serfa la garde telle qu'envoyée et la valide telle que lue, les deux doivent dire la même chose), du contenu après l'objet, de l'UTF-8 invalide ou un surrogate isolé (`"\ud800"`) sont refusés.
-- **Le commentaire** : une chaîne (`null` est refusé) de 64 Kio au plus, sans caractère de contrôle ASCII (U+0000 à U+001F, et DEL) sauf la tabulation et les sauts de ligne (`\n`, `\r`). Un `\r` seul réécrirait une ligne dans un terminal : la CLI l'échappera, comme tout contrôle C0 hors `\n` (`cli.md`, #17), et le journal de serfa écrit tout texte échappé. Les contrôles C1 et bidirectionnels passent aussi : la CLI les échappera à l'affichage.
+- **New question IDs.** Use 1 to 128 ASCII letters, digits, or the
+  characters `.`, `_`, and `-`. The IDs `.` and `..` are reserved. These
+  IDs can appear in URLs without encoding and avoid Unicode lookalikes.
+  ASCII lookalikes such as `l` and `1`, or `O` and `0`, are still possible.
+  Questions created before this rule keep their IDs.
+- **Answer body.** A JSON object up to 1 MiB with only `answer` and
+  `comment`, both optional. `answer: null` counts as absent. Serfa rejects
+  unknown fields such as `anwser`, duplicate members at any depth inside
+  `answer`, trailing content, invalid UTF-8, and lone surrogates such as
+  `"\ud800"`. It stores `answer` exactly as sent and validates the parsed
+  value, so the two must agree.
+- **Comment.** A string of up to 64 KiB. `null` is rejected. Tabs and line
+  breaks (`\n` and `\r`) are the only ASCII controls allowed. A lone
+  `\r` would overwrite a terminal line, so the CLI escapes it and other
+  C0 controls except `\n`. The log escapes all text. The CLI also escapes
+  allowed C1 and bidirectional controls when displaying them (see
+  [Untrusted content](cli.md#untrusted-content-17)).
+- **Depth.** `answer` and `schema` can nest at most 64 arrays or objects
+  over both HTTP and MCP (`serfa_core::MAX_JSON_DEPTH`). A client reading
+  `GET /questions` adds several levels around them. Many parsers stop at
+  128, so half that limit leaves room.
 
-- **La profondeur** : `answer` et `schema` imbriquent au plus 64 tableaux ou objets (`serfa_core::MAX_JSON_DEPTH`), par HTTP comme par MCP. Un client qui lit `GET /questions` en ajoute quelques-uns autour, et beaucoup de parseurs s'arrêtent à 128 : la moitié laisse de la marge.
+Invalid input returns `request_invalid`. When the request body can be
+read, `details` points to the field with a JSON Pointer, such as `/id`,
+`/comment`, `/anwser`, `/answer`, or `/schema`. An oversized body returns
+`payload_too_large` and Serfa closes the connection after responding.
 
-Chaque refus est un `request_invalid`, dont `details` désigne le champ par un JSON Pointer (`/id`, `/comment`, `/anwser`, `/answer`, `/schema`), sauf quand le corps entier est illisible ; un corps trop gros est un `payload_too_large`, et serfa ferme la connexion après sa réponse.
+### Schemas (#11)
 
-### Les schémas (#11)
+- **Format.** Serfa checks `format` for every draft, including `email`,
+  `date`, `date-time`, `uri`, `uuid`, and `ipv4`. The 2019-09 and 2020-12
+  drafts allow it to be an annotation, while agents expect a check when
+  they specify `format: email`. The validator ignores unknown formats.
+- **Unknown keywords.** For 2020-12, a typo such as `properites`,
+  `requird`, or `minSize` returns `schema_invalid` at any depth.
+  `details` gives the path, such as `/schema/properties/b/minSize`.
+  Serfa accepts standard annotations such as `title`, `description`,
+  `default`, `examples`, `$comment`, and `deprecated`, plus agent-defined
+  keys beginning with `x-`. Serfa rejects `false`, which no answer could
+  satisfy. Schemas declaring another draft in `$schema`, such as
+  draft-07 or 2019-09, are checked against that draft's meta-schema and
+  may accept misspelled keywords.
+- **Schema errors.** `details` includes paths for invalid values and
+  unknown keywords, such as `/schema/properties/a/type` for
+  `"type": "strng"`. Rejections and answer verdicts return up to 100
+  errors.
+- **Schema cost.** Checking a value can visit up to 100,000 subschemas.
+  Each `$ref`, `$dynamicRef`, or `$recursiveRef` is counted at its
+  target, whether it points to a JSON Pointer, `$anchor`,
+  `$dynamicAnchor`, or `$id`. Serfa computes the cost before compilation,
+  since compiling a costly schema could use gigabytes. An unresolved
+  reference is rejected with “names nothing in the schema”. A reference
+  to a bundled meta-schema has a fixed cost. The walk stops at a depth
+  of 512, including references, to bound its stack. A nested object
+  can take several levels, and a chain of about 100 simple references
+  can already exceed the limit. The limit applies to every path.
+  Two references to the same target are counted twice. A chain of
+  `allOf: [{$ref: x}, {$ref: x}]` doubles at every step and returns
+  `schema_invalid` (“too costly to check”). A cycle counts once
+  because its recursion follows the value, which is depth-limited.
+- **Draft.** Serfa follows `$schema`. For 2020-12, both `http` and
+  `https` are accepted, with or without a trailing `#`. Without
+  `$schema`, Serfa selects 2020-12 explicitly so an upgrade to the
+  validator's default cannot change a question's meaning.
+- **Answer verdict.** Serfa computes and stores the verdict when the
+  answer arrives. It checks later answers with the running validator.
+  A validator update may change the result of a borderline `format`
+  or `pattern` for later answers. A question created by an older
+  version can have a schema that now fails to compile, such as
+  one referencing a file, or is too costly. Serfa still stores each
+  answer with `valid: false`, “not checked”, and the reason.
+- **Reference resolution.** `$ref` and `$schema` resolve within the
+  schema or to JSON Schema meta-schemas bundled in the binary, such
+  as `https://json-schema.org/draft/2020-12/schema`. There is no file
+  or network resolution ([ADR 0001](adr/0001-reecriture-rust.md)).
+- **Patterns.** `pattern` follows ECMA-262, including lookahead,
+  through `fancy-regex`. Backtracking is limited to one million
+  steps per pattern and value. Reaching the limit counts as a
+  mismatch and returns `valid: false` with “pattern too costly to
+  check on this value”. This is a per-value limit. Many long strings
+  checked against costly patterns can take a few seconds within
+  the 1 MiB request body limit.
+- **Numbers.** Integers are exact up to 2^64. Decimal `multipleOf` is
+  exact, so `0.07` is a multiple of `0.01`. Above 2^64, integer
+  comparisons use floating point.
 
-- **`format` est toujours vérifié** (email, date, date-time, uri, uuid, ipv4…), quel que soit le draft, alors que 2019-09 et 2020-12 en font une simple annotation : un agent qui écrit `format: email` attend une vérification. Un format que le validateur ne connaît pas est ignoré.
-- **Les mots-clés inconnus sont refusés** en 2020-12 (Baptou) : une faute de frappe (`properites`, `requird`, `minSize`), à n'importe quelle profondeur, refuse la question en `schema_invalid`, et `details` donne son chemin (`/schema/properties/b/minSize`). Les annotations standards passent (`title`, `description`, `default`, `examples`, `$comment`, `deprecated`…), ainsi que toute clé en `x-`, laissée à l'agent. `false`, qu'aucune réponse ne respecte, est refusé. Un schéma qui déclare un autre `$schema` (draft-07, 2019-09) n'est contrôlé que par son propre méta-schéma : ses fautes de frappe passent encore.
-- **Les erreurs d'un schéma** gardent leur chemin dans `details`, une faute de valeur comme un mot-clé inconnu (`/schema/properties/a/type` pour `"type": "strng"`). Un refus, comme un verdict, en liste 100 au plus.
-- **Le coût d'un schéma est borné** : vérifier une valeur ne peut pas parcourir plus de 100 000 sous-schémas, chaque référence remplacée par sa cible (`$ref`, `$dynamicRef`, `$recursiveRef`, qu'elles visent un pointeur, une `$anchor`, une `$dynamicAnchor` ou un `$id`). Le coût est compté avant que le validateur ne compile le schéma : sa compilation d'un schéma coûteux prendrait des gigaoctets. Une référence qui ne vise rien dans le schéma est refusée (« names nothing in the schema »), sauf vers un méta-schéma embarqué, de coût fixe. Le parcours s'arrête à 512 niveaux d'imbrication, références suivies comprises, ce qui borne aussi sa pile : un objet imbriqué compte pour plusieurs niveaux, et une chaîne d'une centaine de `$ref` simples est déjà refusée comme trop coûteuse. La borne n'a pas de chemin de contournement. Une cible appelée deux fois au même endroit compte deux fois : une chaîne de `allOf: [{$ref: x}, {$ref: x}]` double à chaque maillon, et la question est refusée en `schema_invalid` (« too costly to check »). Un cycle compte une fois, puisque sa récursion suit la valeur, bornée par la profondeur.
-- **Le draft** suit le `$schema` du schéma (2020-12 s'écrit en `http` ou `https`, avec ou sans `#`) ; sans `$schema`, c'est 2020-12, fixé par serfa plutôt que laissé au défaut du crate : une mise à jour du validateur ne change pas le sens d'une question.
-- **Le verdict d'une réponse** est calculé à son arrivée et gardé tel quel. Une réponse plus tardive est jugée par le validateur du serfa qui tourne alors : une mise à jour du crate peut juger autrement un `format` ou un `pattern` limite, jamais une réponse déjà reçue. Une question créée par un serfa plus ancien, dont le schéma ne compile plus (un `$ref` vers un fichier) ou dépasse le coût borné, garde ses réponses : chacune est enregistrée en `valid: false`, avec « not checked » et la raison, jamais un `500`.
-- **Les `$ref` et `$schema`** ne se résolvent que dans le schéma lui-même, ou vers les méta-schémas de JSON Schema embarqués dans le binaire (`https://json-schema.org/draft/2020-12/schema` et ceux des autres drafts) : aucun fichier, aucun réseau (ADR 0001).
-- **Les `pattern`** suivent ECMA-262 (lookahead compris), par `fancy-regex`, dont le retour arrière est borné à un million de pas, pour chaque `pattern` et chaque valeur. Une valeur qui atteint la borne est comptée comme ne correspondant pas : `valid: false`, avec « pattern too costly to check on this value ». La borne ne vaut pas pour toute la réponse : beaucoup de chaînes longues sous des `pattern` coûteux peuvent prendre quelques secondes, dans la limite d'un corps de 1 Mio.
-- **Les nombres** sont exacts jusqu'à 2^64 pour les entiers, et `multipleOf` décimal est juste (`0.07` est un multiple de `0.01`). Au-delà de 2^64, les entiers sont comparés en flottant.
+### Storage (#11, #17)
 
-### Le stockage (#11, #17)
+- **Files.** The database (`serfa.db`, `-wal`, `-shm`, `.lock`) and
+  token are created with mode 0600 directly. At startup, Serfa restores
+  mode 0600 on any of these files readable by other accounts. When
+  Serfa creates the directory, it uses mode 0700. A directory that
+  already exists, such as a custom `-data` location, keeps its
+  permissions because it can contain other files. Only Serfa's
+  files are tightened.
+- **Symbolic links.** Serfa refuses symbolic links at these paths.
+  Following them could change another target's permissions or create
+  a database elsewhere. Two links to one database would also get
+  separate locks. Serfa starts in degraded mode and tells the user
+  to use the real file.
+- **One server per database.** Serfa holds `serfa.db.lock` next to the
+  database while running. The lock protects a path. Serfa rejects
+  a database with multiple hard links, since each named instance
+  would write to its own `-wal` file.
+- **Unavailable database or token.** Causes include another Serfa or
+  process holding the database, an invalid or damaged database, a
+  SQLite database with no Serfa tables, a database from a newer
+  version, missing permissions or directory, a symbolic link, or an
+  unreadable or invalid token. Serfa checks the database through a
+  read-only connection before writing. A rejected database and its
+  `-wal` file are left as they were. Serfa starts in degraded mode.
+  Every request that passes the loopback guard returns
+  `503 storage_unavailable`, including `/mcp`. The log gives the path,
+  cause, and remedy. Fix the cause and restart with
+  `brew services restart serfa` to exit degraded mode.
+- **SQL schema version.** This contract uses version 1 in
+  `PRAGMA user_version`. An older database is upgraded in one
+  transaction. An interrupted migration leaves the database unchanged.
+- **Durability.** `synchronous=FULL`, `fullfsync`, and
+  `checkpoint_fullfsync` protect an accepted answer against power
+  loss on macOS. A write waits up to 5 seconds for a busy database
+  before returning `storage_unavailable`.
 
-- **Les fichiers** de la base (`serfa.db`, `-wal`, `-shm`, `.lock`) et le token sont créés en 0600, sans passer par 0644. Un fichier trouvé lisible par d'autres comptes est refermé en 0600 au démarrage. Le dossier est en 0700 quand serfa le crée ; un dossier qui existe déjà (un `-data` choisi à la main) garde ses droits, puisque d'autres fichiers peuvent y vivre : seuls ceux de serfa sont refermés.
-- **Aucun lien symbolique n'est suivi** à la place d'un de ces fichiers : serfa agirait sur sa cible (ses droits refermés, une base créée ailleurs), et deux liens vers une base auraient chacun leur verrou. serfa démarre dégradé, et son journal dit de viser le vrai fichier.
-- **Un seul serfa par base** : `serfa.db.lock`, à côté de la base, est verrouillé tant que serfa tourne. Le verrou porte sur un nom : une base qui a plusieurs noms (liens physiques) est refusée, car un serfa sur chaque nom écrirait chacun dans son `-wal`.
-- **Une base ou un token que serfa ne peut pas servir** ne l'arrêtent pas : base tenue par un autre serfa ou verrouillée par un autre programme, qui n'est pas une base, endommagée, une base SQLite sans les tables de serfa, faite par un serfa plus récent, droits ou dossier qui manquent, lien symbolique, token illisible ou invalide. serfa vérifie une base par une connexion en lecture seule avant d'y écrire quoi que ce soit : une base refusée ressort telle qu'elle était, son `-wal` compris. serfa démarre en mode dégradé : toute requête qui passe le garde loopback répond `503 storage_unavailable`, `/mcp` compris. Son journal dit le chemin, la cause et le remède. Un serfa dégradé le reste jusqu'à son redémarrage (`brew services restart serfa`), une fois la cause corrigée.
-- **La version du schéma SQL** est dans `PRAGMA user_version` (1 aujourd'hui). Une base plus ancienne est mise à jour en une transaction : une migration coupée laisse la base telle qu'elle était.
-- **La durabilité** : `synchronous=FULL`, `fullfsync` et `checkpoint_fullfsync`, pour qu'une réponse acceptée survive à une coupure de courant sous macOS. Une écriture attend une base occupée 5 secondes, puis répond `storage_unavailable`.
+### Process (#11)
 
-### Le processus (#11)
+- **Missing `HOME`.** With launchd or cron, the default database
+  path could become relative to the current directory. Serfa exits
+  with `2` and asks for `--data PATH`.
+- **Port already in use or invalid address.** Serfa exits with `2`
+  and reports the address and cause. It binds before opening the
+  database, so this failure creates neither the database nor token.
+  Under `brew services`, launchd retries until the port is available.
+- **Shutdown.** `SIGTERM` from `brew services stop` or `Ctrl-C`
+  starts a graceful shutdown. Serfa stops accepting connections
+  and closes the `events` streams. Requests in progress, including
+  MCP calls, finish and receive their responses. Remaining open
+  connections or long requests have 5 seconds, then Serfa exits
+  with `0`. SQLite rolls back any interrupted write.
+- **Timeouts.** There is no global or per-route request timeout.
+  An `events` stream stays open while a client reads it. Other
+  routes use input size, depth, and cost limits. #11 tracks a
+  possible per-route timeout.
+- **Log.** Standard error, or `var/log/serfa.log` under
+  `brew services`, records each 4xx or 5xx response as
+  `<request_id> <status> <code> <method> "<path>"`. Serfa omits
+  the query string so page keys stay out of the log, and escapes
+  the path so a request cannot forge an entry. An MCP tool error
+  returned inside a `200` response gets
+  `<request_id> <status> <code> tool error`. An internal error's
+  cause follows with the same `request_id`. JSON-RPC errors the SDK
+  returns as `200`, such as an unknown method or non-object
+  `arguments`, are outside this log. If the log is a file, Serfa
+  sets it to mode 0600 at startup. Launchd creates it readable by
+  other accounts, and it can include question IDs and internal
+  error causes. Above 10 MiB (`serfa::log::MAX_LOG`), Serfa copies
+  the log to `serfa.log.1` beside it in mode 0600, truncates the
+  original, and records the rotation. Disk use is bounded to
+  20 MiB plus one line, even with repeated rejected requests.
+  A recent `request_id` is still in one of the files (#17,
+  16 November 2026). Panic messages also go to the log. If
+  truncation fails, Serfa reports it once and stops retrying.
+  An account that opened the file before its permissions changed
+  can still read it through its open descriptor across rotations.
 
-- **Sans `HOME`** (launchd, une tâche cron), la base par défaut serait un chemin relatif au dossier courant : serfa refuse de démarrer (code `2`) et demande `--data PATH`.
-- **Un port déjà pris**, ou une adresse invalide : serfa sort en `2`, avec l'adresse et la cause, sans avoir créé ni base ni token : il écoute avant d'ouvrir sa base. Sous `brew services`, launchd réessaie, et serfa démarre quand le port se libère.
-- **L'arrêt** (`SIGTERM` de `brew services stop`, ou `Ctrl-C`) est propre. serfa n'accepte plus de connexion et ferme les flux `events`. Les requêtes en cours, les appels MCP compris, finissent et reçoivent leur réponse. Ce qui reste ouvert, une session MCP qu'un client tient, ou une requête plus longue, a 5 secondes ; puis serfa sort, en `0`. Une écriture interrompue est annulée par SQLite, jamais à moitié faite.
-- **Aucun délai** sur les requêtes, ni global ni par route : un flux `events` reste ouvert aussi longtemps qu'on le lit, et les autres routes sont bornées par leurs limites d'entrée (taille, profondeur, coût). Un délai par route reste à décider, consigné sur #11.
-- **Le journal** (la sortie d'erreur, `var/log/serfa.log` sous `brew services`) porte une ligne par réponse 4xx ou 5xx : `<request_id> <statut> <code> <méthode> "<chemin>"`. Le chemin y figure sans sa requête, donc jamais une clé de page, et il est échappé : une requête ne peut pas forger une ligne. Une erreur d'outil MCP, rendue dans une réponse `200`, a sa ligne aussi : `<request_id> <statut> <code> tool error`. La cause d'une erreur interne suit sous le même `request_id`. Restent hors du journal les erreurs JSON-RPC que le SDK rend en `200` (méthode inconnue, `arguments` qui ne sont pas un objet). Quand ce journal est un fichier, serfa le referme en 0600 au démarrage : launchd le crée lisible par tous les comptes, et il porte des ids de question et les causes des erreurs internes. Passé 10 Mio (`serfa::log::MAX_LOG`), serfa en copie le contenu dans `serfa.log.1`, à côté du fichier réel (0600), puis le vide et y écrit une ligne qui le dit. Le disque est borné à 20 Mio et une ligne, même quand un autre compte multiplie les requêtes refusées, et l'erreur récente qu'on cherche par son `request_id` reste dans l'une des deux copies (Baptou, #17, 16 novembre 2026). Le message d'un panic passe aussi par le journal. Si serfa ne peut pas vider le journal, il le dit une fois et cesse d'essayer. Les droits ne retirent rien à un compte qui avait déjà ouvert le fichier avant qu'il soit refermé : il le lit tant qu'il le garde ouvert, rotations comprises.
+## MCP tools
 
-## Outils MCP
+V3 keeps the [v1 tools](contract-v1.md#mcp-tools) and the v2 token.
+`list_questions` returns newest first. `create_question` uses the
+ID and input depth rules above. Serfa rejects duplicate members
+anywhere in the JSON-RPC message before the SDK can keep the last
+value. It returns `400 request_invalid` with the JSON-RPC path in
+`details`, such as `/params/arguments/schema/type`. An MCP session
+expires after 5 minutes of inactivity (`mcp::SESSION_IDLE`).
+The next request gets `404 session_not_found` and the client opens
+a new session.
 
-Ceux du [v1](contract-v1.md#outils-mcp), avec le token du v2. `list_questions` rend la plus récente en tête. `create_question` suit la règle d'id et de profondeur des entrées. Un membre en double, n'importe où dans le message JSON-RPC, est refusé avant le SDK, qui garderait le dernier : `400 request_invalid`, avec son chemin dans le message JSON-RPC, donné par `details` (`/params/arguments/schema/type`). Une session MCP inactive pendant 5 minutes est fermée (`mcp::SESSION_IDLE`) : la requête suivante reçoit `404` (`session_not_found`), et le client en ouvre une autre.
+## HTTP routes
 
-## Routes HTTP
-
-| Route | Accès | Corps | Succès | Erreurs |
+| Route | Access | Body | Success | Errors |
 |---|---|---|---|---|
-| `GET /` | aucun | | `200`, `text/html; charset=utf-8`, la page du dashboard | `403` hôte |
-| `GET /proof?challenge=<64 hex>` | aucun | | `200`, `{"proof": "<hex>"}` | `400` défi absent ou mal formé, `403` hôte |
-| `GET /questions` | Bearer, ou la clé du dashboard | | `200`, toutes les questions, la plus récente en tête, chacune avec `page_url` | `401` |
-| `GET /questions/{id}` | Bearer ou clé | | `200`, la question | `401`, `404` |
-| `POST /questions` | Bearer | `{"id": "...", "schema": <json>}`, rien d'autre | `201`, la question créée | `400` corps illisible, id refusé, champ absent, inconnu ou en double, membre en double à toute profondeur du schéma ; `401`, `403` origine, `409` id pris, `413` plus de 1 Mio, `422` schéma refusé |
-| `POST /questions/{id}/answers` | Bearer ou clé | `{"answer": <json>, "comment": "..."}` | `201`, la réponse stockée (avec `valid` et `errors`) | `400` corps illisible, champ inconnu, commentaire refusé ; `401`, `403` origine, `404`, `413` plus de 1 Mio, `422` ni `answer` ni `comment` |
-| `PUT /questions/{id}/page` | Bearer | HTML brut, 1 Mio au plus | `200`, `{"url": "…/page?key=<clé>"}` ; une page existante est remplacée | `400` page vide, ou dont le `<body>` lu comme un navigateur ne contient ni élément ni texte, `401`, `403` origine, `404`, `413` trop grosse |
-| `GET /questions/{id}/page?key=<clé>` | la clé | | `200`, cookie `serfa_key` et relais | `401` |
-| `GET /questions/{id}/page` | Bearer ou clé | | `200`, `text/html; charset=utf-8`, la page telle que déposée | `401`, `404` question inconnue ou sans page |
-| `GET /questions/{id}/events` | Bearer ou clé | | `200`, `text/event-stream`, ouvert jusqu'à la déconnexion | `401`, `404` |
-| `GET /admin/dump` | Bearer | | `200`, `application/vnd.sqlite3`, une copie cohérente de toute la base (`VACUUM INTO`) | `401` |
-| `POST /admin/restore` | Bearer | une copie faite par `GET /admin/dump`, 1 Gio au plus | `200`, `{"questions", "answers", "pages", "backup"}` : la base est remplacée, l'ancienne gardée dans `backup` (0600), les flux `events` ouverts fermés | `400` corps vide, pas une base serfa saine, schéma plus récent ; `401`, `403` origine, `413` |
+| `GET /` | None | | `200`, `text/html; charset=utf-8`, dashboard page | `403` host |
+| `GET /proof?challenge=<64 hex>` | None | | `200`, `{"proof": "<hex>"}` | `400` missing or malformed challenge, `403` host |
+| `GET /questions` | Bearer or dashboard key | | `200`, all questions, newest first, each with `page_url` | `401` |
+| `GET /questions/{id}` | Bearer or key | | `200`, the question | `401`, `404` |
+| `POST /questions` | Bearer | Only `{"id": "...", "schema": <json>}` | `201`, the new question | `400` unreadable body, invalid ID, missing, unknown, or duplicate field, or duplicate member anywhere in the schema. `401`, `403` origin, `409` ID in use, `413` over 1 MiB, `422` invalid schema |
+| `POST /questions/{id}/answers` | Bearer or key | `{"answer": <json>, "comment": "..."}` | `201`, the stored answer with `valid` and `errors` | `400` unreadable body, unknown field, or invalid comment. `401`, `403` origin, `404`, `413` over 1 MiB, `422` missing both `answer` and `comment` |
+| `PUT /questions/{id}/page` | Bearer | Raw HTML, up to 1 MiB | `200`, `{"url": "…/page?key=<key>"}`. Replaces any existing page. | `400` empty page or a page whose parsed `<body>` lacks elements and text, `401`, `403` origin, `404`, `413` page too large |
+| `GET /questions/{id}/page?key=<key>` | Key | | `200`, `serfa_key` cookie and HTML transition page | `401` |
+| `GET /questions/{id}/page` | Bearer or key | | `200`, `text/html; charset=utf-8`, the uploaded page | `401`, `404` unknown question or missing page |
+| `GET /questions/{id}/events` | Bearer or key | | `200`, `text/event-stream`, open until disconnect | `401`, `404` |
+| `GET /admin/dump` | Bearer | | `200`, `application/vnd.sqlite3`, a consistent copy of the full database (`VACUUM INTO`) | `401` |
+| `POST /admin/restore` | Bearer | A backup from `GET /admin/dump`, up to 1 GiB | `200`, `{"questions", "answers", "pages", "backup"}`. Replaces the database, keeps the previous copy in `backup` with mode 0600, and closes existing `events` streams. | `400` empty body, invalid Serfa database, or newer schema. `401`, `403` origin, `413` |
 
-Il n'y a pas de CORS : un preflight `OPTIONS` ne porte pas de token, il reçoit donc `401`, et le navigateur n'envoie pas la requête. « Clé » désigne la clé d'une question (v2) ; la clé du dashboard n'ouvre que `GET /questions`. Toute autre route, une route inconnue comprise, répond `401` sans token valide, avec l'en-tête `WWW-Authenticate: Bearer`.
+Serfa sends no CORS headers. A preflight `OPTIONS` request carries
+no token and gets `401`, so the browser stops before the request.
+In the table, “key” means a question key from v2. The dashboard key
+only grants access to `GET /questions`. All other routes, including
+unknown routes, return `401` without a valid token and include
+`WWW-Authenticate: Bearer`.
 
-**L'ordre** est celui de l'insertion, inversé (le `rowid` implicite de SQLite) : la dernière question créée vient en tête, même à `created_at` égaux. Un `VACUUM` peut renuméroter ce `rowid` implicite, et donc changer cet ordre : voir les points ouverts.
+**Order.** Results use reverse insertion order, based on SQLite's
+implicit `rowid`. The latest question comes first even when
+`created_at` is identical. `VACUUM` can renumber the implicit
+`rowid` and change the order. See [Open questions](#open-questions).
 
-**Les erreurs** suivent toutes le [contrat d'erreur](errors.md), sauf les exceptions qu'il liste : `{"error": {"code", "message", "request_id", "details"}}`, et un `code` par cause, avec son statut HTTP et son code de sortie de la CLI.
+**Errors.** With the exceptions it lists, the
+[error contract](errors.md) defines `{"error": {"code", "message", "request_id", "details"}}`
+and one code per cause, with an HTTP status and CLI exit code.
 
-## Choix figés
+## Decisions
 
-Ceux du v2, plus ceux du dashboard, tranchés par Baptou le 4 novembre 2026 (détail dans [`dashboard.md`](dashboard.md#choix-tranchés-par-baptou-4-novembre-2026)) :
+V3 keeps the v2 decisions and includes the
+[dashboard decisions from 4 November 2026](dashboard.md#decisions-4-november-2026).
 
-| Sujet | Choix | Écarté |
+| Topic | Selection | Alternatives considered |
 |---|---|---|
-| Authentification du dashboard | une clé propre, dans le fragment du lien, gardée en `localStorage` et envoyée en `Authorization` | un cookie (il part vers tous les ports, donc vers le serveur d'un autre compte) ; un code à usage unique (un état côté serveur pour un gain faible) |
-| Forme de `GET /questions` | les questions complètes, comme avant, triées et avec `page_url` ; la page calcule état et nombre de réponses | une vue résumé côté serveur (une seconde forme à tenir) |
-| Port squatté (#17, 16 novembre 2026) | le serveur prouve qu'il tient le token (`GET /proof`), vérifié par la CLI avant chaque commande et par `serfa mcp-headers` pour Claude Code | la preuve pour la CLI seule (l'agent, qui tient le token sur `/mcp`, l'enverrait encore à un squatteur) ; documenter le risque sans code (aucun client protégé) |
-| Journal (#17, 16 novembre 2026) | refermé en 0600 au démarrage ; passé 10 Mio, copié dans `serfa.log.1` puis vidé : 20 Mio au plus | vidé sans copie (l'erreur qu'on vient de voir peut disparaître) ; un journal tenu par serfa dans `~/.serfa` (il change de place pour `brew services`, et le plus de code) ; les droits seuls (un autre compte remplit le disque à coups de `401`) |
-| Mots-clés inconnus (#11, 15 novembre 2026) | refusés en 2020-12, avec leur chemin ; `x-` laissé à l'agent ; `false` refusé | suivre la norme, qui les ignore : une faute de frappe désactive la règle sans rien dire, et chaque réponse sort en `valid: true` |
-| `format` (#11, 6 novembre 2026) | toujours vérifié, quel que soit le draft | suivre la norme, où `format` n'est qu'une annotation en 2019-09 et 2020-12 : un agent qui écrit `format: email` recevrait `valid: true` pour `"bob"` |
-| Règle d'id (#11, 5 novembre 2026) | ASCII strict : lettres, chiffres, `.`, `_`, `-`, 128 au plus, ni `.` ni `..` | un id Unicode normalisé en NFC : une dépendance de normalisation, des ids à encoder dans chaque URL, et des homoglyphes (un « а » cyrillique et un « a » latin, deux questions qui s'affichent pareil) |
+| Dashboard authentication | A separate key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach every port and could reach another account's server. A single-use code would require server state for limited benefit. |
+| Shape of `GET /questions` | Full question objects, ordered and with `page_url`. The page computes the status and answer count. | A server summary would introduce a second representation to maintain. |
+| Another process holding the port (#17, 16 November 2026) | The server proves it holds the token through `GET /proof`. The CLI verifies before every command, and Claude Code verifies through `serfa mcp-headers`. | CLI-only verification would leave agents on `/mcp` exposed. Documentation alone would protect no client. |
+| Log (#17, 16 November 2026) | Set mode 0600 at startup. Above 10 MiB, copy to `serfa.log.1` and truncate. Total is bounded to 20 MiB. | Truncation without a copy could lose the latest error. A Serfa-managed log in `~/.serfa` would change the `brew services` log location and require more code. Permissions alone would still allow another account to fill the disk with `401` requests. |
+| Unknown keywords (#11, 15 November 2026) | Reject them in 2020-12 with their paths. Allow agent-defined `x-` keys and reject `false`. | The standard permits unknown keywords. A typo could silently disable a rule and allow every answer. |
+| `format` (#11, 6 November 2026) | Validate it for every draft. | Treat it as an annotation as allowed in 2019-09 and 2020-12. An agent that sets `format: email` could get `valid: true` for `"bob"`. |
+| ID rule (#11, 5 November 2026) | Strict ASCII with letters, digits, `.`, `_`, and `-`, up to 128 characters. Reserve `.` and `..`. | An NFC-normalized Unicode ID would need a normalization dependency, URL encoding, and support for visually indistinguishable characters, such as Cyrillic “а” and Latin “a”. |
 
-## Points ouverts
+## Open questions
 
-Ceux du [v2](contract-v2.md#points-ouverts), sauf le token que `claude mcp add --header` mettait sur la ligne de commande : `serfa mcp-headers` le donne à Claude Code sans argument ([La preuve du serveur](#la-preuve-du-serveur-17)). Plus :
+See the [v2 open questions](contract-v2.md#open-questions).
+`serfa mcp-headers` resolves token exposure through the old
+`claude mcp add --header` command for Claude Code. See
+[Server proof](#server-proof-17). V3 also leaves these items open.
 
-- La pagination par curseur de `GET /questions` (#11) : le dashboard suivra le curseur jusqu'au bout, comme `serfa list`.
-- L'ordre repose sur le `rowid` implicite, qu'un `VACUUM` peut renuméroter (le `dump` de `cli.md` passe par `VACUUM INTO`). Le curseur de #11 devra reposer sur une colonne explicite (`INTEGER PRIMARY KEY` ou séquence), qui garderait aussi cet ordre.
-- Le corps de `GET /questions` grossit avec la base, puisque serfa ne purge rien : on mesurera avant d'ajouter une vue résumé.
-- **Les quotas et la limite de débit** (#17) : rien ne borne le nombre de réponses par question, le total, ni la taille de la base ; `rate_limited` est réservé dans le [contrat d'erreur](errors.md).
+- Cursor pagination for `GET /questions` (#11). The dashboard will
+  follow the cursor to the end, as `serfa list` does.
+- Ordering relies on an implicit `rowid`, which `VACUUM` can renumber.
+  The CLI's `dump` uses `VACUUM INTO`. The cursor in #11 needs an
+  explicit column, such as an `INTEGER PRIMARY KEY` or sequence,
+  that also preserves this order.
+- The `GET /questions` response grows as the database grows because
+  Serfa keeps all data. Measure it before adding a summary view.
+- **Quotas and rate limiting (#17).** The total answer count, answers
+  per question, and database size are unbounded. The
+  [error contract](errors.md) reserves `rate_limited`.
