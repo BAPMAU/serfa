@@ -8,7 +8,12 @@ import { runInNewContext } from 'node:vm';
 
 test('the dashboard renders the status of the last answer', async () => {
   const html = await readFile(new URL('../src/dashboard.html', import.meta.url), 'utf8');
-  const [, script] = html.match(/<script>([\s\S]*?)<\/script>/);
+  // The checked-in template has one inline script with literal delimiters.
+  const openingParts = html.split('<script>');
+  assert.equal(openingParts.length, 2, 'expected one opening script tag in dashboard.html');
+  const closingParts = openingParts[1].split('</script>');
+  assert.equal(closingParts.length, 2, 'expected one closing script tag after the opening tag');
+  const [script] = closingParts;
 
   // Just enough DOM for the script to start and for row() to build its elements.
   const document = {
