@@ -1,12 +1,11 @@
 # Serfa dashboard
 
-Serfa serves a page at `/` that lists questions from newest to oldest, like
-Hacker News. The search box filters the list as you type. The dashboard is
-read-only. Each row opens the question page where you can answer. Prototype
-#4 designed it on 4 November 2026 for milestone 4.
+Use the dashboard to find a question and check its latest answer status.
+Serfa serves the dashboard at `/` and lists questions from newest to
+oldest. The search box filters the list as you type. Open a row to answer
+on its question page.
 
-The production page is [server/src/dashboard.html](../server/src/dashboard.html),
-embedded in the binary (#33). It replaces the prototype.
+The binary embeds [server/src/dashboard.html](../server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
 
 ## Request flow
@@ -74,9 +73,8 @@ with a page. Protect the dashboard key accordingly.
 answers, as in `serfa list --json`. The dashboard builds the rows from
 them. Each load downloads everything. The payload was 4 KB for 12
 questions and could reach a few MB after thousands, since Serfa keeps all
-data. Measure the payload before adding a summary endpoint. When
-`GET /questions` gains pagination (#11), the dashboard will follow the
-cursor to the end, as `serfa list` does.
+data. Measure the payload before adding a summary endpoint. Pagination
+remains an [open question](contract-v3.md#open-questions).
 
 These changes are in [contract v3](contract-v3.md). Ordering is reverse
 insertion order (`rowid`) and stays stable when `created_at` is identical.

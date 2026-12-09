@@ -445,8 +445,8 @@ See the [v2 open questions](contract-v2.md#open-questions).
 `claude mcp add --header` command for Claude Code. See
 [Server proof](#server-proof-17). V3 also leaves these items open.
 
-- Cursor pagination for `GET /questions` (#11). The dashboard will
-  follow the cursor to the end, as `serfa list` does.
+- Cursor pagination for `GET /questions` (#11). The dashboard and
+  `serfa list` read the full list in a single response today.
 - Ordering relies on an implicit `rowid`, which `VACUUM` can renumber.
   The CLI's `dump` uses `VACUUM INTO`. The cursor in #11 needs an
   explicit column, such as an `INTEGER PRIMARY KEY` or sequence,

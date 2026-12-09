@@ -1,65 +1,62 @@
-# serfa
+# Serfa
 
-Your team needs to choose when to publish its release notes. With Serfa,
-describe the options in a JSON Schema, open the question in a browser, and read
-the selected day from your terminal. Questions are immutable. Create a new one
-if you need to change the options.
+Serfa lets an AI agent or script ask a person for a decision in a browser and
+read the answer as JSON. The workflow and browser connect to Serfa on the same
+machine.
 
-Serfa and its links are local to the machine where it runs. A question,
-dashboard, or standalone page link grants access to its content. Keep those
-links private. See the [security policy](SECURITY.md).
+## Why Serfa?
+
+A workflow might need someone to choose a rollout plan or provide a missing
+setting before it can continue. The person needs enough context to decide,
+and the workflow needs a result it can use even if it resumes in a later
+session.
+
+- **Give the person context.** Use a form generated from a JSON Schema or
+  include explanations and tradeoffs on a custom HTML page.
+- **Resume with the answer.** Serfa checks the submitted data against the
+  schema and saves the question, answer, and validation result in local
+  SQLite. A script can wait for a reply or read saved answers from the
+  command line.
+
+[Try the quick start](#quick-start) to submit a decision and read it back as JSON.
 
 ## Install
 
-On macOS, use Homebrew to install the development build. The formula builds
-Serfa from `main` and installs the agent skill. The stable channel is pending
-its first release.
-
-```sh
-brew tap bapmau/serfa https://github.com/bapmau/serfa
-brew install --HEAD serfa
-```
-
-Clone the repository to get the example files. If you already have a clone,
-go to its root directory.
+Clone the repository to build from source or get the quick start files.
 
 ```sh
 git clone https://github.com/bapmau/serfa.git
 cd serfa
 ```
 
-You can also build from the clone with Rust and Cargo.
+### Homebrew on macOS
+
+The Homebrew formula builds Serfa from `main` and installs the agent skill.
+The stable channel is pending its first release.
+
+```sh
+brew tap bapmau/serfa https://github.com/bapmau/serfa
+brew install --HEAD serfa
+```
+
+### Build from source
+
+With [Rust and Cargo](https://rustup.rs/) installed, run these commands from
+the repository root.
 
 ```sh
 cargo build --locked
 export PATH="$PWD/target/debug:$PATH"
 ```
 
-For an installation based on the Go prototype, see the [migration guide](docs/migration-go.md).
-
-## Update
-
-This repository is also the Homebrew tap. A `--HEAD` installation builds `main`.
-After a change is merged, update the tap, rebuild Serfa, and restart the
-service.
-
-```sh
-brew update
-brew upgrade --fetch-HEAD serfa
-brew services restart serfa
-```
-
-Use `--fetch-HEAD` so Homebrew checks for a newer commit. Restart the service
-to use the new binary. `serfa --version` shows the installed commit as
-`HEAD-<commit>`. The symlink in `~/.claude/skills/serfa` goes through
-`opt/serfa`, which Homebrew updates to point to the new installation. New
-sessions then load the updated skill.
-
 ## Quick start
 
-The quick start takes less than three minutes after installation. Run it
-from the repository root with a terminal, a browser, and a fresh SQLite
-database. Keep the terminal open so the variables remain available.
+Try a release decision with a terminal and a browser. Use the CLI to ask
+when to publish the release notes, choose a day in the browser, and read
+the result in the terminal.
+
+Run the commands from the repository root in the same terminal. This
+example uses a fresh database.
 
 1. Start Serfa on the example port with a private temporary directory.
    Wait for the `listening on` message.
@@ -81,13 +78,22 @@ database. Keep the terminal open so the variables remain available.
 
 3. Open the link printed on the `page:` line in your browser. The example uses
    French labels. Select **jeudi** (Thursday), click **Envoyer** (Submit), and
-   check that **Réponse enregistrée.** appears.
+   check that **Réponse enregistrée.** (Answer saved) appears.
 
-4. Read the stored answer. The output includes `{"jour": "jeudi"}`. Open the
-   link printed by `dashboard` to see the question and its status.
+4. Read the stored answer in the same format a script would use.
 
    ```sh
-   serfa show q1 --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+   serfa show q1 --json --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+   ```
+
+   The question object includes an `answers` array. The submitted answer
+   contains `"answer": {"jour": "jeudi"}` and `"valid": true`. The workflow
+   can use that value to continue.
+
+5. To see the question and its status in the dashboard, open the link from
+   this command.
+
+   ```sh
    serfa dashboard --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
    ```
 
@@ -95,15 +101,34 @@ database. Keep the terminal open so the variables remain available.
 | --- | --- |
 | ![Release notes form with a saved answer](examples/quickstart/question.png) | ![Dashboard with a question that has a valid answer](examples/quickstart/dashboard.png) |
 
-By default, `serfa serve` listens at `http://127.0.0.1:7777` and uses
-`~/.serfa/serfa.db`. With Homebrew, `brew services start serfa` starts the
-service with the same defaults.
+You can also add another answer from the terminal while the demo runs.
+
+```sh
+serfa answer q1 '{"jour":"jeudi"}' --comment "Ready to publish" \
+  --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+```
+
+When you finish, stop the demo with `kill "$serfa_demo_pid"`. To try
+[serving a standalone HTML page](#publish-a-standalone-html-page), leave it
+running and follow that example first.
+
+## Run Serfa locally
+
+`serfa serve` runs in the foreground. With Homebrew, use
+`brew services start serfa` to run it in the background. Both default to
+`http://127.0.0.1:7777` and `~/.serfa/serfa.db`.
+
+A question, dashboard, or standalone page link grants access to its content.
+Keep these links private. See the [security policy](SECURITY.md) for what each
+link opens and the [CLI reference](docs/cli.md#dump-file-and-restore-file-23)
+for SQLite backups and restores.
 
 ## Connect an MCP client
 
-To use the tools from [Claude Code](https://code.claude.com/docs/en/mcp),
-start Serfa with the default address and database, then register the MCP
-server in your user configuration.
+Serfa also supports the Model Context Protocol (MCP). To connect
+[Claude Code](https://code.claude.com/docs/en/mcp), start Serfa with the
+default address and database, then register the MCP server in your user
+configuration.
 
 ```sh
 claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$(brew --prefix)/opt/serfa/bin/serfa mcp-headers\"}"
@@ -122,8 +147,10 @@ registered Serfa with `--header` at user scope, remove that registration with
 
 ## Publish a standalone HTML page
 
-Serve the [example announcement](examples/quickstart/annonce.html) with the
-quick start server. Open the link printed by `publish` to read it.
+You can also serve a report or demonstration that only needs to be viewed.
+Use the running quick start server to serve the
+[example announcement](examples/quickstart/annonce.html). Open the link
+printed by `publish` to read it.
 
 ```sh
 serfa publish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db" \
@@ -142,27 +169,16 @@ serfa unpublish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir
 See [contract v4](docs/contract-v4.md).
 
 When you finish the example, stop the server with `kill "$serfa_demo_pid"`.
-The test database is in `$serfa_demo_dir`.
 
 ## Command line
 
-The CLI verifies that the server holds the token before sending requests.
-These examples use the default address and database.
+Use `serfa list` to find questions, `serfa show <id>` to read one, and
+`serfa watch <id> --json` to stream its answers as they arrive. To change
+a question's schema, create a question with a new ID.
 
-```sh
-serfa list                        # questions, newest first
-serfa show q1                     # schema, answers, and page link
-serfa list --json                 # machine-readable question objects
-serfa answer q1 '{"jour":"jeudi"}' --comment "Ready to publish"
-serfa answer q1                   # guided prompt in the terminal
-serfa watch q1 --after 2
-serfa dump ~/serfa-backup.db       # serfa restore loads a SQLite backup
-```
-
-The server keeps answers that fail validation with `valid: false` and their
-errors. Each answer has a timestamp. See the [CLI reference](docs/cli.md) for
-formats, exit codes, and commands. The HTTP and MCP interfaces are described
-in [contract v3](docs/contract-v3.md) and [contract v4](docs/contract-v4.md).
+Answers that fail validation are saved with `valid: false` and their errors.
+Check the validation result before using an answer in a workflow. See the
+[CLI reference](docs/cli.md) for commands, formats, and exit codes.
 
 ## Agent skill
 
@@ -176,6 +192,30 @@ ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.claude/skills/s
 ```
 
 From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
+
+## Update
+
+This repository is also the Homebrew tap. A `--HEAD` installation builds
+`main`. To install a newer commit, update the tap, rebuild Serfa, and
+restart the service.
+
+```sh
+brew update
+brew upgrade --fetch-HEAD serfa
+brew services restart serfa
+```
+
+`serfa --version` shows the installed commit as `HEAD-<commit>`. The skill
+symlink goes through `opt/serfa`, so new sessions use the updated skill.
+If you installed the Go prototype, see the
+[migration guide](docs/migration-go.md).
+
+## Reference and contribution
+
+- [CLI reference](docs/cli.md)
+- [Question, dashboard, HTTP, and MCP contracts](docs/contract-v3.md)
+- [Standalone page and answer provenance contracts](docs/contract-v4.md)
+- [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License
 

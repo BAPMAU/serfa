@@ -1,19 +1,9 @@
 # Serfa CLI reference
 
-This document describes what the `serfa` command guarantees to people and
-agents working in a terminal, including agents without MCP. It was written
-for milestone 3 in prototype #3 on 4 November 2026. The CLI is an additional
-inbound adapter in the server binary ([ADR 0001](adr/0001-reecriture-rust.md)).
-
-The CLI follows three decisions from milestone 2.
-
-- The per-user token and page key (#12, [contract v2](contract-v2.md),
-  retained in [v3](contract-v3.md)).
-- The [error contract and its codes](errors.md) (#11).
-- [Escaping untrusted content](#untrusted-content-17) (#17).
-
-This reference also covers `dump` and `restore` (#23) and the publishing
-commands from [contract v4](contract-v4.md).
+Use the `serfa` command to create questions, read and stream answers, publish
+HTML pages, and back up the local database. The CLI works with the running
+Serfa server and can be used without MCP. For a first walkthrough, see the
+[quick start](../README.md#quick-start).
 
 ## HTTP API client
 
@@ -26,7 +16,7 @@ flowchart LR
   A["Agent · MCP"] -->|/mcp| S
   P["Page · browser"] -->|"/questions…"| S
   S --> DB[("~/.serfa/serfa.db")]
-  S -.->|"SSE: an answer arrived"| A
+  S -.->|"Answer events for serfa watch"| T
 ```
 
 - **One writer.** The instance lock (#11) rejects a second process. Direct
@@ -39,16 +29,17 @@ flowchart LR
   on disk while the old service still runs. HTTP lets the new CLI follow
   the contract with the old server. Opening the database directly could
   migrate it while the old server is using it.
-- **Shared rules.** Validation, `flag` mode, quotas, rate limits, and
-  provenance (#17) apply to the CLI and all other clients.
+- **Shared rules.** The server handles schema validation, validation
+  results, and answer provenance for all clients.
 
 The CLI requires a running server. Otherwise, it exits with `6` and the
 message `serfa does not answer on 127.0.0.1:7777: start it with brew services start serfa`.
 
 ### What the CLI sends and where
 
-- **Token.** The CLI reads the `token` file next to the database:
-  `~/.serfa/token` by default, or next to the path given with `--data PATH`.
+- **Token.** The CLI reads the `token` file next to the database. By default
+  it reads `~/.serfa/token`. With `--data PATH`, it reads the file next to
+  that database instead.
   It sends `Authorization: Bearer <token>` on each authenticated request
   and keeps the token out of command arguments and environment variables.
   Other accounts can read command lines with `ps`. A missing, unreadable,
@@ -141,8 +132,8 @@ logo-color-20261103-2215   2        2026-11-03 22:15  Logo color
 cli-input-20261104-1010    0        2026-11-04 10:10  Enter an answer
 ```
 
-Dates are in local time. `list` follows pagination (#11) to the end and
-shows every question.
+Dates are in local time. The server returns all questions in a single
+response.
 
 With `--json`, returns an array of question objects including answers.
 
@@ -581,7 +572,7 @@ exit code before the code compiles.
   for `ask` (contract v3), and `GET /admin/dump` and
   `POST /admin/restore` for backups.
 - **Formula.** Starts `serfa serve` (#13).
-- **Documentation.** The README lists the commands. The
+- **Documentation.** The [README](../README.md) shows the quick start. The
   [Serfa skill](../skills/serfa/SKILL.md) describes the CLI workflow for
   agents without MCP.
 - **Dependencies.** The HTTP client is `reqwest` with its default
@@ -600,17 +591,3 @@ exit code before the code compiles.
 | Dump format (#23) | Exact SQLite copy for quick iteration. | JSON Lines is easier to edit by hand but would need stable serialization. Revisit it if editing the copy with `sqlite3` becomes a problem. |
 | Partial restore (#23) | `restore` replaces the whole database after creating a `.bak` copy. | Filters such as `--id`, `--since`, and `--until`. |
 | Restored rows (#54, 15 November 2026) | Accept rows a version of Serfa could have written. Preserve older rows under the rules they were written with. | Current ID and comment rules (#46) and strict schemas would make older databases and their `.bak` copies unrestorable without cleanup. Trusting the backup without checks could let a non-compiling schema fail every answer. |
-
-## Implementation issues
-
-Milestone 3, in implementation order.
-
-| Issue | Scope | Depends on |
-|---|---|---|
-| #25 | Foundation, `serve`, `list` and `show`, HTTP client, token, `--json`, escaping, and exit codes | #11, #13 |
-| #26 | JSON `answer` from arguments or standard input | #25 |
-| #28 | Guided `answer` prompt | #26 |
-| #27 | `POST /questions` and `ask` | #25 |
-| #29 | `watch` | #25 |
-| #23 | `dump` and `restore` | #25 |
-| #30 | Skill workflow through the CLI, without MCP | #27, #29 |
