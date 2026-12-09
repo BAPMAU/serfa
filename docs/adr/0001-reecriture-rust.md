@@ -2,48 +2,63 @@
 status: accepted
 ---
 
-# serfa passe à Rust, en ports/adapters sur SQLite
+# Rewrite Serfa in Rust with ports and adapters and SQLite
 
-On réécrit serfa en Rust. Le spike #2 (3 et 4 novembre 2026) a mesuré un prototype qui passe les tests du POC Go, contrat v1 compris. Le Rust divise par deux le binaire et par trois la mémoire d'un service qui tourne toute la journée sous `brew services`. Il coûte une compilation 8 fois plus lente et 8 fois plus de dépendances, des coûts payés à l'installation et pas à l'usage. Aucun motif n'avait été fixé d'avance : la décision repose sur ces mesures. La réécriture est de toute façon nécessaire (SQLite, token, traitement des erreurs de #11) ; on la fait donc dans le langage qui gagne à l'exécution.
+We chose to rewrite Serfa in Rust after testing a prototype in #2 on
+3 and 4 November 2026. It passed the Go prototype's tests, including
+contract v1. The Rust binary was about half the size and used about
+one third of the memory for a service that stays up under
+`brew services`. Compilation was eight times slower and the prototype
+used about eight times as many dependencies. Those costs affect
+installation. We chose the language based on these measurements.
+The SQLite, token, and error-handling work in #11 already required
+a rewrite, so we favored the lower runtime cost.
 
-## Mesures
+## Measurements
 
-Prototype `rust/` contre le POC Go de main (contrat v1), sur un Mac Apple Silicon. Script : `rust/bench/measure.sh`, retiré à la bascule (#13) ; il reste lisible au commit `a4df1f2`.
+We compared the `rust/` prototype with the Go prototype on `main`
+(contract v1) on an Apple Silicon Mac. The benchmark script
+`rust/bench/measure.sh` was removed during the switch (#13).
+It was available in the original history at commit `a4df1f2`.
 
-| Critère | Go (POC) | Rust (spike) |
+| Metric | Go prototype | Rust prototype |
 |---|---|---|
-| Binaire (strippé) | 8,7 Mo | **4,7 Mo** (`opt-level = "z"` ; 8,3 Mo en `opt-level = 3`) |
-| Mémoire au repos (RSS) | 14,9 Mo | **5,2 Mo** |
-| Mémoire après 500 réponses et 50 lectures | 20,6 Mo | **8,6 Mo** |
-| Démarrage, jusqu'à la première réponse HTTP (médiane de 20) | 9,5 ms | **5,2 ms** |
-| Compilation à froid (release) | **5,5 s** | 45 s |
-| Boucle de travail : retoucher un fichier et relancer les tests | **1,8 s** | 2,9 s |
-| Dépendances | **18 modules** | 141 crates |
-| Lignes de code hors tests | **≈ 490** (store JSON) | ≈ 1 040, dont 200 pour SQLite et 60 pour le garde loopback |
-| Lignes de test | 338 | 660 (7 tests du cœur, 5 tests de contrat) |
+| Stripped binary | 8.7 MB | **4.7 MB** with `opt-level = "z"`, 8.3 MB with `opt-level = 3` |
+| Idle memory (RSS) | 14.9 MB | **5.2 MB** |
+| Memory after 500 answers and 50 reads | 20.6 MB | **8.6 MB** |
+| Startup to first HTTP response, median of 20 | 9.5 ms | **5.2 ms** |
+| Cold release build | **5.5 s** | 45 s |
+| Edit one file and rerun tests | **1.8 s** | 2.9 s |
+| Dependencies | **18 modules** | 141 crates |
+| Lines of code outside tests | **About 490** (JSON store) | About 1,040, including 200 for SQLite and 60 for the loopback guard |
+| Lines of tests | 338 | 660 (7 core tests, 5 contract tests) |
 
-**Effort d'écriture.** Le prototype a été écrit en une session, et il a compilé du premier coup. Deux frictions seulement :
-- l'API de `rmcp` 3.x se lit dans ses sources et ses tests, car le README ne montre pas le serveur HTTP ;
-- sur macOS, `strip = true` casse les proc-macros : il faut `[profile.release.build-override] strip = false`.
+The prototype was written in one session and compiled on the first attempt.
+Two points took extra work.
 
-Le temps de compilation est le vrai coût, surtout pour une formule brew qui compile depuis les sources.
+- For the `rmcp` 3.x HTTP server API, the source and tests provide examples
+  missing from its README.
+- On macOS, `strip = true` breaks procedural macros. Set `strip = false`
+  under `[profile.release.build-override]`.
+
+Build time is the main cost for a Homebrew formula that builds from source.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph Adapters entrants
-    MCP["MCP · rmcp<br/>streamable HTTP"]
-    HTTP["HTTP · axum<br/>CORS, page, SSE"]
+  subgraph Inbound adapters
+    MCP["MCP · rmcp (Streamable HTTP)"]
+    HTTP["HTTP · axum (CORS, page, SSE)"]
   end
-  subgraph core["serfa-core · aucune dépendance"]
-    UC["Serfa<br/>cas d'usage"]
-    DOM["Question, Answer<br/>invariants, mode flag"]
+  subgraph core["serfa-core · no dependencies"]
+    UC["Serfa operations"]
+    DOM["Question, Answer (invariants, flag mode)"]
   end
-  subgraph Adapters sortants
+  subgraph Outbound adapters
     SQL[("SQLite · rusqlite")]
     JS["JSON Schema · jsonschema"]
-    CLK["Horloge système"]
+    CLK["System clock"]
     SIG["Signal · tokio broadcast"]
   end
   MCP --> UC
@@ -53,36 +68,59 @@ flowchart LR
   UC -->|SchemaValidator| JS
   UC -->|Clock| CLK
   UC -->|AnswerSignal| SIG
-  SIG -.réveille.-> HTTP
+  SIG -.notifies.-> HTTP
 ```
 
-- **Le cœur** (`core/`) porte les invariants : une question immuable dont l'id unique est choisi par le client, des réponses ajoutées sans jamais être modifiées, au moins une réponse ou un commentaire, une page de 1 Mio au plus, et le mode `flag`. Le JSON y reste du texte, que le validateur est seul à analyser : le cœur n'en lit que la profondeur (les crochets hors des chaînes), une règle d'entrée commune à toutes les interfaces (#11).
-- **Les ports** (traits du cœur) : `Store`, `SchemaValidator`, `Clock` et `AnswerSignal` (« une réponse est arrivée »). Le flux SSE s'abonne au signal, puis relit le store.
-- **Le cœur est synchrone.** Les adapters entrants l'appellent dans `spawn_blocking`, parce que SQLite bloque.
-- La CLI (#3) sera un adapter entrant de plus.
+- **The core** (`core/`) enforces immutable questions with client-chosen
+  unique IDs, append-only answers, the requirement for an answer or
+  comment, a 1 MiB page limit, and `flag` mode. The JSON stays as text
+  in the core. The core checks depth by reading brackets outside strings
+  (#11). Only the validator parses the full value.
+- **Ports** are traits in the core: `Store`, `SchemaValidator`,
+  `Clock`, and `AnswerSignal`. The SSE stream subscribes to
+  `AnswerSignal` and reads the store when an answer arrives.
+- **The core is synchronous.** Inbound adapters call it in
+  `spawn_blocking` because SQLite blocks.
+- The CLI (#3) will be another inbound adapter.
 
-## Choix tranchés par Baptou
+## Implementation decisions
 
-| Sujet | Choix | Écarté, et pourquoi |
+| Topic | Selection | Alternatives considered |
 |---|---|---|
-| Crate SQL | `rusqlite` avec `bundled` | `sqlx` : SQLite n'a qu'un écrivain et reste bloquant sous le pool async ; il faudrait un port `Store` async ; le cache `.sqlx` est à tenir à jour ; et sqlx tire 148 crates, contre 10. |
-| Sécurité | loopback durci **et** token par utilisateur, dès la première version Rust | le loopback durci seul, qui laisse ouverts les autres comptes et l'iframe d'origine `null` ; le socket Unix, que le navigateur ne peut pas joindre |
-| Distribution | formule brew compilée depuis les sources (`depends_on "rust" => :build`) | cargo-dist et les bottles : le dépôt est privé, et brew télécharge les binaires sans s'authentifier |
+| SQL crate | `rusqlite` with `bundled` | SQLite would still be blocking and allow one writer with an async `sqlx` pool. `sqlx` would require an async `Store` port and maintaining a `.sqlx` cache. It uses 148 crates compared with 10 for `rusqlite`. |
+| Security | Enforce loopback and require a per-user token in the first Rust version. | Loopback checks alone leave other machine accounts and `null`-origin iframes in scope. Browsers cannot connect to a Unix socket. |
+| Distribution | Build the Homebrew formula from source with `depends_on "rust" => :build`. | cargo-dist and bottles were impractical while the repository was private because Homebrew fetches binaries without authenticating. |
 
-La gate « distribution » n'a pas reçu de réponse : on applique le choix par défaut annoncé. Le dépôt a désormais une CI (#9), ce qui retire un obstacle à cargo-dist, mais pas celui du dépôt privé. À revoir si le dépôt devient public ou si serfa s'installe sur plusieurs machines.
+The distribution decision used the proposed default. CI (#9) removed
+one obstacle to cargo-dist, but the private repository was still
+a constraint at the time. Reconsider distribution when the repository
+is public or Serfa runs on several machines.
 
-Le durcissement est déjà dans le spike :
-- un `Host` qui n'est pas loopback est refusé, ce qui bloque le DNS rebinding ;
-- une écriture venant d'une `Origin` distante est refusée, ce qui bloque le POST aveugle ;
-- le dossier de données est créé en 0700.
+The prototype already enforced three safeguards.
 
-Le token (#12) change le contrat :
-- l'agent envoie `Authorization: Bearer` ;
-- la page s'ouvre par un lien à jeton, qui pose un cookie `SameSite=Strict`.
+- A non-loopback `Host` is rejected to block DNS rebinding.
+- A write from a remote `Origin` is rejected to block blind POST requests.
+- The data directory is created with mode 0700.
 
-## Conséquences
+The token work (#12) proposed these contract changes.
 
-- `go test` et `cargo test` cohabitent jusqu'à la bascule (#13). Le POC Go reste la version installée tant que la formule n'a pas basculé.
-- Les crates retenues : `rmcp` 3.8 (streamable HTTP, `Host` validé par défaut), `axum` 0.8, `jsonschema` 0.60 sans ses features par défaut (pas de résolution de `$ref` par le réseau ni par fichier) et `rusqlite` 0.41. `serde_json` est compilé avec `preserve_order` (l'ordre des propriétés d'un schéma est gardé) et `raw_value` (le JSON stocké ressort tel quel).
-- Le schéma SQLite porte sa version dans `PRAGMA user_version` (1 depuis #11) : une évolution ajoute une étape de migration, jouée en une transaction, et une base plus récente que le binaire est refusée.
-- Hors du spike, et renvoyés à des issues de la milestone 2 : la rétention (#14), l'import des données du POC (`~/.serfa/store.json`, #15) et le traitement exhaustif des erreurs (#11).
+- The agent sends `Authorization: Bearer`.
+- The question page opens through a link carrying a credential and sets
+  a `SameSite=Strict` cookie. See [contract v2](../contract-v2.md) for
+  the implemented design with question keys.
+
+## Consequences
+
+- Keep `go test` and `cargo test` during the transition (#13). The
+  Go prototype is the installed version until the formula switches.
+- The prototype selected `rmcp` 3.8 (Streamable HTTP, with `Host` validated
+  by default), `axum` 0.8, `jsonschema` 0.60 with default features disabled
+  to prevent network or file resolution of `$ref`, and `rusqlite` 0.41.
+  `serde_json` uses `preserve_order` for schema property order and
+  `raw_value` to return stored JSON as sent.
+- SQLite stores a schema version in `PRAGMA user_version` (version 1
+  since #11). Each schema change adds a transactional migration.
+  Serfa rejects databases newer than the running binary.
+- Milestone 2 tracks work outside the prototype, including retention
+  (#14), importing data from `~/.serfa/store.json` (#15), and comprehensive
+  error handling (#11).

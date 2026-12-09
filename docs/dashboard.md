@@ -1,111 +1,191 @@
-# Dashboard de serfa
+# Serfa dashboard
 
-Une page, servie par serfa à `/`, qui liste les questions de la plus récente à la plus ancienne, comme Hacker News. Une barre de recherche filtre la liste à chaque frappe. Le dashboard est en lecture seule : chaque ligne mène à la page de sa question, où l'on répond déjà. Écrit par le spike #4 (4 novembre 2026), pour la milestone 4.
+Use the dashboard to find a question and check its latest answer status.
+Serfa serves the dashboard at `/` and lists questions from newest to
+oldest. The search box filters the list as you type. Open a row to answer
+on its question page.
 
-La page servie à `/` est [`server/src/dashboard.html`](../server/src/dashboard.html), embarquée dans le binaire (#33). Elle est partie du prototype du spike, qu'elle remplace. Le contrat est le [v3](contract-v3.md).
+The binary embeds [server/src/dashboard.html](../server/src/dashboard.html).
+[Contract v3](contract-v3.md) defines its API.
 
-## Le parcours
+## Request flow
 
 ```mermaid
 sequenceDiagram
   participant T as Terminal
-  participant N as Navigateur
+  participant B as Browser
   participant S as serfa
-  T->>T: serfa dashboard (lit le token, calcule la clé)
-  T-->>N: http://127.0.0.1:7777/#key=<clé du dashboard>
-  N->>S: GET / (sans clé : le fragment reste dans le navigateur)
-  S-->>N: 200, la page
-  N->>N: clé rangée en localStorage, fragment effacé de l'adresse
-  N->>S: GET /questions (Authorization: Bearer <clé du dashboard>)
-  S-->>N: 200, questions, la plus récente en tête, avec page_url
-  N->>S: clic sur une ligne : GET /questions/{id}/page?key=… (contrat v2)
+  T->>T: serfa dashboard (read the token and compute the key)
+  T-->>B: http://127.0.0.1:7777/#key=<dashboard key>
+  B->>S: GET / (the fragment stays in the browser)
+  S-->>B: 200, dashboard page
+  B->>B: Save the key in localStorage and remove the fragment
+  B->>S: GET /questions (Authorization: Bearer <dashboard key>)
+  S-->>B: 200, newest questions first, with page_url
+  B->>S: On row click, GET /questions/{id}/page?key=… (contract v2)
 ```
 
-## La clé du dashboard
+## Dashboard key
 
-Le dashboard lit toutes les questions, et ses liens mènent à toutes les pages : qui le tient peut lire chaque question et y répondre. Sa clé ne doit donc pas voyager comme celle d'une page.
+The dashboard reads every question, and its links open all question pages.
+Anyone with the dashboard key can read every question and answer those
+with a page. Protect the dashboard key accordingly.
 
-- **La clé** : HMAC-SHA256 du message vide sous le token, en hexadécimal. Aucune question n'a l'id vide (le cœur le refuse), donc aucune clé de page ne lui est égale. Un test garde cette propriété.
-- **Le lien** : `http://<hôte>/#key=<clé>`, affiché par `serfa dashboard`. La CLI calcule la clé depuis le fichier token, comme elle calcule le lien d'une page (`docs/cli.md`). Le lien n'est écrit ni dans le journal de `brew services`, lisible par tous les comptes (#17), ni dans la conversation d'un agent.
-- **Le fragment** : le navigateur ne l'envoie jamais, ni au serveur, ni dans un `Referer`. La page le lit, range la clé en `localStorage`, puis l'efface de l'adresse (`history.replaceState`). L'adresse d'origine peut rester dans l'historique du navigateur, comme le `?key=` d'une page.
-- **Le stockage plutôt qu'un cookie** : un cookie part vers tous les ports de `127.0.0.1` (constat de #20), donc vers le serveur d'un autre compte dès qu'une de ses pages est ouverte. Le `localStorage` est propre à l'origine, port compris. Mesuré le 4 novembre 2026 sous Chrome : la clé rangée par `127.0.0.1:7792` est invisible depuis `127.0.0.1:7793`, et elle persiste d'une ouverture à l'autre.
-- **L'envoi** : `Authorization: Bearer <clé du dashboard>`, sur `GET /questions` seulement. La clé n'ouvre ni une question seule, ni une page, ni `/mcp`, ni aucune écriture. Rien ne part automatiquement : le dashboard n'ouvre aucune surface CSRF.
-- **Un `401`** efface la clé rangée, et la page demande le lien de `serfa dashboard`. Un nouveau token invalide donc le dashboard comme les pages.
-- **Ce qu'elle ne protège pas** : le script d'une page de question lit le `localStorage` de l'origine, donc la clé. Les pages sont de confiance (contrat v2), et elles lisent déjà toute question dont ce navigateur a ouvert la page.
+- **Key.** The hexadecimal HMAC-SHA256 of the empty message, using the
+  token as the HMAC key. The core rejects empty question IDs, so a
+  question-page key cannot match it. A test verifies this property.
+- **Link.** `serfa dashboard` prints `http://<host>/#key=<key>`. It
+  derives the key from the token file, as it does for question page
+  links ([CLI reference](cli.md)). Keep it out of agent conversations
+  and the `brew services` log, which other accounts can read (#17).
+- **Fragment.** The browser keeps it out of the request and
+  `Referer`. The page reads it, saves the key in `localStorage`, and
+  removes it from the address with `history.replaceState`. The
+  original URL can remain in browser history, as can a question
+  link with `?key=`.
+- **Browser storage.** A cookie goes to every port on `127.0.0.1`
+  (#20), so it would reach another account's server when one of
+  its pages opens. `localStorage` is scoped to the origin and port.
+  On 4 November 2026, Chrome testing confirmed that a key saved
+  by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
+  persisted across browser sessions.
+- **Sending the key.** The dashboard sends it in
+  `Authorization: Bearer <dashboard key>` only on `GET /questions`.
+  The key alone grants no access to individual questions, pages,
+  `/mcp`, or writes. The browser does not send it automatically,
+  so it adds no CSRF surface.
+- **A `401` response.** The page clears the stored key and asks
+  for the link from `serfa dashboard`. Rotating the token invalidates
+  dashboard and question-page keys.
+- **Trusted question pages.** A question-page script can read its origin's
+  `localStorage` and therefore the dashboard key. Question pages are trusted
+  under contract v2 and can already read any question whose page the browser
+  has opened.
 
-## Ce que serfa fournit
+## Server endpoints
 
-| Route | Accès | Change |
+| Route | Access | Behavior |
 |---|---|---|
-| `GET /` | aucun | nouvelle : la page du dashboard, HTML embarqué dans le binaire. Elle ne porte aucune donnée. C'est la seule route ouverte sans token ni clé, avec `GET /proof` (#17), et le `Host` reste vérifié. |
-| `GET /questions` | Bearer, **ou la clé du dashboard** | la plus récente en tête ; chaque question gagne `page_url`, son lien à clé (le même que celui que renvoie `PUT /questions/{id}/page`), ou `null` si elle n'a pas de page |
+| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no question data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
+| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. |
 
-`GET /questions` garde sa forme : des questions complètes, schémas et réponses compris, les mêmes que `serfa list --json`. C'est la page qui en tire chaque ligne. Tout part à chaque chargement : 4 Ko pour 12 questions, et sans doute quelques Mo après des milliers, puisque serfa ne purge rien. On mesurera avant d'ajouter une vue résumé. Quand `GET /questions` sera paginée (#11), le dashboard suivra le curseur jusqu'au bout, comme `serfa list`.
+`GET /questions` still returns full questions, including schemas and
+answers, as in `serfa list --json`. The dashboard builds the rows from
+them. Each load downloads everything. The payload was 4 KB for 12
+questions and could reach a few MB after thousands, since Serfa keeps all
+data. Measure the payload before adding a summary endpoint. Pagination
+remains an [open question](contract-v3.md#open-questions).
 
-Ces changements sont dans le [contrat v3](contract-v3.md). La liste suit l'ordre d'insertion inversé (`rowid`), stable même à `created_at` égaux, mais pas à un `VACUUM`, qui peut renuméroter ce `rowid` implicite (points ouverts du v3).
+These changes are in [contract v3](contract-v3.md). Ordering is reverse
+insertion order (`rowid`) and stays stable when `created_at` is identical.
+`VACUUM` can renumber the implicit `rowid`, as noted in v3's open questions.
 
-## Une ligne
+## Question row
 
-```
+```text
 Rétention des réponses : 90 jours ?
 non conforme · 1 réponse · il y a 2 h · retention-90j
 ```
 
-- **Titre** : le `title` du schéma, sinon l'id. C'est le lien vers `page_url`. Une question sans page s'affiche en gris, sans lien.
-- **État**, tiré de la dernière réponse : `en attente` (aucune réponse), `répondue` (valide, ou un commentaire seul), `non conforme` (`valid: false`).
-- Le **nombre de réponses**, l'**âge** (« il y a 2 h ») et l'**id**.
-- **Contenu non fiable** (#17) : l'id, le titre et le reste viennent de clients non fiables. Tout passe par `textContent`, jamais par `innerHTML`. Le prototype est vérifié avec un id `<script>…` et un titre `<img onerror>`.
+- **Title.** The schema's `title`, or the ID when the title is absent.
+  It links to `page_url`. A question without a page appears in gray
+  without a link.
+- **Status.** The latest answer determines the status. In the current
+  UI, `en attente` means no answer yet, `répondue` means a valid answer
+  or a comment only, and `non conforme` means `valid: false`.
+- **Other fields.** Each row shows the number of answers, elapsed time
+  (such as `il y a 2 h`, meaning “2 hours ago”), and the question ID.
+- **Untrusted content (#17).** IDs, titles, and other data come from
+  untrusted clients. The dashboard inserts them as text with
+  `textContent`. The prototype was tested with an ID containing
+  `<script>…` and a title containing `<img onerror>`.
 
-## La recherche
+## Search
 
-Sous-chaîne, dans le titre et l'id, sans casse ni accents (« retention » trouve « Rétention »), à chaque frappe et sans requête au serveur. Une recherche vide montre tout. Sans résultat, la page affiche « Aucun résultat. ».
+The page matches substrings in the title or ID, ignoring case and accent
+marks. For example, `retention` matches `Rétention`. It filters on every
+keystroke in the browser. An empty search shows all questions. An empty
+result shows `Aucun résultat.` (“No results.”).
 
-## Choix du spike
+## Prototype decisions
 
-| Sujet | Choix | Écarté |
+| Topic | Selection | Alternatives considered |
 |---|---|---|
-| Technique | une page HTML autonome en JS natif, embarquée dans le binaire (`include_str!`), sur le modèle de `skills/serfa/page.html` | htmx, une SPA : une dépendance ou un build pour une liste et un champ |
-| Temps réel | aucun : on recharge la page | un flux SSE de toute la liste : une route de plus, sans besoin connu |
-| Ligne sans page | affichée sans lien | masquée : la question existe et attend peut-être une réponse par MCP ou par la CLI |
+| Implementation | A self-contained HTML page with native JavaScript, embedded with `include_str!` like `skills/serfa/page.html`. | htmx or an SPA would add a dependency or build for a list and a search field. |
+| Real-time updates | Reload the page to update the list. | An SSE feed for the whole list would add an endpoint without a known use case. |
+| Question without a page | Show the row without a link. | Hiding the row would hide a question that might be waiting for an MCP or CLI answer. |
 
-## Choix tranchés par Baptou (4 novembre 2026)
+## Decisions (4 November 2026)
 
-| Sujet | Choix | Écarté, et pourquoi |
+| Topic | Selection | Alternatives considered |
 |---|---|---|
-| Authentification | une clé du dashboard, dans le fragment du lien, gardée en `localStorage` et envoyée en `Authorization` | un cookie, comme les pages : il part vers tous les ports, donc vers le serveur d'un autre compte, avec une clé qui lit tout et répond à tout. C'est presque le « token en cookie » écarté le 4 novembre. Un code à usage unique : un état côté serveur et une commande à chaque ouverture, pour un gain faible face au fragment, qui ne part nulle part |
-| Ligne et API | la ligne du prototype ; `GET /questions` garde sa forme, gagne l'ordre (la plus récente en tête) et `page_url`, et la page calcule état et nombre | une vue résumé côté serveur : une seconde forme de question à tenir et à tester, pour un volume qui ne gêne pas encore ; une ligne enrichie d'un extrait de réponse : deux fois plus haute, et un contenu non fiable de plus |
+| Authentication | A dashboard key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach another account's server on another port with a key that can read every question and enable replies, close to the rejected idea of putting the account token in a cookie. A single-use code would require server state and a command for each open, for little benefit over a fragment that stays in the browser. |
+| Row and API | Keep the prototype row and the shape of `GET /questions`. Return the newest questions first and add `page_url`. The page computes the status and count. | A summary API would add a second question representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
 
-## Vérifié dans le navigateur
+## Prototype browser checks
 
-Le prototype a tourné dans le navigateur cadencr contre un serfa de test (le serveur Rust de `main`, données jetables). Comme `/` et la clé du dashboard n'existent pas encore, un proxy jetable jouait les deux nouvelles routes sur une seule origine. Il servait la page, acceptait la clé sur `GET /questions`, inversait l'ordre et ajoutait `page_url`, puis passait tout le reste à serfa tel quel. Le parcours vérifié :
-- sans clé, la page demande le lien ;
-- avec le lien, la clé est rangée et effacée de l'adresse, et la liste se charge, la plus récente en tête ;
-- la recherche filtre bien (« retention », « POC », un terme absent) ;
-- un clic sur une ligne passe par le relais du contrat v2 jusqu'à la page de la question, et la réponse envoyée est acceptée ;
-- une mauvaise clé efface la clé rangée.
+The prototype ran in the CadencR browser against the Rust server from
+`main` with disposable data. Before `/` and the dashboard key existed,
+a temporary proxy implemented the two new routes on one origin. It
+served the page, accepted the key on `GET /questions`, reversed the
+order, added `page_url`, and forwarded other requests unchanged.
 
-Deux constats sont pris en compte dans le prototype ou dans cette doc :
-- **Un lien collé dans un onglet déjà ouvert sur `/`** ne change que le fragment, et rien ne se recharge. La page se recharge donc sur `hashchange`.
-- **Le navigateur cadencr isole le stockage de chaque onglet** : un second onglet ne retrouve pas la clé. La persistance a été vérifiée sous Chrome, avec un profil qui dure.
+- Without a key, the page asks for the link.
+- The link saves the key, removes it from the address, and loads the
+  newest questions first.
+- Search filters for `retention`, `POC`, and a term with no match.
+- A row opens the question page through the v2 transition page and
+  the submitted answer is accepted.
+- An invalid key clears the stored key.
 
-## Ce que `serfa dashboard` calcule (#34)
+Pasting a link into a tab already open at `/` changes only the fragment
+by default. The dashboard reloads on `hashchange` to handle this.
+The CadencR browser isolates storage by tab, so a second tab cannot
+retrieve the saved key. Persistence was verified in Chrome with a
+persistent profile.
 
-La commande ne fait qu'afficher le lien ; le serveur l'accepte déjà (#33).
+## What `serfa dashboard` computes (#34)
 
-- **Le token** : le fichier `token` à côté de la base, lu comme pour les autres commandes (`docs/cli.md`, code `7` s'il manque).
-- **La clé** : `serfa::token::dashboard_key(token)`, la fonction du serveur, puisqu'ils partagent le binaire. C'est HMAC-SHA256 du message vide, avec pour clé HMAC les 64 caractères du token tels quels (pas les 32 octets décodés), en hexadécimal minuscule.
-- **Le lien** : `http://<addr>/#key=<clé>`, `<addr>` venant de `--addr` ou `SERFA_ADDR` (`127.0.0.1:7777` par défaut), loopback seulement. `localhost` est refusé (#17) : le navigateur pourrait le résoudre en `[::1]`, où un autre compte peut écouter. La commande garde toujours la même forme d'adresse. Les liens de page suivent l'hôte que le navigateur a envoyé, donc restent sur cette origine.
-- **Où il va** : la sortie standard d'un terminal. Jamais en argument d'une commande (`open <lien>` le montre à `ps`) ni dans le journal de `brew services`. Un agent ne lance pas `serfa dashboard` : le lien finirait dans sa conversation.
+The command prints the link. The server already accepts it (#33).
 
-## Vérifié dans le navigateur (#33)
+- **Token.** Read `token` beside the database, as for other commands.
+  A missing token gives exit code `7`. See the [CLI reference](cli.md).
+- **Key.** The command uses `serfa::token::dashboard_key(token)`,
+  the same function as the server. It computes the lowercase
+  hexadecimal HMAC-SHA256 of the empty message using the token's
+  64 characters as the HMAC key. The key is based on those literal
+  characters rather than the decoded 32 bytes.
+- **Link.** `http://<addr>/#key=<key>`. `<addr>` comes from
+  `--addr` or `SERFA_ADDR` and defaults to `127.0.0.1:7777`.
+  Only loopback addresses are allowed, with `localhost` rejected
+  (#17) because a browser could resolve it to `[::1]`, where another
+  account can listen while Serfa runs on `127.0.0.1`. The command keeps the
+  written address. Question page links use the host from the browser
+  request and stay on that origin.
+- **Destination.** The link goes to terminal standard output. Keep it
+  out of command arguments, since `open <link>` exposes it to `ps`,
+  and out of the `brew services` log. Run `serfa dashboard` as a person
+  so the link stays out of agent conversations.
 
-Le serveur de la branche, sur un port et des données jetables, dans le navigateur cadencr : sans clé, la page demande le lien ; le lien collé dans l'onglet déjà ouvert sur `/` recharge la page, range la clé et efface le fragment ; la liste vient la plus récente en tête ; un id `<script>alert(1)</script>` et un titre `<img src=x onerror=alert(2)>` s'affichent en texte (aucune image, aucun script ajouté) ; la recherche filtre (« couleur », « retention » trouve « Rétention », « POC », un terme absent donne « Aucun résultat. ») ; la question sans page s'affiche en gris, sans lien ; un clic mène par le relais du v2 à la page de la question, où la réponse est acceptée, et la ligne passe à « répondue » ; une mauvaise clé efface la clé rangée.
+## Production browser checks (#33)
 
-## Issues d'implémentation
+The server from the implementation branch ran on a temporary port with
+disposable data in the CadencR browser. Without a key, the page asks for
+the link. Pasting it into a tab at `/` reloads the page, saves the key,
+and clears the fragment. The questions appear newest first. An ID with
+`<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`
+render as plain text. Search filters correctly: `couleur` works,
+`retention` matches `Rétention`, `POC` works, and an absent term gives
+`Aucun résultat.`. A question without a page is gray and has no link.
+Clicking a row passes through the v2 transition page to the question.
+After submitting an answer, the row shows `répondue`. A wrong key clears
+the stored one.
 
-Sur la milestone 4 :
+## Implementation issues
 
-| Issue | Tranche | Bloquée par |
+Milestone 4.
+
+| Issue | Scope | Depends on |
 |---|---|---|
-| #33 | `GET /` et la page, clé du dashboard, `GET /questions` trié avec `page_url`, contrat | #13 |
-| #34 | `serfa dashboard` affiche le lien | #33, #25 |
+| #33 | `GET /` and the page, dashboard key, ordered `GET /questions` with `page_url`, and contract | #13 |
+| #34 | `serfa dashboard` prints the link | #33, #25 |

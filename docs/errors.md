@@ -1,10 +1,12 @@
-# Contrat d'erreur de serfa
+# Serfa error contract
 
-Ce que serfa répond quand il refuse ou échoue, sur toutes ses interfaces : HTTP, MCP, CLI, et les pages qui les lisent (page de question, dashboard). Écrit par #11. Il complète le [contrat v3](contract-v3.md).
+This document defines failures and rejections across HTTP, MCP, the CLI,
+question pages, and the dashboard. It was introduced in #11 and extends
+[contract v3](contract-v3.md).
 
-## Le format
+## Format
 
-Une erreur est un seul objet JSON, le même partout :
+All interfaces use the same JSON object.
 
 ```json
 {"error": {
@@ -15,74 +17,119 @@ Une erreur est un seul objet JSON, le même partout :
 }}
 ```
 
-| Champ | Toujours | Sens |
+| Field | Always present | Meaning |
 |---|---|---|
-| `code` | oui | ce que le client teste. Stable : un code ne change ni de nom ni de sens. |
-| `message` | oui | pour un humain, en anglais. Il peut changer d'une version à l'autre : un client ne le teste pas. |
-| `request_id` | oui | nomme la requête dans le journal de serfa : un humain le cite pour retrouver la cause d'une erreur interne. Un préfixe tiré au hasard à chaque démarrage, puis un compteur. |
-| `details` | non | les parties fautives de la requête : `path`, un JSON Pointer dans le corps (HTTP) ou dans les arguments de l'outil (MCP), et `message`. |
+| `code` | Yes | Stable identifier for client logic. Its name and meaning stay the same between versions. |
+| `message` | Yes | Human-readable English message. Clients should match `code` because the wording may change between versions. |
+| `request_id` | Yes | Identifies the request in the Serfa log so a person can find the cause of an internal error. It consists of a random prefix generated at startup and a counter. |
+| `details` | No | Lists invalid parts of the request. Each entry has a `path` (a JSON Pointer in the HTTP body or MCP tool arguments) and a `message`. |
 
-Une erreur interne n'expose jamais un chemin du serveur ni un message système. Sa cause part dans le journal, avec le `request_id` rendu au client.
+Clients receive the request ID for internal errors. Server paths, system
+messages, and the underlying cause stay in the log under that ID.
 
-## Par interface
+## By interface
 
-- **HTTP** : le statut de la table, `Content-Type: application/json`, l'objet en corps. Un `401` porte aussi `WWW-Authenticate: Bearer`.
-- **MCP** : une erreur d'outil est un résultat `isError: true`, dont `structuredContent` est l'objet, et le texte le même objet sérialisé. serfa lit lui-même les arguments d'un outil : un argument absent, en trop ou mal typé est un `request_invalid` dont `details` nomme l'argument (`/id`). Ce qui est refusé avant l'outil reçoit l'erreur HTTP de `/mcp`, avec le même corps et le statut de son code : le token, `Host` et `Origin` par serfa ; `Accept`, `Content-Type`, un corps illisible, la version du protocole, une méthode HTTP non servie, une session inconnue et un corps trop gros par le SDK, dont serfa garde le texte comme message (il dit au client quoi corriger). Un client MCP rouvre une session sur le `404` de `session_not_found`. Une erreur JSON-RPC (méthode ou outil inconnu) reste au format JSON-RPC, celui que le protocole impose.
-- **Les pages du skill** (`page.html`, `briefing.html`) affichent le message, puis chaque détail (`chemin : message`), et le `request_id` d'une erreur interne : un humain voit pourquoi sa réponse est refusée.
-- **CLI** : le code de sortie de la table, le message sur la sortie d'erreur, et l'objet entier en `--json` ([CLI](cli.md#erreurs-et-codes-de-sortie)). Quatre codes n'existent que dans la CLI : ils ne passent jamais sur le réseau.
+- **HTTP.** The status is listed in the table, and the body is the error
+  object with `Content-Type: application/json`. A `401` also sends
+  `WWW-Authenticate: Bearer`.
+- **MCP.** A tool error returns `isError: true`. `structuredContent`
+  contains the object, and the text content contains the same object
+  serialized as JSON. Serfa validates tool arguments. A missing, extra,
+  or mistyped argument gives `request_invalid` and `details` identifies
+  the argument, such as `/id`. Failures before the tool runs use the
+  `/mcp` HTTP error with the same body and status for the code. Serfa
+  validates the token, `Host`, and `Origin`. The SDK handles `Accept`,
+  `Content-Type`, unreadable bodies, protocol versions, unsupported HTTP
+  methods, unknown sessions, and oversized bodies. Serfa preserves the
+  SDK message so the client knows what to fix. A client opens a new
+  session after `404 session_not_found`. JSON-RPC errors, such as an unknown
+  method or tool, keep the format required by that protocol.
+- **Skill pages.** `page.html` and `briefing.html` show the message and
+  each detail as `path: message`. For an internal error, they also show
+  the `request_id`.
+- **CLI.** The [CLI](cli.md#errors-and-exit-codes) uses the exit code from
+  the table and writes the message to standard error. With `--json`, it
+  writes the complete error object. The four CLI-only codes are local
+  to the CLI.
 
-## La table
+## Error codes
 
-Chaque `code` a un seul statut HTTP et un seul code de sortie. Dans le serveur, chaque correspondance est un `match` exhaustif, sans branche `_` (`server/src/error.rs`) : un nouveau code ne compile pas tant qu'il n'a pas sa ligne. Un test vérifie que cette table dit la même chose que le code.
+Every code has one HTTP status and one CLI exit code. The mappings in
+`server/src/error.rs` use exhaustive matches. A new code requires a
+mapping before it compiles. A test keeps the table in sync with the code.
 
-| `code` | HTTP | MCP | CLI | Quand |
+| `code` | HTTP | MCP | CLI | When |
 |---|---|---|---|---|
-| `request_invalid` | 400 | outil, HTTP | 4 | corps illisible ou qui n'est pas l'objet attendu, champ inconnu, id hors règle, commentaire trop long ou avec un contrôle, id du chemin mal encodé, `?after=` qui n'est pas un nombre, page vide, qui n'affiche rien (son `<body>` lu ne contient ni élément ni texte) ou pas en UTF-8 ; argument d'outil absent, en trop ou mal typé ; membre en double dans un message MCP ; `answer` ou `schema` de plus de 64 niveaux ; `Accept`, `Content-Type` ou version MCP refusés |
-| `unauthorized` | 401 | HTTP | 7 | token absent ou faux, clé de page fausse |
-| `forbidden_origin` | 403 | HTTP | 7 | `Host` qui n'est pas un hôte loopback suivi au plus d'un port, ou en double, cible en forme absolue, écriture dont l'`Origin` n'est pas serfa |
-| `question_not_found` | 404 | outil | 3 | aucune question n'a cet id |
-| `page_not_found` | 404 | — | 3 | la question n'a pas de page |
-| `route_not_found` | 404 | — | 1 | route inconnue ; pour la CLI, un serveur plus ancien qu'elle |
-| `session_not_found` | 404 | HTTP | 1 | session MCP inconnue ou expirée : le client en ouvre une autre |
-| `method_not_allowed` | 405 | HTTP | 1 | route connue, méthode non permise |
-| `question_exists` | 409 | outil | 5 | l'id est déjà pris : une question est immuable |
-| `payload_too_large` | 413 | HTTP | 4 | corps ou page trop gros |
-| `schema_invalid` | 422 | outil | 4 | le schéma n'est pas un JSON Schema utilisable, porte un mot-clé inconnu (chemin dans `details`), ou vaut `false` |
-| `answer_empty` | 422 | — | 4 | ni `answer` ni `comment` |
-| `rate_limited` | 429 | HTTP | 6 | trop de requêtes : réessayer plus tard (#17) |
-| `internal` | 500 | outil, HTTP | 1 | erreur de serfa ; la cause est dans le journal |
-| `storage_unavailable` | 503 | outil, HTTP | 6 | base occupée ou disque plein : réessayer plus tard ; mode dégradé (base ou token illisible au démarrage) : corriger la cause, donnée par le journal, puis redémarrer serfa |
-| `usage` | — | — | 2 | CLI seule : commande, option ou argument invalide |
-| `server_unreachable` | — | — | 6 | CLI seule : serfa ne répond pas à l'adresse |
-| `server_unverified` | — | — | 7 | CLI seule : le serveur à l'adresse n'a pas prouvé qu'il tient le token (`GET /proof`, #17), qui n'est donc pas envoyé : un autre compte écoute sur le port, ou serfa y tourne avec une autre base, ou dans une version plus ancienne |
-| `interrupted` | — | — | 130 | CLI seule : l'humain a interrompu la commande ou abandonné le prompt de `serfa answer` ; rien n'est envoyé ni écrit |
+| `request_invalid` | 400 | Tool, HTTP | 4 | Unreadable body or wrong object shape, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, invalid UTF-8, missing, extra, or mistyped tool argument, duplicate member in an MCP message, `answer` or `schema` deeper than 64 levels, or unsupported `Accept`, `Content-Type`, or MCP version |
+| `unauthorized` | 401 | HTTP | 7 | Missing or invalid token, or invalid page key |
+| `forbidden_origin` | 403 | HTTP | 7 | Non-loopback or repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
+| `question_not_found` | 404 | Tool | 3 | No question has that ID |
+| `page_not_found` | 404 | — | 3 | The question has no page |
+| `route_not_found` | 404 | — | 1 | Unknown route. The CLI may be newer than the server. |
+| `session_not_found` | 404 | HTTP | 1 | Unknown or expired MCP session. The client opens a new session. |
+| `method_not_allowed` | 405 | HTTP | 1 | Known route with an unsupported method |
+| `question_exists` | 409 | Tool | 5 | The ID is already in use. Questions are immutable. |
+| `payload_too_large` | 413 | HTTP | 4 | Body or page exceeds the size limit |
+| `schema_invalid` | 422 | Tool | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
+| `answer_empty` | 422 | — | 4 | Missing both `answer` and `comment` |
+| `rate_limited` | 429 | HTTP | 6 | Too many requests. Retry later (#17). |
+| `internal` | 500 | Tool, HTTP | 1 | Serfa failed. See the log for the cause. |
+| `storage_unavailable` | 503 | Tool, HTTP | 6 | Database busy or disk full. Retry later. If an unreadable database or token caused degraded mode on startup, fix the cause in the log and restart Serfa. |
+| `usage` | — | — | 2 | CLI only. Invalid command, option, or argument. |
+| `server_unreachable` | — | — | 6 | CLI only. Serfa does not answer at the configured address. |
+| `server_unverified` | — | — | 7 | CLI only. The server failed `GET /proof` (#17), so the CLI kept the token private. Another account may hold the port, or Serfa may use a different database or an older version. |
+| `interrupted` | — | — | 130 | CLI only. The user interrupted the command or cancelled the `serfa answer` prompt before sending anything. |
 
-La colonne MCP dit où l'agent voit l'erreur : dans le résultat de l'outil, ou en réponse HTTP de `/mcp`. Un tiret : jamais par MCP.
+The MCP column shows whether the error is in the tool result or in the
+HTTP response from `/mcp`. A dash means it does not appear through MCP.
 
-**Ce qui n'est pas une erreur.** En mode `flag`, une réponse qui ne respecte pas le schéma est gardée : `201`, avec `valid: false` et ses écarts dans `errors`. Il n'y a donc pas de code `answer_invalid`.
+In `flag` mode, Serfa stores an answer that fails schema validation and
+returns `201` with `valid: false` and its `errors`. This case does not use
+an `answer_invalid` code.
 
-**Un code inconnu** du client se traite par son statut HTTP, et par le code de sortie `1` dans la CLI. Un code ajouté entre dans cette table, dans `docs/cli.md` et dans le `match` de la CLI.
+For an unknown code, use its HTTP status. The CLI uses exit code `1`.
+Add new codes to this table, to [the CLI reference](cli.md), and to
+the CLI's exhaustive match.
 
-## Panics et arrêts
+## Panics and shutdown
 
-- **Un panic** dans un handler, un garde ou un cas d'usage répond `500 internal`, avec son `request_id`. Dans un outil MCP, le SDK fait tourner l'appel dans une tâche à part : l'appel reçoit alors une erreur d'outil `internal` (`isError`). Dans le flux `GET /questions/{id}/events`, le flux se ferme, comme à l'arrêt de serfa. Dans tous les cas, le message du panic ne part qu'au journal, sous le `request_id`, et serfa sert la requête suivante. Le binaire garde `panic = "unwind"` en release : c'est ce qui permet de rattraper un panic.
-- **Le code ne panique pas de lui-même** : hors tests, `unwrap`, `expect`, `panic!`, l'indexation, le découpage de chaînes, l'arithmétique qui peut déborder et les `let _ =` sur un résultat sont refusés par clippy (`deny`). Une exception porte sa raison, à l'endroit même (`#[allow(…, reason = "…")]`). clippy ne voit ni `_ = x;` ni `.ok();` : la revue s'en charge. Une erreur du stockage qui ferme le flux `events` part au journal.
-- **Ce qu'aucune couche ne rattrape** : un débordement de pile, un manque de mémoire, un `abort`. Le processus meurt, et `brew services` (`keep_alive`) le relance. Les limites des entrées (profondeur 64, tailles des corps) écartent les débordements que le contenu d'un client pourrait provoquer.
+- **Panics.** A panic in a handler, guard, or operation returns
+  `500 internal` with a `request_id`. The SDK runs each MCP tool in a
+  separate task, so a panic there produces an `internal` tool error
+  (`isError`). During a `GET /questions/{id}/events` stream, the stream
+  closes as it would during shutdown. Serfa logs the panic with the
+  `request_id` and serves the next request. The release binary keeps
+  `panic = "unwind"` so the process can catch a panic.
+- **Avoiding panics in production code.** Clippy denies `unwrap`,
+  `expect`, `panic!`, indexing, string slicing, arithmetic that can
+  overflow, and `let _ =` applied to a result outside tests. Each
+  exception must give its reason at the point of use with
+  `#[allow(…, reason = "…")]`. Reviewers check `_ = x;` and `.ok();`,
+  which Clippy does not catch. Storage errors that close an `events`
+  stream go to the log.
+- **Process failures.** A stack overflow, out-of-memory condition, or
+  `abort` kills the process. `brew services` restarts it with
+  `keep_alive`. Input limits, including depth 64 and request body
+  sizes, prevent overflows caused by client content.
 
-## Ce que serfa émet déjà
+## Codes currently returned
 
-Tous les codes de la table, sauf ceux qu'apportent les PR suivantes de #11 et #17 :
+Serfa returns all the codes in the table except `rate_limited`, which
+is reserved for quotas in #17.
 
-- `rate_limited`, avec les quotas de #17.
+Three MCP SDK responses lack a `request_id` because the SDK returns them
+as JSON-RPC errors or with an empty body.
 
-Trois réponses du SDK MCP restent hors du contrat, sans `request_id`, parce que le SDK les rend au format JSON-RPC ou sans corps :
-- des `arguments` d'outil qui ne sont pas un objet JSON (tableau, chaîne) : une erreur JSON-RPC `-32601` (« method not found », un code trompeur du SDK), dans le flux de la réponse ;
-- en protocole `2026-07-28`, une requête dont le `_meta` manque ou est mal formé : un `400` au format JSON-RPC, code `-32602` ;
-- un `DELETE` d'une session inconnue : `202`, sans corps.
+- A tool `arguments` value that is not a JSON object, such as an array
+  or string, gives JSON-RPC error `-32601` (“method not found”) in the
+  response stream. This SDK error message is misleading.
+- With protocol version `2026-07-28`, a missing or malformed `_meta` gives
+  an HTTP `400` with the JSON-RPC error code `-32602`.
+- `DELETE` for an unknown session returns `202` with an empty body.
 
-## Choix tranchés par Baptou (5 novembre 2026)
+## Decisions (5 November 2026)
 
-| Sujet | Choix | Écarté, et pourquoi |
+| Topic | Selection | Alternatives considered |
 |---|---|---|
-| Granularité des codes | un code par cause, chacun avec un seul statut HTTP ; la CLI les regroupe en 7 codes de sortie | un code par statut HTTP (`not_found`, `conflict`…) : il ne dirait rien de plus que le statut, et un client qui veut distinguer une page absente d'une question absente, ou un schéma refusé d'un JSON illisible, devrait lire le message, qui n'est pas un contrat |
-| Base illisible au démarrage | mode dégradé : serfa démarre, toute requête répond `storage_unavailable`, et le journal donne le chemin, la cause et le remède | sortir avec un message : sous `brew services` (`keep_alive`), launchd le relancerait toutes les 10 secondes, et les clients verraient un serveur injoignable au lieu de la cause |
+| Error-code granularity | One code per cause, with a single HTTP status. The CLI groups these codes into seven exit codes. | A code per HTTP status, such as `not_found` or `conflict`, would duplicate the status. Clients that need to distinguish a missing page from a missing question, or a rejected schema from unreadable JSON, would have to parse an unstable message. |
+| Unreadable database at startup | Start in degraded mode. Requests return `storage_unavailable` and the log gives the path, cause, and remedy. | Exiting with a message would have launchd restart Serfa every 10 seconds under `brew services` (`keep_alive`). Clients would see an unreachable server without the cause. |

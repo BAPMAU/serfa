@@ -1,101 +1,122 @@
-# Contrat v1 de serfa
+# Serfa contract v1
 
-Ce que serfa promet à ses clients : un agent par MCP, une page ou un script par HTTP. Le POC Go le respectait jusqu'à sa retraite (#13) ; le serveur Rust suit le [contrat v2](contract-v2.md), qui renvoie ici pour ce qui n'a pas changé. Validé de bout en bout par le skill [`skills/serfa`](../skills/serfa/SKILL.md) le 3 novembre 2026.
+This contract describes the guarantees Serfa makes to its clients. Agents use
+MCP, while pages and scripts use HTTP. The Go prototype followed this
+contract until it was retired (#13). The Rust server follows
+[contract v2](contract-v2.md) and refers back to v1 for the behavior it
+keeps. The [Serfa skill](../skills/serfa/SKILL.md) verified the full flow on
+3 November 2026.
 
-## Le parcours
+## Request flow
 
 ```mermaid
 sequenceDiagram
   participant A as Agent
   participant S as serfa
-  participant P as Page (navigateur)
+  participant P as Browser page
   A->>S: MCP create_question {id, schema}
   A->>S: PUT /questions/{id}/page (HTML)
   A->>S: GET /questions/{id}/events (Monitor)
-  P->>S: GET /questions/{id}/page, puis GET /questions/{id}
+  P->>S: GET /questions/{id}/page, then GET /questions/{id}
   P->>S: POST /questions/{id}/answers {answer, comment}
-  S-->>P: 201 + la réponse (valid, errors)
-  S-->>A: event: la réponse
+  S-->>P: 201 with the answer (valid, errors)
+  S-->>A: event: the answer
   A->>S: MCP get_question {id}
 ```
 
-## Modèle
+## Data model
 
-**Question** : immuable une fois créée.
+A **question** is immutable after creation.
 
-| Champ | Type | |
+| Field | Type | Details |
 |---|---|---|
-| `id` | string non vide | choisi par le client, unique ; un doublon est refusé |
-| `schema` | JSON Schema | rendu octet pour octet : l'ordre des propriétés est celui de l'envoi |
+| `id` | Non-empty string | The client chooses a unique ID. Serfa rejects duplicates. |
+| `schema` | JSON Schema | Returned byte for byte, with properties in the order the client sent them. |
 | `created_at` | RFC 3339, UTC | |
-| `answers` | liste de réponses | la plus ancienne d'abord |
+| `answers` | List of answers | Oldest first. |
 
-La question peut porter une **page** HTML hébergée, qui ne figure jamais dans le JSON de la question.
+A question can have a hosted HTML **page**. The question JSON omits the page.
 
-**Réponse** : ajoutée, jamais modifiée ni supprimée.
+An **answer** can only be appended. It is immutable and cannot be deleted.
 
-| Champ | Type | |
+| Field | Type | Details |
 |---|---|---|
-| `answer` | JSON, optionnel | la valeur, à valider contre le schéma |
-| `comment` | string, optionnel | texte libre |
-| `valid` | bool | `false` si `answer` viole le schéma ; `true` sinon, y compris sans `answer` |
-| `errors` | liste, seulement si `valid` vaut `false` | `[{"path": "/color", "message": "got number, want string"}]` ; `path` est un JSON Pointer dans `answer`, `""` pour la racine |
+| `answer` | Optional JSON | Value to validate against the schema. |
+| `comment` | Optional string | Free text. |
+| `valid` | Boolean | `false` if `answer` violates the schema. Otherwise `true`, including without `answer`. |
+| `errors` | List, only when `valid` is `false` | `[{"path": "/color", "message": "got number, want string"}]`. `path` is a JSON Pointer in `answer`. Use `""` for the root. |
 | `created_at` | RFC 3339, UTC | |
 
-Il faut au moins `answer` ou `comment`. Un `answer` à `null` compte comme absent.
+Provide `answer` or `comment`, or both. A `null` answer counts as absent.
 
-**Mode `flag`** (décision du 3 novembre 2026) : une réponse non conforme au schéma est gardée avec `valid: false` et ses `errors`, au lieu d'être refusée. C'est au lecteur de décider quoi en faire.
+In **`flag` mode** (decided on 3 November 2026), Serfa stores an answer that
+fails validation with `valid: false` and its `errors`. The reader decides how
+to use it.
 
-## Outils MCP
+## MCP tools
 
-Endpoint : `POST /mcp`, transport streamable HTTP. Chaque outil rend son résultat en JSON dans un contenu texte ; un échec est un résultat `isError`.
+The endpoint is `POST /mcp`, using the Streamable HTTP transport. Each tool
+returns JSON in text content. A tool failure returns a result with `isError`.
 
-| Outil | Entrée | Sortie | Échecs |
+| Tool | Input | Output | Errors |
 |---|---|---|---|
-| `create_question` | `{id, schema}` | la question | id vide, id déjà pris, schéma invalide |
-| `get_question` | `{id}` | la question et toutes ses réponses | question inconnue |
-| `list_questions` | `{}` | toutes les questions, sans ordre garanti | |
+| `create_question` | `{id, schema}` | The question | Empty ID, duplicate ID, invalid schema |
+| `get_question` | `{id}` | The question and all its answers | Unknown question |
+| `list_questions` | `{}` | All questions, in unspecified order | |
 
-## Routes HTTP
+## HTTP routes
 
-| Route | Corps | Succès | Erreurs |
+| Route | Body | Success | Errors |
 |---|---|---|---|
-| `GET /questions` | | `200`, liste des questions | |
-| `GET /questions/{id}` | | `200`, la question | `404` |
-| `POST /questions/{id}/answers` | `{"answer": <json>, "comment": "..."}` | `201`, la réponse stockée (avec `valid` et `errors`) | `400` corps illisible, `404`, `422` ni `answer` ni `comment` |
-| `PUT /questions/{id}/page` | HTML brut, 1 Mio au plus | `204` ; une page existante est remplacée | `400` page vide, `404`, `413` trop grosse |
-| `GET /questions/{id}/page` | | `200`, `text/html; charset=utf-8`, la page telle que déposée | `404` question inconnue ou sans page |
-| `GET /questions/{id}/events` | | `200`, `text/event-stream`, ouvert jusqu'à la déconnexion | `404` |
+| `GET /questions` | | `200`, question list | |
+| `GET /questions/{id}` | | `200`, the question | `404` |
+| `POST /questions/{id}/answers` | `{"answer": <json>, "comment": "..."}` | `201`, the stored answer with `valid` and `errors` | `400` unreadable body, `404`, `422` missing both `answer` and `comment` |
+| `PUT /questions/{id}/page` | Raw HTML, up to 1 MiB | `204` and replaces any existing page | `400` empty page, `404`, `413` page too large |
+| `GET /questions/{id}/page` | | `200`, `text/html; charset=utf-8`, the page as uploaded | `404` unknown question or missing page |
+| `GET /questions/{id}/events` | | `200`, `text/event-stream`, open until the client disconnects | `404` |
 
-Toute erreur HTTP a pour corps `{"error": "<message>"}`.
+All HTTP errors use the body `{"error": "<message>"}`.
 
-**Flux d'événements** : un événement par réponse, `id` = sa position (1 pour la première), `data` = la réponse en JSON sur une ligne.
+The event stream sends one event per answer. `id` is its position, starting
+at 1. `data` is the answer as single-line JSON.
 
-```
+```text
 id: 1
 data: {"answer":{"color":"blue"},"valid":true,"created_at":"2026-11-03T22:35:33Z"}
 
 ```
 
-Par défaut le flux envoie d'abord les réponses déjà postées, puis chaque nouvelle : un observateur arrivé en retard n'en manque aucune. `?after=N` saute les `N` premières, pour reprendre une surveillance là où elle s'est arrêtée.
+By default, the stream sends existing answers first and then sends each new
+answer as it arrives. `?after=N` skips the first `N` answers so a client can
+resume a stream.
 
 ## CORS
 
-Les routes `/questions…` répondent aux pages de la machine : origine `null` (une page ouverte en `file://`) et origines loopback (`localhost`, `127.0.0.1`, `[::1]`, tout port, `http` ou `https`). Pour elles, serfa renvoie `Access-Control-Allow-Origin: <origine>` et `Vary: Origin`, et répond `204` au preflight (`GET, POST, PUT, OPTIONS`, en-tête `Content-Type`). Une autre origine ne reçoit aucun en-tête CORS : le navigateur l'empêche de lire les réponses. Une page hébergée par serfa est de même origine et n'en a pas besoin. `/mcp` n'émet pas de CORS.
+The `/questions…` routes accept local pages with a `null` origin, such as a
+page opened from `file://`, and loopback origins on `localhost`,
+`127.0.0.1`, or `[::1]` on any port using `http` or `https`. For these
+origins, Serfa sends `Access-Control-Allow-Origin: <origin>` and
+`Vary: Origin`. It answers preflight requests with `204` and allows
+`GET, POST, PUT, OPTIONS` and the `Content-Type` header. The browser prevents
+other origins from reading responses because they receive no CORS headers.
+Pages served by Serfa share its origin. `/mcp` sends no CORS headers.
 
-L'origine `null` est aussi celle d'une iframe sandboxée d'un site distant : un tel site peut lire les questions, poster des réponses et déposer une page, que serfa servira ensuite sur sa propre origine. Le risque est connu ; il rejoint la sécurité sur une machine partagée (#2).
+A sandboxed iframe on a remote site also has a `null` origin. In v1, such a
+site could read questions, submit answers, and upload a page that Serfa would
+then serve from its own origin. This was a known shared-machine security
+risk (#2).
 
-## Choix figés par le spike (3 novembre 2026)
+## Prototype decisions (3 November 2026)
 
-| Sujet | Choix | Écarté |
+| Topic | Selection | Alternatives considered |
 |---|---|---|
-| Où vit la page | revu le 4 novembre (#5) : l'agent part d'une page d'exemple du skill (`page.html` pour des valeurs, `briefing.html` pour une décision) et l'adapte librement, en gardant le contrat de la page | template générique déposé tel quel par défaut (choix du 3 novembre), registry de templates, moteur de rendu |
-| Comment la servir | serfa héberge la page que le client dépose (`PUT /questions/{id}/page`) ; il ne génère pas de HTML | `file://` (le navigateur cadencr le refuse), petit serveur local |
-| Comment l'agent apprend qu'une réponse est arrivée | `Monitor` sur `GET /questions/{id}/events` | polling par l'agent, `wait_for_answer` en long-poll, notification MCP |
-| Lien avec `ask-page` | le briefing d'ask-page devient une page d'exemple du skill serfa (`briefing.html`), à côté du formulaire générique : un seul skill (#6) | skill à part avec serfa pour backend, skills indépendants |
+| Where the page comes from | Revised on 4 November (#5). The agent starts from a skill example and adapts it while keeping the page contract. Use `page.html` for values or `briefing.html` for a decision. | Uploading a generic template by default (the 3 November decision), a template registry, a rendering engine |
+| How the page is served | Serfa hosts the HTML uploaded by the client through `PUT /questions/{id}/page`. The client supplies the HTML. | `file://`, which the CadencR browser rejects, or a separate local server |
+| How the agent learns that a new answer arrived | `Monitor` on `GET /questions/{id}/events` | Agent polling, a long-polling `wait_for_answer`, MCP notifications |
+| Relationship with `ask-page` | The `ask-page` briefing became `briefing.html` in the Serfa skill, alongside the generic form (#6). | A separate skill using Serfa as a backend, or independent skills |
 
-## Points ouverts pour la milestone 2
+## Open questions for milestone 2
 
-- Contraintes sur `id` (jeu de caractères, longueur) : aujourd'hui, toute chaîne non vide.
-- Ordre de `list_questions` et `GET /questions`.
-- Le draft JSON Schema supporté : le POC suit la valeur de `$schema`, 2020-12 par défaut.
+- ID characters and length. At this stage, any non-empty string is accepted.
+- The order of `list_questions` and `GET /questions`.
+- Which JSON Schema draft to support. The prototype follows `$schema` and defaults to 2020-12.

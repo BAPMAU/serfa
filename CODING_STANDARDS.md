@@ -1,17 +1,63 @@
-# Règles de code
+# Coding standards
 
-Lu à la revue (skill `code-review`). Une règle mécanique devient un check : ce fichier pointe vers les checks et garde les jugements.
+Consult this document during code review. Enforce mechanical rules with
+checks. Use this document for decisions that require reviewer judgment.
 
-## Où sont les règles
+## Where the rules live
 
-- **Pas de panic hors tests** : les lints `deny` en tête de `server/src/lib.rs` et `server/src/main.rs`. Ce que clippy ne voit pas (`_ = x;`, `.ok();`) est dans `docs/errors.md`, « Le code ne panique pas de lui-même ».
-- **Méthodes interdites** : `clippy.toml`, chacune avec sa raison.
-- **Checks avant fusion**. Rejouer [les commandes de CI](CONTRIBUTING.md) et vérifier `test`, `rust`, `cargo-audit` et `npm-audit`.
-- **Comportement observable** : `docs/contract-v4.md` (qui renvoie aux versions précédentes), `docs/cli.md`, `docs/errors.md`. Une PR qui change ce comportement les met à jour.
+- **Production code avoids panics.** See the `deny` lints at the top
+  of `server/src/lib.rs` and `server/src/main.rs`. The
+  [error contract](docs/errors.md#panics-and-shutdown) covers review
+  checks that Clippy misses, such as `_ = x;` and `.ok();`.
+- **Disallowed methods.** `clippy.toml` lists each method and the reason.
+- **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
+  verify `test`, `rust`, `cargo-audit`, and `npm-audit`.
+- **Observable behavior.** [Contract v4](docs/contract-v4.md) links to
+  earlier contracts. See also the [CLI reference](docs/cli.md) and
+  [error contract](docs/errors.md). Update these documents when a
+  pull request changes the behavior they describe.
 
-## Jugements
+## Review guidelines
 
-- **Un test peut échouer.** Un test qui accompagne un correctif est vu rouge avant lui. Un test qui couvre un comportement déjà en place (refactor, critère d'issue) est vu rouge sous une mutation du code qu'il garde, nommée dans la PR. Toute attente d'un test (flux, canal, thread, requête) a une borne : sinon un mutant qui supprime l'événement attendu devient un timeout au lieu d'un échec (#127). Une assertion négative (« aucun événement », « pas de doublon ») attend une borne, et son scénario rend l'événement possible : sans réponse en attente, « aucun événement » ne prouve rien. Vu rouge, un test ne fait pas ce que le correctif interdit (écouter sur le réseau, joindre le serfa installé) : le cas qui échoue sans danger passe en premier et arrête le test (`an_address_off_loopback_is_refused`).
-- **Ce qu'un middleware pose pour un handler** (une extension axum) l'est sur chaque branche qui mène à ce handler, et un test passe par chacune : sinon axum répond 500 en texte, hors du format de `docs/errors.md` (#90, `POST /questions//answers`).
-- **Les mutants de `core`.** Pour un refactor de `core/`, `cargo mutants` (commande dans `.github/workflows/mutation.yml`, lancée à la main) liste les mutations qu'aucun test ne voit. Il supprime des bras et change des opérateurs, mais n'élargit pas un motif : la mutation choisie à la main reste nécessaire. Sur `server/`, lance-le sur le runner (même workflow, `scope: workspace`) : en local, un mutant qui ignore `--addr` vise le serfa installé (`127.0.0.1:7777`). Appliqué à la main, un mutant ne se lance pas plus en local s'il touche l'adresse, la preuve, le token, le chemin de la base ou du journal, `--data`, `HOME` ou une valeur par défaut (`cli/client.rs`, `args`, `loopback_addr`, `listen_addrs`, `token.rs`, `log.rs`, `main.rs`) : un test pourrait joindre le serfa installé, ouvrir sa base ou écrire dans son journal ; son verdict se raisonne dans la PR. Seule exception, un mutant qu'un brief autorise et dont le test ne vise qu'un port jetable, vérifié avant (l'épinglage de `localhost`, #133). Les autres se lancent avec `--data` dans un dossier temporaire. Sur une PR qui touche `core/src` ou `server/src`, le job `in-diff` du même workflow mute les lignes changées : il n'est pas requis, et un survivant qu'il liste se juge à la revue (test ajouté, ou mutant équivalent dit dans la PR). Il ne mute rien sur une PR qui n'ajoute que des tests (modules `#[cfg(test)]` compris) : ses verdicts attendent la prochaine campagne `scope: workspace`. Un mutant dans du code `cfg(target_os = "macos")` survit toujours sur le runner Ubuntu : la PR le déclare, avec le test qui le tue sur Mac.
-- **`server/tests/contract.rs` est partagé** par tous les lots serveur : on y ajoute un test sans réorganiser l'existant. Un bloc dont un correctif supprime la raison d'être se retire, avec cette raison dans la PR.
+- **Show that a test can fail.** For a fix, run the new test before the
+  fix and confirm that it fails. For existing behavior, such as during a
+  refactor or when covering an existing issue, change the code temporarily
+  to violate that behavior and name the mutation in the pull request.
+  Bound waits on streams, channels, threads, and requests. A mutation
+  that removes the expected event should cause a test failure instead of
+  hanging (#127). For a negative assertion such as “no event” or “no
+  duplicate,” wait for a bounded interval and set up a case where an
+  incorrect event could occur. A test with no pending answer proves
+  nothing about whether an event arrives. Arrange the test so a safe
+  failing case runs first and stops the test before it can perform the
+  behavior the fix prohibits, such as listening on the network or
+  contacting the installed Serfa. See `an_address_off_loopback_is_refused`.
+- **Initialize handler extensions on every path.** When middleware sets
+  an Axum extension for a handler, test every branch that reaches the
+  handler. A missing extension can make Axum return a plain-text 500
+  instead of the format in [the error contract](docs/errors.md). See
+  #90 and `POST /questions//answers`.
+- **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
+  the manual [mutation workflow](.github/workflows/mutation.yml) to find
+  changes missed by tests. It can remove branches and replace operators.
+  Widening a pattern still requires a manual mutation. Run server
+  mutations on the isolated runner with `scope: workspace`. Locally,
+  a mutant that ignores `--addr` can reach the installed Serfa at
+  `127.0.0.1:7777`. This also applies to manual mutations involving the
+  address, proof, token, database or log path, `--data`, `HOME`, or a
+  default value (`cli/client.rs`, `args`, `loopback_addr`, `listen_addrs`,
+  `token.rs`, `log.rs`, or `main.rs`). Reason about these cases in the
+  pull request. Run one locally only when the task explicitly allows it
+  and you have verified that the test can reach only a disposable port,
+  as with `localhost` pinning in #133. Use a temporary `--data` directory
+  for other local mutations. On pull requests touching `core/src` or
+  `server/src`, the optional `in-diff` job mutates changed lines. Review
+  any surviving mutation by adding a test or explaining why the mutation
+  is equivalent. Pull requests that add only tests, including
+  `#[cfg(test)]` modules, wait for the next `scope: workspace` run.
+  A mutation under `cfg(target_os = "macos")` always survives on Ubuntu.
+  Note it in the pull request with the test that catches it on macOS.
+- **Keep shared contract tests easy to integrate.** Server changes
+  share `server/tests/contract.rs`. Add tests without rearranging existing
+  ones. If a fix makes a block obsolete, remove that block and explain
+  why in the pull request.

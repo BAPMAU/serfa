@@ -1,62 +1,65 @@
-# serfa
+# Serfa
 
-Votre équipe doit choisir quand publier ses notes de version. Avec Serfa,
-décrivez les choix dans un JSON Schema, ouvrez la page de la question dans le
-navigateur et relisez le jour choisi depuis le terminal. Une question est
-immuable : pour changer ses choix, créez-en une autre.
+Serfa lets an AI agent or script ask a person for a decision in a browser and
+read the answer as JSON. The workflow and browser connect to Serfa on the same
+machine.
 
-Le serveur et les liens sont locaux à la machine où tourne Serfa. Les liens de
-question, de tableau de bord et de page autonome donnent accès à leur contenu :
-gardez-les privés. Voir la [politique de sécurité](SECURITY.md).
+## Why Serfa?
 
-## Installer
+A workflow might need someone to choose a rollout plan or provide a missing
+setting before it can continue. The person needs enough context to decide,
+and the workflow needs a result it can use even if it resumes in a later
+session.
 
-Sur macOS avec Homebrew, installez la version de développement. La formule
-compile Serfa depuis `main` et installe aussi le skill agent. Le canal stable
-reste à publier.
+- **Give the person context.** Use a form generated from a JSON Schema or
+  include explanations and tradeoffs on a custom HTML page.
+- **Resume with the answer.** Serfa checks the submitted data against the
+  schema and saves the question, answer, and validation result in local
+  SQLite. A script can wait for a reply or read saved answers from the
+  command line.
 
-```sh
-brew tap bapmau/serfa https://github.com/bapmau/serfa
-brew install --HEAD serfa
-```
+[Try the quick start](#quick-start) to submit a decision and read it back as JSON.
 
-Clonez le dépôt pour récupérer les fichiers d’exemple. Si vous l’avez déjà
-cloné, placez-vous à sa racine.
+## Install
+
+Clone the repository to build from source or get the quick start files.
 
 ```sh
 git clone https://github.com/bapmau/serfa.git
 cd serfa
 ```
 
-Vous pouvez aussi compiler depuis ce clone avec Rust et Cargo.
+### Homebrew on macOS
+
+The Homebrew formula builds Serfa from `main` and installs the agent skill.
+The stable channel is pending its first release.
+
+```sh
+brew tap bapmau/serfa https://github.com/bapmau/serfa
+brew install --HEAD serfa
+```
+
+### Build from source
+
+With [Rust and Cargo](https://rustup.rs/) installed, run these commands from
+the repository root.
 
 ```sh
 cargo build --locked
 export PATH="$PWD/target/debug:$PATH"
 ```
 
-Depuis le prototype Go, voir la [note de migration](docs/migration-go.md).
+## Quick start
 
-## Mettre à jour
+Try a release decision with a terminal and a browser. Use the CLI to ask
+when to publish the release notes, choose a day in the browser, and read
+the result in the terminal.
 
-La formule n'a pas encore de version stable : `brew install --HEAD` compile `main`, et le tap est ce dépôt même. Une PR mergée n'atteint la machine qu'avec :
+Run the commands from the repository root in the same terminal. This
+example uses a fresh database.
 
-```sh
-brew update                       # le tap, donc la formule, à jour de main
-brew upgrade --fetch-HEAD serfa   # recompile main ; sans --fetch-HEAD, brew ne voit pas qu'une installation --HEAD a vieilli
-brew services restart serfa       # brew upgrade ne redémarre pas le service, qui garde l'ancien binaire
-```
-
-`serfa --version` donne le commit installé (`HEAD-<commit>`). Le skill relié à `~/.claude/skills/serfa` passe par `opt/serfa`, que la mise à jour fait pointer vers le nouveau dossier : une session qui charge le skill ensuite lit la nouvelle version.
-
-## Démarrage rapide
-
-Depuis la racine du clone, comptez moins de trois minutes après installation.
-Le parcours utilise le terminal, le navigateur et une base SQLite neuve.
-Laissez ce terminal ouvert pour conserver les variables du parcours.
-
-1. Lancez Serfa sur le port de l’exemple, dans un dossier temporaire privé.
-   Attendez le message `listening on`.
+1. Start Serfa on the example port with a private temporary directory.
+   Wait for the `listening on` message.
 
    ```sh
    serfa_demo_dir="$(mktemp -d)"
@@ -65,60 +68,89 @@ Laissez ce terminal ouvert pour conserver les variables du parcours.
    serfa_demo_pid=$!
    ```
 
-2. Créez la question avec le [schéma fourni](examples/quickstart/schema.json)
-   et le [formulaire générique](skills/serfa/page.html) livré avec Serfa.
+2. Create the question with the [example schema](examples/quickstart/schema.json)
+   and the [generic form](skills/serfa/page.html) included with Serfa.
 
    ```sh
    serfa ask q1 --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db" \
      --schema examples/quickstart/schema.json --page skills/serfa/page.html
    ```
 
-3. Ouvrez le lien de la ligne `page:` dans votre navigateur. Sélectionnez
-   **jeudi**, cliquez sur **Envoyer** et vérifiez le message **Réponse
-   enregistrée.**
+3. Open the link printed on the `page:` line in your browser. The example uses
+   French labels. Select **jeudi** (Thursday), click **Envoyer** (Submit), and
+   check that **Réponse enregistrée.** (Answer saved) appears.
 
-4. Relisez la réponse. La sortie affiche `{"jour": "jeudi"}` dans les réponses.
-   Ouvrez ensuite le lien imprimé par `dashboard` pour voir la question et son
-   état.
+4. Read the stored answer in the same format a script would use.
 
    ```sh
-   serfa show q1 --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+   serfa show q1 --json --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+   ```
+
+   The question object includes an `answers` array. The submitted answer
+   contains `"answer": {"jour": "jeudi"}` and `"valid": true`. The workflow
+   can use that value to continue.
+
+5. To see the question and its status in the dashboard, open the link from
+   this command.
+
+   ```sh
    serfa dashboard --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
    ```
 
-| Page de question | Tableau de bord |
+| Question page | Dashboard |
 | --- | --- |
-| ![Formulaire et réponse enregistrée pour les notes de version](examples/quickstart/question.png) | ![Tableau de bord avec une question ayant reçu une réponse valide](examples/quickstart/dashboard.png) |
+| ![Release notes form with a saved answer](examples/quickstart/question.png) | ![Dashboard with a question that has a valid answer](examples/quickstart/dashboard.png) |
 
-Par défaut, en lançant simplement `serfa serve`, Serfa écoute sur
-`http://127.0.0.1:7777` et utilise `~/.serfa/serfa.db`.
-Avec Homebrew, `brew services start serfa` lance le service avec ces valeurs.
+You can also add another answer from the terminal while the demo runs.
 
-## Brancher le MCP
+```sh
+serfa answer q1 '{"jour":"jeudi"}' --comment "Ready to publish" \
+  --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+```
 
-Pour utiliser les outils depuis [Claude Code](https://code.claude.com/docs/en/mcp),
-démarrez Serfa avec l’adresse et la base par défaut, puis enregistrez le serveur
-MCP dans la configuration utilisateur.
+When you finish, stop the demo with `kill "$serfa_demo_pid"`. To try
+[serving a standalone HTML page](#publish-a-standalone-html-page), leave it
+running and follow that example first.
+
+## Run Serfa locally
+
+`serfa serve` runs in the foreground. With Homebrew, use
+`brew services start serfa` to run it in the background. Both default to
+`http://127.0.0.1:7777` and `~/.serfa/serfa.db`.
+
+A question, dashboard, or standalone page link grants access to its content.
+Keep these links private. See the [security policy](SECURITY.md) for what each
+link opens and the [CLI reference](docs/cli.md#dump-file-and-restore-file-23)
+for SQLite backups and restores.
+
+## Connect an MCP client
+
+Serfa also supports the Model Context Protocol (MCP). To connect
+[Claude Code](https://code.claude.com/docs/en/mcp), start Serfa with the
+default address and database, then register the MCP server in your user
+configuration.
 
 ```sh
 claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$(brew --prefix)/opt/serfa/bin/serfa mcp-headers\"}"
 ```
 
-Avec un binaire compilé par Cargo, remplacez `$(brew --prefix)/opt/serfa/bin/serfa`
-par son chemin absolu.
+If you built with Cargo, replace `$(brew --prefix)/opt/serfa/bin/serfa` with the
+absolute path to the binary.
 
-Dans Claude Code, `/mcp` permet de vérifier la connexion. Les outils disponibles
-sont `create_question {id, schema}`, `get_question {id}` et `list_questions`.
+In Claude Code, use `/mcp` to check the connection. The available tools are
+`create_question {id, schema}`, `get_question {id}`, and `list_questions`.
 
-Le helper vérifie le serveur à la connexion et fournit l’en-tête
-d’authentification. Gardez `127.0.0.1` dans l’URL. Si vous aviez enregistré
-Serfa avec `--header` au niveau utilisateur, retirez l’ancienne configuration
-avec `claude mcp remove serfa -s user`, puis utilisez la commande ci-dessus.
+The helper verifies the server at connection time and provides the
+authentication header. Keep `127.0.0.1` in the URL. If you previously
+registered Serfa with `--header` at user scope, remove that registration with
+`claude mcp remove serfa -s user`, then run the command above.
 
-## Publier une page HTML autonome
+## Publish a standalone HTML page
 
-Servez l’[annonce d’exemple](examples/quickstart/annonce.html) avec le serveur du
-démarrage rapide. Ouvrez le lien imprimé par `publish` pour lire l’annonce.
+You can also serve a report or demonstration that only needs to be viewed.
+Use the running quick start server to serve the
+[example announcement](examples/quickstart/annonce.html). Open the link
+printed by `publish` to read it.
 
 ```sh
 serfa publish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db" \
@@ -126,54 +158,67 @@ serfa publish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/s
 serfa pages annonces/ --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
 ```
 
-La page reste en base jusqu’à sa suppression. Pour inclure des ressources,
-listez leurs chemins après le fichier HTML, relativement à son dossier.
-Pour la supprimer de l’instance d’essai :
+The page stays in the database until you remove it. To include resources, list
+their paths after the HTML file, relative to its directory. To remove the
+page from the test instance, run the following command.
 
 ```sh
 serfa unpublish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
 ```
 
-Voir le [contrat v4](docs/contract-v4.md).
+See [contract v4](docs/contract-v4.md).
 
-Quand vous avez fini l’essai, arrêtez ce serveur avec `kill "$serfa_demo_pid"`.
-La base d’essai se trouve dans `$serfa_demo_dir`.
+When you finish the example, stop the server with `kill "$serfa_demo_pid"`.
 
-## La ligne de commande
+## Command line
 
-La CLI vérifie que le serveur tient le jeton avant de lui envoyer les requêtes.
-En usage courant avec l’adresse et la base par défaut :
+Use `serfa list` to find questions, `serfa show <id>` to read one, and
+`serfa watch <id> --json` to stream its answers as they arrive. To change
+a question's schema, create a question with a new ID.
 
-```sh
-serfa list                        # les questions, les plus récentes d’abord
-serfa show q1                     # schéma, réponses et lien de la page
-serfa list --json                 # les objets du contrat, pour un script
-serfa answer q1 '{"jour":"jeudi"}' --comment "Prêt à publier"
-serfa answer q1                   # réponse guidée par le schéma, au terminal
-serfa watch q1 --after 2
-serfa dump ~/serfa-copie.db       # serfa restore recharge une copie SQLite
-```
+Answers that fail validation are saved with `valid: false` and their errors.
+Check the validation result before using an answer in a workflow. See the
+[CLI reference](docs/cli.md) for commands, formats, and exit codes.
 
-Le serveur conserve les réponses non conformes avec `valid: false` et leurs
-erreurs. Chaque réponse est horodatée. Les formats, codes de sortie et autres
-commandes sont documentés dans [la référence CLI](docs/cli.md). Les interfaces
-HTTP et MCP sont décrites dans les [contrats v3](docs/contract-v3.md) et
-[v4](docs/contract-v4.md).
+## Agent skill
 
-## Le skill agent
-
-[Le skill Serfa](skills/serfa/SKILL.md) décrit comment un agent crée une
-question, dépose sa page et attend la réponse. Pour le relier à Claude Code
-après une installation Homebrew :
+The [Serfa skill](skills/serfa/SKILL.md) explains how an agent creates a
+question, uploads its page, and waits for an answer. After a Homebrew
+installation, link the skill to Claude Code.
 
 ```sh
 mkdir -p ~/.claude/skills
 ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.claude/skills/serfa
 ```
 
-Depuis un clone, utilisez `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
+From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
 
-## Licence
+## Update
 
-[MIT](LICENSE), comme déclaré dans les métadonnées Cargo. © 2026 BAPMAU SAS.
-La licence couvre tout le dépôt : code, exemples et médias.
+This repository is also the Homebrew tap. A `--HEAD` installation builds
+`main`. To install a newer commit, update the tap, rebuild Serfa, and
+restart the service.
+
+```sh
+brew update
+brew upgrade --fetch-HEAD serfa
+brew services restart serfa
+```
+
+`serfa --version` shows the installed commit as `HEAD-<commit>`. The skill
+symlink goes through `opt/serfa`, so new sessions use the updated skill.
+If you installed the Go prototype, see the
+[migration guide](docs/migration-go.md).
+
+## Reference and contribution
+
+- [CLI reference](docs/cli.md)
+- [Question, dashboard, HTTP, and MCP contracts](docs/contract-v3.md)
+- [Standalone page and answer provenance contracts](docs/contract-v4.md)
+- [Contribution guide and CI commands](CONTRIBUTING.md)
+
+## License
+
+The [MIT license](LICENSE) covers the entire repository, including code,
+examples, and media. The Cargo metadata declares the same license.
+Copyright © 2026 BAPMAU SAS.

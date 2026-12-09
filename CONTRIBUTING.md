@@ -1,8 +1,16 @@
-# Contribuer à serfa
+# Contribute to Serfa
 
-## Rejouer la CI depuis un clone propre
+## Run the CI checks from a fresh clone
 
-Installez Git, [rustup](https://rustup.rs/), un compilateur C (pour SQLite embarqué, `build-essential` sur Ubuntu ou les outils en ligne de commande de Xcode sur macOS), Node.js avec npm et Google Chrome. La version de Rust, avec `rustfmt` et `clippy`, est déclarée dans [`rust-toolchain.toml`](rust-toolchain.toml) : rustup l’installe à la première commande `cargo` du clone. La version de Node.js est déclarée dans [`.node-version`](.node-version). Si vous utilisez `fnm`, lancez `fnm install "$(cat .node-version)"` puis `fnm use "$(cat .node-version)"` depuis le clone.
+Install Git, [rustup](https://rustup.rs/), a C compiler for bundled SQLite
+(`build-essential` on Ubuntu or the Xcode Command Line Tools on macOS),
+Node.js with npm, and Google Chrome. The pinned Rust version and its
+`rustfmt` and `clippy` components are in
+[`rust-toolchain.toml`](rust-toolchain.toml). Rustup installs them on the
+first `cargo` command. The Node.js version is in
+[`.node-version`](.node-version). If you use `fnm`, run
+`fnm install "$(cat .node-version)"` and `fnm use "$(cat .node-version)"`
+from the repository root.
 
 ```sh
 git clone https://github.com/bapmau/serfa.git
@@ -11,7 +19,12 @@ rustc --version
 node --version
 ```
 
-Dans [la CI](.github/workflows/ci.yml), `test` exécute ces commandes depuis la racine du dépôt. Les tests de formulaires utilisent le canal `chrome` de Playwright en mode headless et simulent les requêtes de la page. Google Chrome doit être installé à son emplacement standard. `npm ci` installe la version verrouillée de `playwright-core`. Le dashboard est testé directement par Node.js. Le dernier test vérifie que chaque commande des workflows figure dans ce fichier.
+In [CI](.github/workflows/ci.yml), the `test` job runs these commands
+from the repository root. The form tests use Playwright's `chrome`
+channel in headless mode and simulate the page requests. Install
+Google Chrome in its standard location. `npm ci` installs the
+locked `playwright-core` version. Node.js tests the dashboard directly.
+The last test checks that this file lists each command the workflows run.
 
 ```sh
 (cd server/tests/browser && npm ci --include=dev --no-audit && npm test)
@@ -20,7 +33,8 @@ node --test server/tests/dashboard.test.mjs
 node --test server/tests/contributing.test.mjs
 ```
 
-Le check `rust` exécute les commandes suivantes. Les checks requis sur `main` portent les noms des jobs `test` et `rust` : un renommage se décide avec un mainteneur, qui met à jour les checks requis.
+The `rust` job runs the commands below. Coordinate any change to a required
+job name with a maintainer so branch protection stays in sync.
 
 ```sh
 git ls-files -z | xargs -0 -I{} find {} -size +512k | awk '{ print } END { exit (NR > 0) }'
@@ -29,12 +43,20 @@ cargo build --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-Les tests Rust d’intégration ouvrent des ports locaux. Un clone, les outils ci-dessus et l’accès aux registres de dépendances suffisent pour rejouer les checks.
+The Rust integration tests open local ports. A clone, the tools listed
+above, and access to the dependency registries are enough to run the checks.
 
-## Plateformes et installation
+## Platforms and installation
 
-- **Ubuntu 24.04 x64** : la CI vérifie la compilation depuis les sources, les tests Rust et Node.js, les formulaires dans Google Chrome fourni par l’image du runner, le formatage et Clippy.
-- **macOS avec Homebrew** : la [procédure de release](docs/release.md#répéter-linstallation-avant-publication) décrit le test d’installation de la formule sur un Mac propre. Pour vérifier le canal de développement publié sur `main`, utilisez macOS avec Homebrew et les outils en ligne de commande de Xcode. Le tap doit être accessible. Homebrew compile la formule avec son propre Rust, pas avec la version de `rust-toolchain.toml`.
+- **Ubuntu 24.04 x64.** CI builds from source and runs the Rust, Node.js,
+  and browser tests, formatting checks, and Clippy. The runner image
+  provides Google Chrome.
+- **macOS with Homebrew.** The
+  [release procedure](docs/release.md#test-the-installation-before-publishing)
+  describes how to test the formula on a clean Mac. To verify the
+  development channel from `main`, use Homebrew and the Xcode Command
+  Line Tools. You need access to the tap. Homebrew builds the formula
+  with its Rust toolchain, independently of `rust-toolchain.toml`.
 
   ```sh
   brew tap bapmau/serfa https://github.com/bapmau/serfa
@@ -42,19 +64,37 @@ Les tests Rust d’intégration ouvrent des ports locaux. Un clone, les outils c
   brew test serfa
   ```
 
-Toute autre cible d’installation reste à valider avant d’être annoncée.
+Verify other installation targets before announcing support.
 
-## Mises à jour et avis de sécurité
+## Updates and security advisories
 
-La [configuration de Dependabot](.github/dependabot.yml) couvre Cargo, npm et les actions GitHub. Les PR automatiques de mise à jour des versions sont en pause au lancement. Les workflows d’audit restent actifs. Les mises à jour d’actions conservent un SHA complet issu du dépôt officiel. Vérifiez le tag et le commit upstream lors de la revue.
+The [Dependabot configuration](.github/dependabot.yml) covers Cargo, npm,
+and GitHub Actions. Automatic version update pull requests are paused at
+launch. The audit workflows remain active. GitHub Actions updates keep
+a full SHA from the official repository. Verify the upstream tag and
+commit during review.
 
-Le test `mcp_responses_match_the_reference` de `server/tests/contract.rs` compare les réponses MCP (`initialize` pour chaque version de protocole, `notifications/initialized`, `tools/list`, `tools/call` en succès et en erreur) à la référence [`server/tests/mcp-responses.json`](server/tests/mcp-responses.json). Les identifiants de requête, les dates, la session et la version de serfa y sont remplacés par des marqueurs. Une montée de `rmcp` ou un changement de serfa qui modifie une réponse le fait échouer, tout comme une version de protocole ajoutée ou retirée par le SDK. Si le changement est voulu, régénérez la référence et relisez son diff dans la PR :
+The `mcp_responses_match_the_reference` test in `server/tests/contract.rs`
+compares MCP responses with
+[`server/tests/mcp-responses.json`](server/tests/mcp-responses.json).
+It covers `initialize` for each protocol version, `notifications/initialized`,
+`tools/list`, and successful and failed `tools/call` requests. The reference
+replaces request IDs, dates, session IDs, and the Serfa version with
+placeholders. The test catches response changes from Serfa or `rmcp` and
+protocol versions added or removed by the SDK. When the change is intended,
+regenerate the reference and review the diff in the pull request.
 
 ```sh
 SERFA_MCP_REFERENCE=write cargo test --locked --test contract mcp_responses_match_the_reference
 ```
 
-Le [workflow d’audit](.github/workflows/dependency-audit.yml) analyse les lockfiles sur les PR vers `main`, sur les pushes dans `main` et chaque semaine. `cargo audit` utilise la base RustSec courante et échoue sur les vulnérabilités connues. Ses avertissements informatifs sont à examiner dans le journal. `npm audit` inclut les dépendances de développement et échoue dès le niveau `low`. Les audits publient leurs propres statuts en complément des deux checks requis.
+The [audit workflow](.github/workflows/dependency-audit.yml) checks the
+lockfiles on pull requests into `main`, pushes to `main`, and every week.
+`cargo audit` uses the current RustSec database and fails on known
+vulnerabilities. Review its informational warnings in the log.
+`npm audit` includes development dependencies and fails at severity
+`low` or higher. These audits report the separate checks `cargo-audit`
+and `npm-audit`.
 
 ```sh
 cargo install --locked --version 0.23.0 cargo-audit
@@ -62,21 +102,59 @@ cargo audit --file Cargo.lock
 (cd server/tests/browser && npm audit --package-lock-only --include=dev --audit-level=low)
 ```
 
-Pour chaque nouvel avis, relevez son identifiant et le chemin de dépendance concerné, vérifiez l’impact sur serfa, puis privilégiez une mise à jour qui corrige l’avis et rejouez l’audit et les tests. Utilisez un canal privé si le signalement contient des détails sensibles. Si la correction doit attendre, consignez l’identifiant, le motif, les mesures de réduction du risque et une date de réexamen dans un suivi approuvé par un mainteneur. Toute exception RustSec se limite à un identifiant dans `.cargo/audit.toml`, avec ce suivi. Pour npm, gardez l’avis visible dans le résultat du workflow jusqu’à sa résolution.
+For each new advisory, record its ID and dependency path, check how it
+affects Serfa, and prefer an update that fixes it. Rerun the audit and
+tests after the update. Use a private channel for sensitive details.
+If a fix has to wait, record the ID, rationale, mitigations, and a review
+date in a follow-up approved by a maintainer. Limit a RustSec exception
+in `.cargo/audit.toml` to the advisory ID and link to that follow-up.
+Keep any npm advisory visible in the workflow result until it is resolved.
 
-## Monter jsonschema
+## Upgrade jsonschema
 
-serfa recompile le schéma d’une question à chaque réponse : une version de `jsonschema` qui juge autrement change le sens des questions déjà posées. Les verdicts stockés ne bougent pas, mais les prochaines réponses, si. Toute montée de `jsonschema` ou de `referencing` passe donc par le banc des verdicts, [`tools/verdicts`](tools/verdicts). Dependabot propose leurs mises à jour de version dans une même PR (un avis de sécurité, lui, peut n’en monter qu’un) : `referencing` fournit à `server/src/schema.rs` les méta-schémas que `jsonschema` embarque.
+Serfa recompiles a question's schema when it receives an answer.
+Changing the `jsonschema` version can affect how future answers to existing
+questions are judged. Stored verdicts stay the same. Run the
+[verdict comparison tool](tools/verdicts) for every upgrade of
+`jsonschema` or `referencing`. The Dependabot configuration groups their
+version updates, while an advisory might update just one package.
+`referencing` provides the meta-schemas that
+`server/src/schema.rs` uses with `jsonschema`.
 
-Le banc compile `server/src/schema.rs` deux fois, contre la version de `tools/verdicts/old/Cargo.toml` et celle de `tools/verdicts/new/Cargo.toml`. Il lance ensuite les deux sur la [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite) et sur `tools/verdicts/cases`. Chaque cas passe en 2020-12 tel quel (sans `$schema`, c’est le défaut de serfa), puis avec le `$schema` de 2019-09, draft-07, draft-06 et draft-04, à la place du sien, quelle que soit sa `compatibility` : une question peut porter n’importe quel schéma. Le banc liste chaque verdict qui change, avec le draft, le fichier et la description : un schéma désormais accepté ou refusé, une réponse désormais valide ou invalide. Il a son propre workspace : la CI ne le compile pas.
+The tool compiles `server/src/schema.rs` against the versions in
+`tools/verdicts/old/Cargo.toml` and `tools/verdicts/new/Cargo.toml`.
+It runs both against the
+[JSON Schema Test Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite)
+and `tools/verdicts/cases`. It runs each case as written under the
+2020-12 default without `$schema`, then replaces `$schema` with the
+meta-schema URL for 2019-09, draft-07, draft-06, and draft-04. It does this
+regardless of the case's `compatibility` because a question can use any
+supported draft. The output shows each change to schema acceptance or
+answer validation with the draft, file, and description. The comparison
+tool uses a separate workspace outside the standard CI build.
 
-1. Dans `old/Cargo.toml`, mettez les versions exactes de `jsonschema` et `referencing` de `Cargo.lock` sur `main`. Dans `new/Cargo.toml`, mettez celles de la montée.
-2. Si la montée modifie `server/src/schema.rs` et que l’ancien côté ne compile plus, copiez l’adaptateur de `main` (`git show origin/main:server/src/schema.rs > tools/verdicts/old/schema.rs`), et faites pointer le `path` de `[lib]` de `old/Cargo.toml` vers `schema.rs`.
-3. Ajoutez à `cases/` un fichier pour la montée, au format de la suite, sans `$schema`, avec un cas par correctif du changelog. Le paquet de `jsonschema` publié sur crates.io ne contient pas de changelog. Lisez-le avec `gh api repos/Stranger6667/jsonschema/contents/CHANGELOG.md -H "Accept: application/vnd.github.raw"`.
-4. Lancez le banc. Au premier lancement, il clone la suite au commit épinglé dans `run.sh`, puis il ne la télécharge plus. Pour monter la suite, changez ce commit.
+1. In `old/Cargo.toml`, pin the exact `jsonschema` and `referencing` versions
+   from the `main` lockfile. In `new/Cargo.toml`, set the candidate versions.
+2. If the upgrade changes `server/src/schema.rs` and the old side cannot
+   compile, copy the adapter from `main` with
+   `git show origin/main:server/src/schema.rs > tools/verdicts/old/schema.rs`.
+   Set `[lib]`'s `path` in `old/Cargo.toml` to `schema.rs`.
+3. Add a file to `cases/` in the suite format, with one case per changelog
+   fix and no `$schema`. Read the upstream changelog with
+   `gh api repos/Stranger6667/jsonschema/contents/CHANGELOG.md -H "Accept: application/vnd.github.raw"`.
+   The crates.io package omits it.
+4. Run the comparison tool. The first run clones the test suite at the
+   commit pinned in `run.sh` and reuses it on later runs. Update that
+   commit if you need to upgrade the suite.
 
 ```sh
 tools/verdicts/run.sh
 ```
 
-Listez dans la PR chaque verdict qui change, avec sa cause dans le changelog. Les mainteneurs valident ces changements de comportement lors de la revue. Sans changement de verdict, la montée suit le chemin ordinaire. Dans le banc, Cargo unifie les dépendances que les deux côtés acceptent en commun, comme `regex` : l’ancien côté tourne avec le `regex` qu’exige la nouvelle version, pas forcément avec celui de `main`. Tel qu’il est commité, le banc rejoue la montée de 0.60.2 à 0.63.1 et retrouve les 118 changements de verdict attendus (un par cas et par draft), dont 16 tirés de la suite.
+List changed verdicts in the pull request with their cause from the
+changelog. Maintainers review those changes. An upgrade without verdict
+changes follows the usual review process. Cargo unifies dependencies that
+both versions can use, such as `regex`. The old comparison target may
+therefore use a different `regex` from `main`. The checked-in comparison
+replays the upgrade from 0.60.2 to 0.63.1 and finds the expected 118
+changes, one per case and draft, including 16 from the suite.

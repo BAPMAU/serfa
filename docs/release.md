@@ -1,10 +1,19 @@
-# Préparer et publier la première version stable
+# Prepare and publish the first stable release
 
-Le premier tag proposé est `v0.1.0`. La release distribue une archive source et sa somme SHA-256. Homebrew compile avec le `Cargo.lock` de l’archive. Le tap reste le dépôt serfa, avec le canal `--HEAD` sur `main`.
+The proposed first tag is `v0.1.0`. The release includes a source archive
+and its SHA-256 checksum. Homebrew builds with the `Cargo.lock` in the
+archive. This repository remains the Homebrew tap, and the `--HEAD`
+channel follows `main`.
 
-## Produire l’archive candidate
+## Build the candidate archive
 
-Depuis la racine du dépôt, choisir le commit de release. Le bloc ci-dessous prend le `HEAD` courant. Pour publier, partir du commit retenu sur `main` : le bloc s’arrête sur un commit absent de `origin/main`. Relire ensuite les [notes de version](releases/v0.1.0.md) à ce commit. Lancer les blocs de ce document dans un shell dédié (`sh`) : `set -eu` le ferme au premier échec, sans fermer le terminal.
+Choose the release commit from the repository root. The following block
+uses the current `HEAD` and stops if the commit is absent from
+`origin/main`. Before publishing, verify that the
+[release notes](releases/v0.1.0.md) match that commit.
+
+Run the blocks in this guide in a dedicated POSIX shell (`sh`). With
+`set -eu`, the shell stops at the first error and your terminal stays open.
 
 ```sh
 set -eu
@@ -25,11 +34,20 @@ test -f "$stage/serfa-$version/LICENSE"
 grep -qx "version = \"$version\"" "$stage/serfa-$version/Cargo.toml"
 ```
 
-`git archive` prend les fichiers suivis au commit, dont le workspace Rust, son verrou, le skill complet, ses modèles et les contrats. À versions de Git et gzip identiques, le préfixe fixe, les modes normalisés et `gzip -n` permettent de régénérer les mêmes octets. Conserver l’archive vérifiée et publier ce fichier tel quel. Si le répertoire temporaire a disparu d’ici la publication, régénérer l’archive au même commit et vérifier que sa somme n’a pas changé.
+`git archive` takes the tracked files from the commit. This includes the
+Rust workspace, lockfile, agent skill, example pages, and contracts. The
+fixed prefix, normalized permissions, and `gzip -n` make the archive
+reproducible when using the same Git and gzip versions. Keep the verified
+archive and publish those exact bytes. If the temporary directory is gone
+by publication time, regenerate the archive from the same commit and
+verify that its checksum matches.
 
-## Répéter l’installation avant publication
+## Test the installation before publishing
 
-Sur un Mac de test sans tap ni installation serfa, préparer un tap local dans le répertoire temporaire. La formule de ce tap lira l’archive candidate en `file://` et clonera le même commit pour le test HEAD. Exécuter les blocs dans le même shell que l’étape précédente.
+On a test Mac without a Serfa tap or installation, create a local tap in
+the temporary directory. The tap uses the candidate archive through
+`file://` and clones the same commit for the HEAD test. Run these blocks
+in the same shell as the previous step.
 
 ```sh
 git init --bare --initial-branch=main "$stage/source.git"
@@ -41,7 +59,14 @@ printf '  url "file://%s/%s"\n  sha256 "%s"\n' "$stage" "$asset" "$sha256"
 printf '  head "file://%s/source.git", branch: "main", using: :git\n' "$stage"
 ```
 
-Dans `$stage/tap/Formula/serfa.rb`, insérer les lignes `url` et `sha256` affichées après `homepage`, remplacer la ligne `head` par la troisième, puis installer le tap local. Si Homebrew requiert une approbation de confiance, vérifier la formule puis exécuter `brew trust --tap bapmau/serfa` après le `brew tap`. Ce tap de répétition contient uniquement la formule candidate. L’approbation du tap couvre les deux installations, même après la désinstallation du stable. Après le `brew untap`, la retirer avec `brew untrust --tap bapmau/serfa`, pour que l’étape 4 de la publication redemande l’approbation du tap public.
+In `$stage/tap/Formula/serfa.rb`, add the printed `url` and `sha256` lines
+after `homepage` and replace `head` with the third line. If Homebrew asks
+you to trust the tap, inspect the formula and run
+`brew trust --tap bapmau/serfa` after `brew tap`. The local tap contains
+only the candidate formula. The approval covers both installations,
+even after uninstalling the stable version. After `brew untap`, remove
+the approval with `brew untrust --tap bapmau/serfa` so the public tap
+test in step 4 asks for its own approval.
 
 ```sh
 git -C "$stage/tap" add Formula/serfa.rb
@@ -63,16 +88,21 @@ brew uninstall serfa
 brew untap bapmau/serfa
 ```
 
-## Publier et activer le canal stable
+## Publish and enable the stable channel
 
-1. Vérifier que la CI de `main` est verte sur ce commit : la commande affiche `success`, et seulement ce mot.
+1. Verify that CI passed on `main` for this commit. The following command
+   must print only `success`.
 
    ```sh
    gh run list --commit "$commit" --workflow ci.yml --event push --json conclusion --jq '.[].conclusion' | sort -u
    ```
 
-   Après validation de la publication par le mainteneur, créer le tag annoté sur le commit vérifié (`git tag -a "$tag" "$commit" -m "serfa $version"`), puis pousser ce tag (`git push origin "refs/tags/$tag"`).
-2. Publier l’archive vérifiée et sa somme avec les notes du commit. Utiliser l’asset ajouté à la release, dont on maîtrise les octets.
+   Once the maintainer approves publication, create an annotated tag at
+   the verified commit with `git tag -a "$tag" "$commit" -m "serfa $version"`
+   and push it with `git push origin "refs/tags/$tag"`.
+2. Publish the verified archive and checksum with the release notes from
+   the same commit. Use the uploaded release asset as the source, so
+   you control the archive bytes.
 
    ```sh
    gh release create "$tag" "$stage/$asset" "$stage/$asset.sha256" \
@@ -80,7 +110,13 @@ brew untap bapmau/serfa
      --notes-file "$stage/serfa-$version/docs/releases/$tag.md"
    ```
 
-3. Une fois la release accessible publiquement, vérifier le téléchargement sans authentification. Reporter les lignes imprimées dans `Formula/serfa.rb` après `homepage` : `brew style` les veut avant `license`. Dans la même PR d’activation du stable, passer à `brew install serfa` et `brew reinstall serfa` les commandes `--HEAD` de la doc utilisateur (README, migration depuis le POC Go) et y renvoyer au parcours Cargo ci-dessous. Conserver les assets de la release associés au tag.
+3. Once the release is public, verify the download without credentials.
+   In `Formula/serfa.rb`, insert the printed lines after `homepage` so
+   they appear before `license`, as required by `brew style`. In the
+   same pull request, change the end-user commands from `--HEAD` to
+   `brew install serfa` and `brew reinstall serfa` in the README and Go
+   migration guide. Link to the Cargo instructions below. Keep the
+   release assets associated with the tag.
 
    ```sh
    url="https://github.com/bapmau/serfa/releases/download/$tag/$asset"
@@ -89,7 +125,15 @@ brew untap bapmau/serfa
    printf '  url "%s"\n  sha256 "%s"\n' "$url" "$sha256"
    ```
 
-4. Depuis un macOS propre et un clone au tag, rejouer les deux premières sections avant l’intégration de la PR d’activation, en mettant dans la formule du tap local les lignes `url` et `sha256` imprimées à l’étape 3 au lieu de celles en `file://`. Ne pas reprendre la somme recalculée sur ce Mac : une autre version de Git ou de gzip peut produire d’autres octets, et `brew install` refuserait alors l’asset publié. Une fois la PR intégrée, vérifier le parcours public suivant sur un Mac propre, avec le port `7777` libre. Si Homebrew demande d’approuver la formule publique, exécuter `brew trust --formula bapmau/serfa/serfa` après le `brew tap`.
+4. Before merging the activation pull request, rerun the first two
+   sections from a clone at the tag on a clean Mac. Put the public
+   `url` and `sha256` from step 3 in the local tap formula. Use the
+   published checksum since a different Git or gzip version can
+   produce different bytes that Homebrew would reject. After the
+   pull request is merged, run the following public installation
+   check on a clean Mac with port `7777` free. If Homebrew asks you
+   to trust the public formula, run
+   `brew trust --formula bapmau/serfa/serfa` after `brew tap`.
 
    ```sh
    set -eu
@@ -116,9 +160,10 @@ brew untap bapmau/serfa
    serfa list --json
    ```
 
-## Installer depuis le tag avec Cargo
+## Install from the tag with Cargo
 
-Avec Rust et Cargo installés, compiler depuis le clone au tag. Le skill, ses modèles et les contrats restent disponibles dans l’arborescence du clone.
+With Rust and Cargo installed, clone the tag and build from it. The agent
+skill, example pages, and contracts are available in the clone.
 
 ```sh
 git clone --branch v0.1.0 --depth 1 https://github.com/bapmau/serfa.git serfa-v0.1.0
@@ -127,4 +172,6 @@ cargo install --locked --path server
 serfa --version
 ```
 
-`serfa` démarre alors le serveur. Pour le skill et le MCP, suivre le README avec `$PWD/skills/serfa` comme source du lien et `$HOME/.cargo/bin/serfa mcp-headers` comme `headersHelper`.
+Run `serfa` to start the server. Follow the README to set up the skill
+and MCP. Use `$PWD/skills/serfa` as the skill location and
+`$HOME/.cargo/bin/serfa mcp-headers` as the `headersHelper`.
