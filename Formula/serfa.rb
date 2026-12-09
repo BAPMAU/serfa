@@ -11,10 +11,11 @@ class Serfa < Formula
     ENV["SERFA_VERSION"] = version.to_s
     system "cargo", "install", *std_cargo_args(path: "server")
 
-    # The agent skill, whole folder, plus the contract its SKILL.md links to (../../docs);
-    # v4 links to the previous versions of the contract.
+    # Preserve the relative links between the skill, contracts and references.
     pkgshare.install "skills"
-    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md", "docs/contract-v1.md"
+    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md", "docs/contract-v1.md",
+                             "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
+    (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
 
   def caveats
@@ -60,5 +61,9 @@ class Serfa < Formula
     assert_path_exists pkgshare/"docs/contract-v3.md"
     assert_path_exists pkgshare/"docs/contract-v2.md"
     assert_path_exists pkgshare/"docs/contract-v1.md"
+    assert_path_exists pkgshare/"docs/cli.md"
+    assert_path_exists pkgshare/"docs/dashboard.md"
+    assert_path_exists pkgshare/"docs/errors.md"
+    assert_path_exists pkgshare/"docs/adr/0001-reecriture-rust.md"
   end
 end

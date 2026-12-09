@@ -34,8 +34,8 @@ A rejected upload leaves the previous page intact.
 
 SQLite has stored these files since schema version 2. `dump` includes
 them, and `restore` revalidates IDs, paths, extensions, sizes, and entry
-files. An older backup is migrated on load. The original `restore` page
-counts still refer to question pages.
+files. An older backup is migrated on load. The `pages` count in both `dump`
+and `restore` refers to question pages.
 
 ## Threat model
 

@@ -1542,7 +1542,7 @@ async fn publish_open_list_and_unpublish() {
     let published = srv
         .cli(&[
             "publish",
-            "rapports/demo/day",
+            "annonces/notes",
             source,
             "assets",
             "--addr",
@@ -1585,23 +1585,29 @@ async fn publish_open_list_and_unpublish() {
         404
     );
 
-    let other = srv.cli(&["publish", "other/demo", source, "--json"]).await;
+    let other = srv
+        .cli(&["publish", "annonces-archives/notes", source, "--json"])
+        .await;
     assert_eq!(exit(&other), 0, "{}", stderr(&other));
     assert!(serde_json::from_str::<Value>(&stdout(&other)).unwrap()["url"].is_string());
+    let broad = srv.cli(&["pages", "annonces", "--json"]).await;
+    assert_eq!(exit(&broad), 0, "{}", stderr(&broad));
+    let pages: Vec<Value> = serde_json::from_str(&stdout(&broad)).unwrap();
+    assert_eq!(pages.len(), 2);
     let list = srv
-        .cli(&["pages", "rapports/demo", "--json", "--addr", &localhost])
+        .cli(&["pages", "annonces/", "--json", "--addr", &localhost])
         .await;
     assert_eq!(exit(&list), 0, "{}", stderr(&list));
     let pages: Vec<Value> = serde_json::from_str(&stdout(&list)).unwrap();
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0]["id"], "rapports/demo/day");
+    assert_eq!(pages[0]["id"], "annonces/notes");
     assert_eq!(pages[0]["url"], url.as_str());
     assert_eq!(pages[0]["files"], 2);
     assert_eq!(pages[0]["bytes"], html.len() + png.len());
-    let removed = srv.cli(&["unpublish", "rapports/demo/day"]).await;
+    let removed = srv.cli(&["unpublish", "annonces/notes"]).await;
     assert_eq!(exit(&removed), 0, "{}", stderr(&removed));
     assert_eq!(browser.get(url).send().await.unwrap().status(), 404);
-    assert_eq!(exit(&srv.cli(&["unpublish", "rapports/demo/day"]).await), 3);
+    assert_eq!(exit(&srv.cli(&["unpublish", "annonces/notes"]).await), 3);
 }
 
 #[tokio::test]

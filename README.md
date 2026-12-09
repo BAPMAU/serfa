@@ -18,6 +18,11 @@ session.
   SQLite. A script can wait for a reply or read saved answers from the
   command line.
 
+A question defines what answers Serfa expects. Its optional question page
+lets a person respond in the browser. The dashboard lists questions and
+links to their pages. A standalone page publishes HTML and assets at its
+own URL without creating a question.
+
 [Try the quick start](#quick-start) to submit a decision and read it back as JSON.
 
 ## Install

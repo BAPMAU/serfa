@@ -78,8 +78,9 @@ brew test serfa
 test "$(serfa --version)" = "$version"
 share="$(brew --prefix serfa)/share/serfa"
 diff -r "$stage/serfa-$version/skills" "$share/skills"
-for contract in "$stage/serfa-$version"/docs/contract-v*.md; do
-  cmp "$contract" "$share/docs/${contract##*/}"
+docs="$stage/serfa-$version/docs"
+for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+  cmp "$doc" "$share/docs/${doc#"$docs"/}"
 done
 brew uninstall serfa
 brew install --HEAD serfa
@@ -148,8 +149,9 @@ brew untap bapmau/serfa
    test "$(serfa --version)" = "$version"
    share="$(brew --prefix serfa)/share/serfa"
    diff -r "$stage/serfa-$version/skills" "$share/skills"
-   for contract in "$stage/serfa-$version"/docs/contract-v*.md; do
-     cmp "$contract" "$share/docs/${contract##*/}"
+   docs="$stage/serfa-$version/docs"
+   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+     cmp "$doc" "$share/docs/${doc#"$docs"/}"
    done
    brew services start serfa
    trap 'brew services stop serfa' EXIT

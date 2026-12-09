@@ -72,7 +72,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `payload_too_large` | 413 | HTTP | 4 | Body or page exceeds the size limit |
 | `schema_invalid` | 422 | Tool | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
 | `answer_empty` | 422 | — | 4 | Missing both `answer` and `comment` |
-| `rate_limited` | 429 | HTTP | 6 | Too many requests. Retry later (#17). |
+| `rate_limited` | 429 | HTTP | 6 | Reserved. Serfa currently enforces no rate limit (#17). |
 | `internal` | 500 | Tool, HTTP | 1 | Serfa failed. See the log for the cause. |
 | `storage_unavailable` | 503 | Tool, HTTP | 6 | Database busy or disk full. Retry later. If an unreadable database or token caused degraded mode on startup, fix the cause in the log and restart Serfa. |
 | `usage` | — | — | 2 | CLI only. Invalid command, option, or argument. |
