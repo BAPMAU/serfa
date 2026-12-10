@@ -3216,37 +3216,53 @@ impl Drop for KillOnDrop {
 }
 
 /// Starts the binary on a free port, its stderr in `log`; its URL and token.
+/// A port found free can be taken before serfa listens on it (a process
+/// another test spawns holds the probe until its exec): serfa exits,
+/// and another port is tried.
 async fn binary(dir: &Path) -> (KillOnDrop, String, String) {
     let db = dir.join("serfa.db");
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    // Appended to, as launchd opens the log of brew services.
-    let log = std::fs::File::options()
-        .append(true)
-        .create(true)
-        .open(dir.join("log"))
-        .unwrap();
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
-        .args(["serve", "--addr", &addr.to_string(), "--data"])
-        .arg(&db)
-        .stderr(log)
-        .spawn()
-        .unwrap();
-    let child = KillOnDrop(child);
-    let url = format!("http://{addr}");
-    // Serving first, then the token: serfa writes its token before it
-    // serves, while a token read first could be a file just created, still
-    // empty (the 401 that sigterm_with_an_mcp_session met now and then).
-    loop {
-        if reqwest::get(format!("{url}/")).await.is_ok()
-            && let Ok(token) = std::fs::read_to_string(db.with_file_name("token"))
-        {
-            return (child, url, token.trim().to_owned());
+    for _ in 0..5 {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        // Appended to, as launchd opens the log of brew services.
+        let log = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(dir.join("log"))
+            .unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(["serve", "--addr", &addr.to_string(), "--data"])
+            .arg(&db)
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let mut child = KillOnDrop(child);
+        let url = format!("http://{addr}");
+        let started = std::time::Instant::now();
+        // Serving first, then the token: serfa writes its token before it
+        // serves, while a token read first could be a file just created, still
+        // empty (the 401 that sigterm_with_an_mcp_session met now and then).
+        while child.try_wait().unwrap().is_none() {
+            let served = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                reqwest::get(format!("{url}/")),
+            )
+            .await;
+            if matches!(served, Ok(Ok(_)))
+                && let Ok(token) = std::fs::read_to_string(db.with_file_name("token"))
+            {
+                return (child, url, token.trim().to_owned());
+            }
+            assert!(started.elapsed().as_secs() < 10, "{url}: not serving");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    panic!(
+        "serfa exited 5 times: {}",
+        std::fs::read_to_string(dir.join("log")).unwrap()
+    );
 }
 
 /// The log (#17): a file open to other accounts is closed to 0600 at
