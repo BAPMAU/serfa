@@ -1,0 +1,7 @@
+# Addresses allowed as author, committer or Co-authored-by in the commits added to main
+# (.github/workflows/commit-identities.yml), one per line, case ignored. This file is
+# public: an address goes here only if it may be published.
+4059803+baptou12@users.noreply.github.com
+bap.maurel@gmail.com
+baptou12@gmail.com
+noreply@github.com
