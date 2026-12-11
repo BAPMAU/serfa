@@ -11,7 +11,7 @@ checks. Use this document for decisions that require reviewer judgment.
   checks that Clippy misses, such as `_ = x;` and `.ok();`.
 - **Disallowed methods.** `clippy.toml` lists each method and the reason.
 - **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
-  verify `test`, `rust`, `cargo-audit`, and `npm-audit`.
+  verify `test`, `rust`, `macos`, `cargo-audit`, and `npm-audit`.
 - **Observable behavior.** [Contract v4](docs/contract-v4.md) links to
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a

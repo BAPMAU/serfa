@@ -71,8 +71,22 @@ struct Inner {
     conn: Mutex<Connection>,
     path: PathBuf,
     /// Held as long as the store lives: a second serfa on the same base is
-    /// refused.
-    _lock: File,
+    /// refused. Declared after `conn`, so released once it is closed.
+    _lock: Lock,
+}
+
+/// The lock of a base, released when dropped, not when the last copy of
+/// its descriptor closes: a process spawned at that moment holds one until
+/// its exec, and a store opened right after would find the base taken
+/// (seen on macOS and Linux).
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.unlock() {
+            crate::log!("cannot release the lock of the base: {e:?}");
+        }
+    }
 }
 
 impl SqliteStore {
@@ -118,7 +132,7 @@ impl SqliteStore {
         Ok(Self(Arc::new(Inner {
             conn: Mutex::new(conn),
             path: path.to_owned(),
-            _lock: lock,
+            _lock: Lock(lock),
         })))
     }
 
