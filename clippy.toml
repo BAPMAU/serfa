@@ -2,4 +2,15 @@ disallowed-methods = [
     # #79: a stream that reads through spawn_blocking is Pending on its first
     # poll, so `now_or_never().is_none()` passes whether it waits or reads.
     { path = "futures_util::FutureExt::now_or_never", reason = "one poll cannot tell waiting from reading: wait a bound (tokio::time::timeout)" },
+    # Waits that end only when the other side does: a mutant that removes the
+    # awaited event turns the test into a hang instead of a failure (#127,
+    # CODING_STANDARDS.md). None is used outside tests.
+    { path = "std::sync::mpsc::Receiver::recv", reason = "unbounded wait: recv_timeout" },
+    { path = "std::thread::JoinHandle::join", reason = "unbounded wait: send the result on a channel and recv_timeout it" },
+    { path = "std::process::Child::wait", reason = "unbounded wait: bounded::status in server/tests, or poll try_wait against a deadline" },
+    { path = "std::process::Child::wait_with_output", reason = "unbounded wait: bounded::output in server/tests" },
+    { path = "std::process::Command::output", reason = "unbounded wait: spawn, then bounded::output in server/tests" },
+    { path = "std::process::Command::status", reason = "unbounded wait: spawn, then bounded::status in server/tests" },
+    { path = "tokio::io::AsyncReadExt::read_to_end", reason = "unbounded wait: inside tokio::time::timeout, allowed with the bound as reason" },
+    { path = "tokio::io::AsyncReadExt::read_to_string", reason = "unbounded wait: inside tokio::time::timeout, allowed with the bound as reason" },
 ]

@@ -16,6 +16,7 @@ fn a_closed_store_frees_its_base_while_processes_spawn() {
             let stop = stop.clone();
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
+                    #[allow(clippy::disallowed_methods, reason = "true exits at once")]
                     std::process::Command::new("true").status().unwrap();
                 }
             })
@@ -26,6 +27,10 @@ fn a_closed_store_frees_its_base_while_processes_spawn() {
         .collect();
     stop.store(true, Ordering::Relaxed);
     for spawner in spawners {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a spawner stops after its current `true`"
+        )]
         spawner.join().unwrap();
     }
     assert!(
