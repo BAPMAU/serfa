@@ -33,7 +33,7 @@ pub fn output(mut child: Child, limit: Duration) -> Output {
     let status = status(&mut child, limit);
     let read = |pipe: mpsc::Receiver<Vec<u8>>| {
         pipe.recv_timeout(limit)
-            .expect("a pipe still open after the child exited")
+            .expect("a pipe not read to its end: still open, or unreadable")
     };
     Output {
         status,

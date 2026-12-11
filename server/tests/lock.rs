@@ -11,27 +11,26 @@ fn a_closed_store_frees_its_base_while_processes_spawn() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("serfa.db");
     let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let spawners: Vec<_> = (0..4)
-        .map(|_| {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    #[allow(clippy::disallowed_methods, reason = "true exits at once")]
-                    std::process::Command::new("true").status().unwrap();
-                }
-            })
-        })
-        .collect();
+    let (done, stopped) = std::sync::mpsc::channel();
+    for _ in 0..4 {
+        let (stop, done) = (stop.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                // A bounded wait would slow the spawns this test races with.
+                #[allow(clippy::disallowed_methods, reason = "`true` exits at once")]
+                std::process::Command::new("true").status().unwrap();
+            }
+            done.send(()).unwrap();
+        });
+    }
     let refused: Vec<_> = (0..2000)
         .filter_map(|_| serfa::sqlite::SqliteStore::open(&db).err())
         .collect();
     stop.store(true, Ordering::Relaxed);
-    for spawner in spawners {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "a spawner stops after its current `true`"
-        )]
-        spawner.join().unwrap();
+    for _ in 0..4 {
+        stopped
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
     }
     assert!(
         refused.is_empty(),

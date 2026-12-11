@@ -4,7 +4,8 @@ disallowed-methods = [
     { path = "futures_util::FutureExt::now_or_never", reason = "one poll cannot tell waiting from reading: wait a bound (tokio::time::timeout)" },
     # Waits that end only when the other side does: a mutant that removes the
     # awaited event turns the test into a hang instead of a failure (#127,
-    # CODING_STANDARDS.md). None is used outside tests.
+    # CODING_STANDARDS.md). None is used outside tests: a use in the server
+    # would take an #[allow] with its reason, as any method listed here.
     { path = "std::sync::mpsc::Receiver::recv", reason = "unbounded wait: recv_timeout" },
     { path = "std::thread::JoinHandle::join", reason = "unbounded wait: send the result on a channel and recv_timeout it" },
     { path = "std::process::Child::wait", reason = "unbounded wait: bounded::status in server/tests, or poll try_wait against a deadline" },
