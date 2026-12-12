@@ -44,13 +44,13 @@ jobs:
           git init --bare --initial-branch=main "$stage/source.git"
           git -C "$stage/source.git" fetch --no-tags "$PWD" "$CANDIDATE_COMMIT:refs/heads/main"
           mkdir -p "$stage/tap/Formula"
+          git show 8530aec150372ba79cae34a590cf735e3f092663:Formula/serfa.rb > "$stage/activation-formula.rb"
           python3 - "$stage" "$CANDIDATE_SHA256" <<'PY'
           from pathlib import Path
           import sys
           stage, sha = Path(sys.argv[1]), sys.argv[2]
-          formula = (stage / 'serfa-0.1.0/Formula/serfa.rb').read_text()
-          formula = formula.replace('  license "MIT"', f'  url "https://github.com/bapmau/serfa/releases/download/v0.1.0/serfa-0.1.0.tar.gz"\n  sha256 "{sha}"\n  license "MIT"')
-          formula = formula.replace('head "https://github.com/bapmau/serfa.git", branch: "main"', f'head "file://{stage}/source.git", branch: "main", using: :git')
+          formula = (stage / 'activation-formula.rb').read_text()
+          formula = formula.replace('head "https://github.com/bapmau/serfa.git", branch: "main"', f'head "file://{stage}/source.git", branch: "main",\n       using: :git')
           (stage / 'tap/Formula/serfa.rb').write_text(formula)
           PY
           git -C "$stage/tap" init --initial-branch=main
@@ -58,13 +58,13 @@ jobs:
           git -C "$stage/tap" -c user.name=Serfa -c user.email=serfa@example.invalid commit -m 'Stage candidate'
           brew tap bapmau/serfa "$stage/tap"
           if brew commands | grep -qx trust; then brew trust --tap bapmau/serfa; fi
+          brew style bapmau/serfa/serfa
       - name: Install stable, test package and service
         shell: bash
         run: |
           set -euo pipefail
           brew install serfa
           brew test serfa
-          brew style bapmau/serfa/serfa
           test "$(serfa --version)" = 0.1.0
           share="$(brew --prefix serfa)/share/serfa"
           diff -r "$CANDIDATE_STAGE/serfa-0.1.0/skills" "$share/skills"
