@@ -5,7 +5,7 @@ Serfa serves the dashboard at `/` and lists questions from newest to
 oldest. The search box filters the list as you type. Open a row to answer
 on its question page.
 
-The binary embeds [server/src/dashboard.html](../server/src/dashboard.html).
+The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
 
 ## Request flow

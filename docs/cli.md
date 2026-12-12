@@ -3,7 +3,7 @@
 Use the `serfa` command to create questions, read and stream answers, publish
 HTML pages, and back up the local database. The CLI works with the running
 Serfa server and can be used without MCP. For a first walkthrough, see the
-[quick start](../README.md#quick-start).
+[quick start](https://github.com/BAPMAU/serfa/blob/main/README.md#quick-start).
 
 ## HTTP API client
 
@@ -236,7 +236,7 @@ output still contains the question and standard error contains the error.
 
 Prints one line per answer as it arrives, starting with existing answers
 after the first `N`. The command exits with `0` on `SIGTERM`, `130` on
-`Ctrl-C` so a shell loop can stop, and `6` if the server disconnects
+`Ctrl-C` so a shell loop can stop, and `6` if the stream closes, including after a restore
 (`serfa closed the stream of <id>`, with the cause). It accepts SSE lines
 ending in `\n`, `\r\n`, or `\r`. An event larger than 4 MiB gives exit
 code `1` because the stream is inconsistent with Serfa's limits. Line
@@ -280,7 +280,9 @@ With `--json`, `publish` returns `url`. Publishing an existing ID
 keeps its URL and replaces the files atomically. The page stays
 available until it is removed.
 
-`pages` lists pages in server order and supports filtering IDs by prefix.
+`pages` lists pages in server order and filters IDs by literal prefix. For example,
+`annonces` matches both `annonces/notes` and `annonces-archives/notes`.
+With `annonces/`, only the first ID matches.
 `--json` prints the array from [contract v4](contract-v4.md#http-routes).
 `unpublish` is silent on success, or prints the removed ID with `--json`.
 An unknown ID gives exit code `3`.
@@ -343,11 +345,15 @@ dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
   because the destination must be a file. The counts come from the copy,
   opened read-only. The CLI never opens the live database. With
   `--json`, returns `{"questions", "answers", "pages", "file"}`.
+  If the completed copy exceeds the 1 GiB restore limit, the CLI keeps the
+  file, exits successfully and warns on standard error in both output modes.
+  Both commands include standalone pages and their assets. Their `pages`
+  count records how many questions have a page.
 - **`restore`.** This command replaces the entire database. The CLI
   uploads the backup and the server reads it in read-only mode throughout,
   whether it accepts the backup or rejects it. The server checks:
-  - **Schema.** The backup must match Serfa's table and index definitions
-    exactly. A manually recreated table, generated column, virtual
+  - **Schema.** The backup must match the exact table and index definitions for
+    its declared schema version. A manually recreated table, generated column, virtual
     table, view, trigger, or extra index is rejected before Serfa reads
     any rows.
   - **Completeness.** A database in WAL mode may have writes in a missing
@@ -572,7 +578,7 @@ exit code before the code compiles.
   for `ask` (contract v3), and `GET /admin/dump` and
   `POST /admin/restore` for backups.
 - **Formula.** Starts `serfa serve` (#13).
-- **Documentation.** The [README](../README.md) shows the quick start. The
+- **Documentation.** The [README](https://github.com/BAPMAU/serfa/blob/main/README.md) shows the quick start. The
   [Serfa skill](../skills/serfa/SKILL.md) describes the CLI workflow for
   agents without MCP.
 - **Dependencies.** The HTTP client is `reqwest` with its default
