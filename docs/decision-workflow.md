@@ -106,3 +106,28 @@ to the exact question and answer, replay protection, and the classifier's actual
 behavior. A WebAuthn proposal also needs a loopback-origin and authenticator
 compatibility experiment. Do not synthesize an SDK consent note from the current
 Serfa provenance or attempt to bypass the host's permission rules.
+
+### Loopback experiment
+
+Run after installing the browser-test dependencies:
+
+```sh
+node server/tests/browser/webauthn-probe.mjs
+```
+
+On Chrome 158.0.8127.108 (2026-12-12), using mocked page responses and a CDP
+virtual platform authenticator:
+
+| Origin | Virtual user verification | Result |
+| --- | --- | --- |
+| `http://localhost:17778` | Available and verified | Credential created |
+| `http://127.0.0.1:17778` | Available and verified | `SecurityError`: invalid domain |
+| `http://localhost:17778` | Unavailable | `NotAllowedError` |
+
+Both origins were secure contexts; that alone does not make an IP address a
+valid relying-party ID. These results test browser compatibility only: simulated
+presence is not evidence of a human, and no Serfa answer is signed or stored.
+The current Serfa proof client deliberately requires `127.0.0.1`; changing the
+origin would require reviewing the existing localhost pinning and threat model.
+Physical Touch ID/Windows Hello, registration and recovery, assertion replay
+protection, and the live SDK classifier relay are not validated by this probe.
