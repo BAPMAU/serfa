@@ -15,8 +15,8 @@ class Serfa < Formula
 
     # Preserve the relative links between the skill, contracts and references.
     pkgshare.install "skills"
-    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md", "docs/contract-v1.md",
-                             "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
+    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md",
+                             "docs/contract-v1.md", "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
 
