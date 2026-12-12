@@ -1,0 +1,97 @@
+name: Release candidate installation
+
+on:
+  push:
+    branches: [test/release-v0.1.0-a037188]
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CANDIDATE_COMMIT: a0371881aeb00edadc1cb97aed8267e699c7db04
+      CANDIDATE_SHA256: 86657dc34f008c92a911eccb0cea80fe3671476b7185ee1f73c018b4d1b9c57f
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify clean runner and stage the exact candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if brew list --formula | grep -qx serfa; then
+            echo 'Serfa is already installed'; exit 1
+          fi
+          if brew tap | grep -qx bapmau/serfa; then
+            echo 'Serfa tap already exists'; exit 1
+          fi
+          if test -e "$HOME/.serfa"; then
+            echo 'Serfa data already exists'; exit 1
+          fi
+          stage=$(mktemp -d)
+          echo "CANDIDATE_STAGE=$stage" >> "$GITHUB_ENV"
+          git -c tar.umask=0022 -c 'tar.tar.gz.command=gzip -n -6' archive \
+            --format=tar.gz --prefix=serfa-0.1.0/ "$CANDIDATE_COMMIT" > "$stage/serfa-0.1.0.tar.gz"
+          printf '%s  %s\n' "$CANDIDATE_SHA256" "$stage/serfa-0.1.0.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$stage/serfa-0.1.0.tar.gz" -C "$stage"
+          git init --bare --initial-branch=main "$stage/source.git"
+          git -C "$stage/source.git" fetch --no-tags "$PWD" "$CANDIDATE_COMMIT:refs/heads/main"
+          mkdir -p "$stage/tap/Formula"
+          python3 - "$stage" "$CANDIDATE_SHA256" <<'PY'
+          from pathlib import Path
+          import sys
+          stage, sha = Path(sys.argv[1]), sys.argv[2]
+          formula = (stage / 'serfa-0.1.0/Formula/serfa.rb').read_text()
+          formula = formula.replace('  license "MIT"', f'  url "file://{stage}/serfa-0.1.0.tar.gz"\n  sha256 "{sha}"\n  license "MIT"')
+          formula = formula.replace('head "https://github.com/bapmau/serfa.git", branch: "main"', f'head "file://{stage}/source.git", branch: "main", using: :git')
+          (stage / 'tap/Formula/serfa.rb').write_text(formula)
+          PY
+          git -C "$stage/tap" init --initial-branch=main
+          git -C "$stage/tap" add Formula/serfa.rb
+          git -C "$stage/tap" -c user.name=Serfa -c user.email=serfa@example.invalid commit -m 'Stage candidate'
+          brew tap bapmau/serfa "$stage/tap"
+          if brew commands | grep -qx trust; then brew trust --tap bapmau/serfa; fi
+      - name: Install stable, test package and service
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install serfa
+          brew test serfa
+          test "$(serfa --version)" = 0.1.0
+          share="$(brew --prefix serfa)/share/serfa"
+          diff -r "$CANDIDATE_STAGE/serfa-0.1.0/skills" "$share/skills"
+          docs="$CANDIDATE_STAGE/serfa-0.1.0/docs"
+          for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+            cmp "$doc" "$share/docs/${doc#"$docs"/}"
+          done
+          brew services start serfa
+          trap 'brew services stop serfa' EXIT
+          for attempt in {1..20}; do
+            if serfa list --json >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          serfa list --json
+          echo 'Stable installation, package contents and service: PASS' >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify HEAD channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew uninstall serfa
+          brew install --HEAD serfa
+          brew test --HEAD serfa
+          serfa --version
+          echo 'HEAD installation and formula test: PASS' >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up disposable installation
+        if: always()
+        shell: bash
+        run: |
+          brew services stop serfa || true
+          if brew list --formula | grep -qx serfa; then brew uninstall serfa; fi
+          if brew tap | grep -qx bapmau/serfa; then brew untap bapmau/serfa; fi
+          if brew commands | grep -qx untrust; then brew untrust --tap bapmau/serfa; fi
