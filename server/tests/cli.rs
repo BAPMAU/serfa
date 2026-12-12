@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use serfa_core::Json;
 
+mod bounded;
+
 struct Server {
     addr: String,
     db: PathBuf,
@@ -88,7 +90,7 @@ async fn run_with(home: &Path, args: Vec<String>, input: Option<&str>) -> Output
             let _ = stdin.write_all(input.as_bytes());
         }
         drop(stdin);
-        child.wait_with_output().unwrap()
+        bounded::output(child, bounded::LIMIT)
     })
     .await
     .unwrap()
@@ -468,14 +470,18 @@ async fn answer() {
     let not_utf8 = std::ffi::OsStr::from_bytes(b"\"\xff\"").to_owned();
     let (addr, db, home) = (srv.addr.clone(), srv.db.clone(), srv.dir.path().to_owned());
     let o = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_serfa"))
+        let child = Command::new(env!("CARGO_BIN_EXE_serfa"))
             .args(["answer", "logo"])
             .arg(not_utf8)
             .args(["--addr", &addr, "--data"])
             .arg(db)
             .env("HOME", home)
-            .output()
-            .unwrap()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        bounded::output(child, bounded::LIMIT)
     })
     .await
     .unwrap();
@@ -488,7 +494,8 @@ async fn answer() {
     let cut = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = cut.local_addr().unwrap().to_string();
     let token = srv.token.clone();
-    let hangup = std::thread::spawn(move || {
+    let (sent, hangup) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         prove(&cut, &token);
         let mut tries = 0;
         for stream in cut.incoming().take(1) {
@@ -498,7 +505,7 @@ async fn answer() {
         }
         cut.set_nonblocking(true).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        tries + cut.incoming().take_while(Result::is_ok).count()
+        sent.send(tries + cut.incoming().take_while(Result::is_ok).count())
     });
     let o = srv.cli(&["answer", "logo", "{}", "--addr", &addr]).await;
     assert_eq!(exit(&o), 6);
@@ -508,7 +515,8 @@ async fn answer() {
         "{}",
         stderr(&o)
     );
-    assert_eq!(hangup.join().unwrap(), 1, "sent once");
+    let tries = hangup.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(tries.unwrap(), 1, "sent once");
 }
 
 #[tokio::test]
@@ -689,6 +697,10 @@ impl Running {
 /// A test that panics still stops what it started: an orphan `serfa serve`
 /// would keep `cargo test`'s output open, and hang whatever reads it.
 impl Drop for Running {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "after a kill, the wait only reaps the child"
+    )]
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -699,6 +711,10 @@ impl Drop for Running {
 struct KillOnDrop(std::process::Child);
 
 impl Drop for KillOnDrop {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "after a kill, the wait only reaps the child"
+    )]
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -934,13 +950,16 @@ async fn an_output_that_fails_exits_1() {
 async fn run_program(program: &'static str, home: &Path, args: Vec<String>) -> Output {
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
-        Command::new(program)
+        let child = Command::new(program)
             .args(args)
             .env("HOME", home)
             .env_remove("SERFA_ADDR")
             .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        bounded::output(child, bounded::LIMIT)
     })
     .await
     .unwrap()
@@ -1229,7 +1248,13 @@ async fn mcp_headers(srv: &Server, url: Option<&str>, addr: &str) -> Output {
         if let Some(url) = url {
             command.env("CLAUDE_CODE_MCP_SERVER_URL", url);
         }
-        command.output().unwrap()
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        bounded::output(child, bounded::LIMIT)
     })
     .await
     .unwrap()
@@ -1791,7 +1816,7 @@ async fn a_closed_pipe_ends_quietly() {
             .unwrap();
         // The only reader of the pipe: every write fails with EPIPE.
         drop(child.stdout.take());
-        child.wait_with_output().unwrap()
+        bounded::output(child, bounded::LIMIT)
     })
     .await
     .unwrap();
@@ -1917,7 +1942,7 @@ async fn answer_at_a_terminal_is_guided() {
     let (addr, db, home) = (srv.addr.clone(), srv.db.clone(), srv.dir.path().to_owned());
     let o = tokio::task::spawn_blocking(move || {
         let (mut terminal, slave) = pty();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_serfa"))
+        let child = Command::new(env!("CARGO_BIN_EXE_serfa"))
             .args(["answer", "logo", "--addr", &addr, "--data"])
             .arg(&db)
             .env("HOME", home)
@@ -1929,14 +1954,7 @@ async fn answer_at_a_terminal_is_guided() {
             .spawn()
             .unwrap();
         terminal.write_all(b"1\nfine by me\ny\n").unwrap();
-        for _ in 0..200 {
-            if child.try_wait().unwrap().is_some() {
-                return child.wait_with_output().unwrap();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        child.kill().unwrap();
-        panic!("still asking after 10 s");
+        bounded::output(child, std::time::Duration::from_secs(10))
     })
     .await
     .unwrap();

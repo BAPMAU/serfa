@@ -12,6 +12,8 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
+mod bounded;
+
 struct Server {
     url: String,
     token: String,
@@ -954,7 +956,12 @@ async fn a_target_in_absolute_form_is_refused() {
         .await
         .unwrap();
         let mut response = String::new();
-        conn.read_to_string(&mut response).await.unwrap();
+        #[allow(clippy::disallowed_methods, reason = "bounded by the timeout")]
+        let read = conn.read_to_string(&mut response);
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .unwrap()
+            .unwrap();
         response
     };
     for target in [
@@ -3173,7 +3180,7 @@ async fn sigterm_stops_cleanly() {
     assert_eq!(unsafe { libc::kill(serfa.id() as i32, libc::SIGTERM) }, 0);
     // The stream ends rather than hanging.
     while events.chunk().await.unwrap().is_some() {}
-    let status = serfa.wait().unwrap();
+    let status = bounded::status(&mut serfa, bounded::LIMIT);
     assert!(status.success(), "{status}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(3),
@@ -3209,6 +3216,10 @@ impl std::ops::DerefMut for KillOnDrop {
 }
 
 impl Drop for KillOnDrop {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "after a kill, the wait only reaps the child"
+    )]
     fn drop(&mut self) {
         _ = self.0.kill();
         _ = self.0.wait();
@@ -3216,37 +3227,53 @@ impl Drop for KillOnDrop {
 }
 
 /// Starts the binary on a free port, its stderr in `log`; its URL and token.
+/// A port found free can be taken before serfa listens on it (a process
+/// another test spawns holds the probe until its exec): serfa exits,
+/// and another port is tried.
 async fn binary(dir: &Path) -> (KillOnDrop, String, String) {
     let db = dir.join("serfa.db");
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    // Appended to, as launchd opens the log of brew services.
-    let log = std::fs::File::options()
-        .append(true)
-        .create(true)
-        .open(dir.join("log"))
-        .unwrap();
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
-        .args(["serve", "--addr", &addr.to_string(), "--data"])
-        .arg(&db)
-        .stderr(log)
-        .spawn()
-        .unwrap();
-    let child = KillOnDrop(child);
-    let url = format!("http://{addr}");
-    // Serving first, then the token: serfa writes its token before it
-    // serves, while a token read first could be a file just created, still
-    // empty (the 401 that sigterm_with_an_mcp_session met now and then).
-    loop {
-        if reqwest::get(format!("{url}/")).await.is_ok()
-            && let Ok(token) = std::fs::read_to_string(db.with_file_name("token"))
-        {
-            return (child, url, token.trim().to_owned());
+    for _ in 0..5 {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        // Appended to, as launchd opens the log of brew services.
+        let log = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(dir.join("log"))
+            .unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(["serve", "--addr", &addr.to_string(), "--data"])
+            .arg(&db)
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let mut child = KillOnDrop(child);
+        let url = format!("http://{addr}");
+        let started = std::time::Instant::now();
+        // Serving first, then the token: serfa writes its token before it
+        // serves, while a token read first could be a file just created, still
+        // empty (the 401 that sigterm_with_an_mcp_session met now and then).
+        while child.try_wait().unwrap().is_none() {
+            let served = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                reqwest::get(format!("{url}/")),
+            )
+            .await;
+            if matches!(served, Ok(Ok(_)))
+                && let Ok(token) = std::fs::read_to_string(db.with_file_name("token"))
+            {
+                return (child, url, token.trim().to_owned());
+            }
+            assert!(started.elapsed().as_secs() < 10, "{url}: not serving");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    panic!(
+        "serfa exited 5 times: {}",
+        std::fs::read_to_string(dir.join("log")).unwrap()
+    );
 }
 
 /// The log (#17): a file open to other accounts is closed to 0600 at
@@ -3318,7 +3345,7 @@ async fn sigterm_with_an_mcp_session() {
     let started = std::time::Instant::now();
     // SAFETY: a signal to the child this test started.
     assert_eq!(unsafe { libc::kill(serfa.id() as i32, libc::SIGTERM) }, 0);
-    let status = serfa.wait().unwrap();
+    let status = bounded::status(&mut serfa, bounded::LIMIT);
     assert!(status.success(), "{status}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(7),
@@ -3338,11 +3365,15 @@ async fn sigterm_with_an_mcp_session() {
 fn a_wrong_address_creates_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("serfa.db");
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
         .args(["serve", "--addr", "nonsense", "--data"])
         .arg(&db)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let out = bounded::output(child, bounded::LIMIT);
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -3361,11 +3392,15 @@ fn cannot_listen_has_one_form() {
     let port = taken.local_addr().unwrap().port();
     for addr in [format!("192.0.2.1:{port}"), format!("127.0.0.1:{port}")] {
         let dir = tempfile::tempdir().unwrap();
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
             .args(["serve", "--addr", &addr, "--data"])
             .arg(dir.path().join("serfa.db"))
-            .output()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let out = bounded::output(child, bounded::LIMIT);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{addr}: {stderr}");
         assert!(
@@ -4047,7 +4082,12 @@ async fn standalone_page_paths() {
         .await
         .unwrap();
         let mut response = Vec::new();
-        conn.read_to_end(&mut response).await.unwrap();
+        #[allow(clippy::disallowed_methods, reason = "bounded by the timeout")]
+        let read = conn.read_to_end(&mut response);
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(response.starts_with(b"HTTP/1.1 404 "), "{suffix}");
     }
 }
@@ -4070,10 +4110,12 @@ async fn standalone_page_limits() {
         assert_eq!(res.headers()["connection"], "close");
     }
     // At the limit, a page is accepted: 64 MiB of files, in a tar on the
-    // wire past 64 MiB.
-    let mut bytes = b"<p>x</p>".to_vec();
-    bytes.resize(64 << 20, 0);
-    let res = publish(&srv, "at-limit", page_tar(&[("index.html", &bytes)])).await;
+    // wire past 64 MiB. Outside index.html: the blank-page check parses it,
+    // and 64 MiB of NUL bytes take it 40 s in a debug build.
+    let index = b"<p>x</p>";
+    let bytes = vec![0; (64 << 20) - index.len()];
+    let tar = page_tar(&[("index.html", index), ("data.txt", &bytes)]);
+    let res = publish(&srv, "at-limit", tar).await;
     assert_eq!(res.status(), 200);
     // Only a 413 closes the connection: a page refused in 400 keeps it.
     let res = publish(&srv, "refused", page_tar(&[("invalid.pkl", b"x")])).await;

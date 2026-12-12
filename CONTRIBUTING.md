@@ -43,6 +43,15 @@ cargo build --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
+The `macos` job runs the commands below on macOS arm64, the only runner
+that compiles the code under `cfg(target_os = "macos")`. The rest of CI
+runs on Ubuntu.
+
+```sh
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
 The Rust integration tests open local ports. A clone, the tools listed
 above, and access to the dependency registries are enough to run the checks.
 
@@ -51,6 +60,8 @@ above, and access to the dependency registries are enough to run the checks.
 - **Ubuntu 24.04 x64.** CI builds from source and runs the Rust, Node.js,
   and browser tests, formatting checks, and Clippy. The runner image
   provides Google Chrome.
+- **macOS 15 arm64.** CI runs the Rust tests and Clippy, including the
+  macOS-only code.
 - **macOS with Homebrew.** The
   [release procedure](docs/release.md#test-the-installation-before-publishing)
   describes how to test the formula on a clean Mac. To verify the
