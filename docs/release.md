@@ -115,8 +115,10 @@ brew untap bapmau/serfa
    In `Formula/serfa.rb`, insert the printed lines after `homepage` so
    they appear before `license`, as required by `brew style`. In the
    same pull request, change the end-user commands from `--HEAD` to
-   `brew install serfa` and `brew reinstall serfa` in the README and Go
-   migration guide. Link to the Cargo instructions below. Keep the
+   `brew install serfa` in the README and Go migration guide. An existing
+   HEAD installation must be stopped, uninstalled, then installed without
+   `--HEAD` and started again; `brew reinstall` preserves its channel.
+   Link to the Cargo instructions below. Keep the
    release assets associated with the tag.
 
    ```sh

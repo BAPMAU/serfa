@@ -212,8 +212,18 @@ brew upgrade serfa
 brew services restart serfa
 ```
 
-To switch an existing `--HEAD` installation to stable, run `brew reinstall serfa`
-and restart the service. To stay on the development channel, use
+To switch an existing `--HEAD` installation to stable, replace the installed
+package. These commands preserve the data in `~/.serfa`.
+
+```sh
+brew update
+brew services stop serfa
+brew uninstall serfa
+brew install serfa
+brew services start serfa
+```
+
+To stay on the development channel, use
 `brew upgrade --fetch-HEAD serfa` instead of `brew upgrade serfa`.
 
 `serfa --version` shows the release version, or `HEAD-<commit>` for development. The skill

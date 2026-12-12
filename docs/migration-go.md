@@ -1,11 +1,14 @@
 # Migrate from the Go prototype to Serfa in Rust
 
-If you installed the prototype with Homebrew, reinstall the stable release and
-restart the service.
+If you installed the prototype with Homebrew, replace the installed package
+with the stable release. These commands preserve the data in `~/.serfa`.
 
 ```sh
-brew reinstall serfa
-brew services restart serfa
+brew update
+brew services stop serfa
+brew uninstall serfa
+brew install serfa
+brew services start serfa
 ```
 
 For installation with Cargo, see the
