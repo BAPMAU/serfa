@@ -4443,6 +4443,20 @@ async fn standalone_page_requires_content_in_the_first_mib() {
         let detail = error["error"]["details"][0]["message"].as_str().unwrap();
         assert!(detail.contains("first 1 MiB"), "{detail}");
         assert!(detail.contains("separate files"), "{detail}");
+        // Exactly 1 MiB is still checked in full and keeps the ordinary
+        // blank-page explanation, not the oversized-prefix explanation.
+        let blank = format!("<!--{}-->", " ".repeat((1 << 20) - 7));
+        assert_eq!(blank.len(), 1 << 20);
+        let res = publish(
+            &srv,
+            "report",
+            page_tar(&[("index.html", blank.as_bytes())]),
+        )
+        .await;
+        assert_eq!(res.status(), 400);
+        let error: Value = res.json().await.unwrap();
+        let detail = error["error"]["details"][0]["message"].as_str().unwrap();
+        assert!(detail.contains("page shows nothing"), "{detail}");
         assert_eq!(
             srv.anon
                 .get(&url)

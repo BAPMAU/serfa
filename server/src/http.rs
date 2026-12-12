@@ -964,6 +964,12 @@ mod tests {
     }
 
     #[test]
+    fn page_analysis_keeps_real_eof_for_small_pages() {
+        assert!(!shows_nothing("<"));
+        assert!(!shows_nothing("&"));
+    }
+
+    #[test]
     fn page_analysis_cuts_only_at_utf8_boundaries() {
         let mut html = " ".repeat(serfa_core::MAX_PAGE_BYTES - 2);
         html.push('é');
