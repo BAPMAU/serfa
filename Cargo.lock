@@ -1754,6 +1754,7 @@ dependencies = [
  "axum",
  "futures-util",
  "hmac-sha256",
+ "html5ever",
  "http-body-util",
  "jiff",
  "jsonschema",

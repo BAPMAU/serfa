@@ -270,7 +270,11 @@ directories, or its assets, except macOS aliases `/tmp` and `/var`. The
 CLI exits with `4` before uploading if a file is not regular, uses an
 extension outside [contract v4](contract-v4.md#http-routes), or the page
 exceeds 64 MiB or 1,000 files. An `index.html` that displays nothing is
-rejected by the server, also with `4`. Missing relative `src` or `href`
+rejected by the server, also with `4`. For an entry point larger than
+1 MiB, the server checks only the first 1 MiB and rejects it if that prefix
+has no confirmed body content or frameset. Move large scripts and styles
+into separate files so the body starts within that prefix. The 64 MiB
+bundle limit is unchanged. Missing relative `src` or `href`
 references are reported on standard error. Absolute URLs, paths
 starting with `/` (including `//host/…`), fragment-only references,
 and empty references are excluded from this check.

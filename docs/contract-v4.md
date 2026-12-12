@@ -20,6 +20,14 @@ Empty segments, `.`, and `..` are rejected.
 The archive must contain `index.html` at its root. Its `<body>` must contain
 an element or text when parsed as a browser would parse it. A comment,
 `<script>`, or `<style>` left open and consuming the page is rejected.
+For an entry point larger than 1 MiB, Serfa parses only the first 1 MiB
+(ending at a UTF-8 character boundary). It accepts the upload only if that
+prefix already contains a body element or non-whitespace body text, or a
+frameset. An unfinished token at the cutoff is not completed as if the file
+ended there. A page with a larger head can therefore be rejected even if
+its body appears later. The error advises moving scripts and styles into
+separate files. This bounds the blank-page check; it does not validate the
+rest of a large entry point. Pages up to 1 MiB retain the full-file check.
 Serfa accepts only regular files and ignores directory entries. Each file
 path must be unique, relative, encoded in UTF-8, and at most 256 bytes.
 Empty segments, `.`, `..`, backslashes, and control characters are

@@ -13,6 +13,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac-sha256 = "1.1"
 # Tells a body over the limit from one cut off (already in the tree, by axum).
 http-body-util = "0.1"
+# Drive scraper's parser without treating a bounded prefix as end-of-file.
+html5ever = "0.40"
 jiff = "1.0"
 jsonschema = { version = "0.63", default-features = false }
 # The 2020-12 meta-schemas jsonschema embeds (its own dependency): their keywords.
