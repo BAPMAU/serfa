@@ -1,6 +1,8 @@
 class Serfa < Formula
   desc "Question/answer server: ask over MCP (id + JSON Schema), answer over HTTP"
   homepage "https://github.com/bapmau/serfa"
+  url "https://github.com/bapmau/serfa/releases/download/v0.1.0/serfa-0.1.0.tar.gz"
+  sha256 "86657dc34f008c92a911eccb0cea80fe3671476b7185ee1f73c018b4d1b9c57f"
   license "MIT"
   head "https://github.com/bapmau/serfa.git", branch: "main"
 
@@ -13,8 +15,8 @@ class Serfa < Formula
 
     # Preserve the relative links between the skill, contracts and references.
     pkgshare.install "skills"
-    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md", "docs/contract-v1.md",
-                             "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
+    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md",
+                             "docs/contract-v1.md", "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
 
