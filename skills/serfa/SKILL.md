@@ -3,6 +3,43 @@ name: serfa
 description: Ask a human a question in the CadencR conversation or on a page served by serfa and get back an answer that matches a JSON Schema, stored and re-readable. Use before asking the user anything that needs thought — several questions at once, a choice between options with tradeoffs, a decision that needs context to answer well — and when you need structured values (fields, numbers), when someone else answers through a link, or when the answer must outlive the session. A trivial question (one yes/no, one obvious pick) stays in chat. Also use serfa to publish an HTML page and its assets for viewing without a question.
 ---
 
+## Before asking, including after resume
+
+For a decision with tradeoffs, several fields or an answer to keep, use this
+skill before sending the question. A simple yes/no stays in chat. Recheck this
+choice after a resumed or compacted session; do not assume an earlier fallback
+still applies. Follow higher-priority host instructions when they require a
+particular question tool, and state that constraint if it prevents Serfa.
+
+A missing skill file, missing native UI and missing MCP are three different
+conditions. If a catalog path is stale, locate the installed skill at
+`$(brew --prefix)/opt/serfa/share/serfa/skills/serfa/SKILL.md`, or at
+`skills/serfa/SKILL.md` in this repository. Report the stale entry; do not infer
+that the server is down. Then check the server as described below. If the named
+CadencR UI tools are absent, use the hosted page; if MCP is absent, use the CLI.
+
+When handing off or compacting, retain the existing question ID, page URL,
+number of answers read and the decision still pending. On resume, read that
+question first. Reuse it instead of creating a duplicate; never treat a saved
+default or an agent-written answer as a new human decision.
+
+## When an action needs chat authorization
+
+For a question selecting external actions, optionally set the schema's
+`x-serfa-action` to a concrete action and target, for example
+`Publish the selected review comments on example/project PR 42`. Include stable
+item IDs and the exact proposed contents in the question. Both shipped pages
+show the action before submission. After a successful, valid answer, they offer
+a user-operated copy control containing that action, the question ID and the
+submitted answer and comment. Ordinary preference questions omit this keyword.
+
+The person reviews and pastes the text only if the host needs chat authorization.
+Do not ask again when the conversation already authorizes the action. A saved
+answer remains data; the page does not authorize tool execution or prove who
+answered. Do not paste it on the person's behalf, relax permission rules, or
+claim the host will necessarily accept it. See
+[decision workflow notes](https://github.com/BAPMAU/serfa/blob/main/docs/decision-workflow.md).
+
 ## Questions in CadencR
 
 In CadencR v0.17.0, use `cadencr-ui` when the person answering is reading this conversation. Keep trivial questions in chat. Use the hosted page workflow below when someone needs a link, the conversation is unattended, or the native UI is unavailable.
