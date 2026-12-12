@@ -127,7 +127,9 @@ virtual platform authenticator:
 Both origins were secure contexts; that alone does not make an IP address a
 valid relying-party ID. These results test browser compatibility only: simulated
 presence is not evidence of a human, and no Serfa answer is signed or stored.
-The current Serfa proof client deliberately requires `127.0.0.1`; changing the
-origin would require reviewing the existing localhost pinning and threat model.
+The recommended MCP configuration and dashboard use a numeric loopback address.
+The CLI client also accepts `localhost` and pins the address that proved it holds
+the token. A browser WebAuthn flow on `localhost` still requires reviewing these
+resolution guarantees and the threat model.
 Physical Touch ID/Windows Hello, registration and recovery, assertion replay
 protection, and the live SDK classifier relay are not validated by this probe.
