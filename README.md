@@ -43,6 +43,10 @@ brew tap bapmau/serfa https://github.com/bapmau/serfa
 brew install serfa
 ```
 
+If Homebrew asks you to trust the formula, review
+[`Formula/serfa.rb`](Formula/serfa.rb), run
+`brew trust --formula bapmau/serfa/serfa`, then repeat the installation command.
+
 To install a released version with Cargo, follow the
 [tagged source instructions](docs/release.md#install-from-the-tag-with-cargo).
 Use `brew install --HEAD serfa` to build the development version from `main`.
