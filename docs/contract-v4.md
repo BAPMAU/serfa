@@ -22,7 +22,7 @@ an element or text when parsed as a browser would parse it. A comment,
 `<script>`, or `<style>` left open and consuming the page is rejected.
 For an entry point larger than 1 MiB, Serfa parses only the first 1 MiB
 (ending at a UTF-8 character boundary). It accepts the upload only if that
-prefix already contains a body element or non-whitespace body text, or a
+prefix already contains an element inside its body, non-whitespace body text, or a
 frameset. An unfinished token at the cutoff is not completed as if the file
 ended there. A page with a larger head can therefore be rejected even if
 its body appears later. The error advises moving scripts and styles into

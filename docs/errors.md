@@ -60,7 +60,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 
 | `code` | HTTP | MCP | CLI | When |
 |---|---|---|---|---|
-| `request_invalid` | 400 | Tool, HTTP | 4 | Unreadable body or wrong object shape, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, invalid UTF-8, missing, extra, or mistyped tool argument, duplicate member in an MCP message, `answer` or `schema` deeper than 64 levels, or unsupported `Accept`, `Content-Type`, or MCP version |
+| `request_invalid` | 400 | Tool, HTTP | 4 | Unreadable body or wrong object shape, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, missing, extra, or mistyped tool argument, duplicate member in an MCP message, `answer` or `schema` deeper than 64 levels, or unsupported `Accept`, `Content-Type`, or MCP version |
 | `unauthorized` | 401 | HTTP | 7 | Missing or invalid token, or invalid page key |
 | `forbidden_origin` | 403 | HTTP | 7 | Non-loopback or repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
 | `question_not_found` | 404 | Tool | 3 | No question has that ID |
