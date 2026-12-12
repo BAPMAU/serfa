@@ -36,13 +36,16 @@ cd serfa
 
 ### Homebrew on macOS
 
-The Homebrew formula builds Serfa from `main` and installs the agent skill.
-The stable channel is pending its first release.
+The Homebrew formula installs the stable release and the agent skill.
 
 ```sh
 brew tap bapmau/serfa https://github.com/bapmau/serfa
-brew install --HEAD serfa
+brew install serfa
 ```
+
+To install a released version with Cargo, follow the
+[tagged source instructions](docs/release.md#install-from-the-tag-with-cargo).
+Use `brew install --HEAD serfa` to build the development version from `main`.
 
 ### Build from source
 
@@ -200,17 +203,20 @@ From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
 
 ## Update
 
-This repository is also the Homebrew tap. A `--HEAD` installation builds
-`main`. To install a newer commit, update the tap, rebuild Serfa, and
-restart the service.
+This repository is also the Homebrew tap. To install a newer stable release,
+update the tap, upgrade Serfa, and restart the service.
 
 ```sh
 brew update
-brew upgrade --fetch-HEAD serfa
+brew upgrade serfa
 brew services restart serfa
 ```
 
-`serfa --version` shows the installed commit as `HEAD-<commit>`. The skill
+To switch an existing `--HEAD` installation to stable, run `brew reinstall serfa`
+and restart the service. To stay on the development channel, use
+`brew upgrade --fetch-HEAD serfa` instead of `brew upgrade serfa`.
+
+`serfa --version` shows the release version, or `HEAD-<commit>` for development. The skill
 symlink goes through `opt/serfa`, so new sessions use the updated skill.
 If you installed the Go prototype, see the
 [migration guide](docs/migration-go.md).
