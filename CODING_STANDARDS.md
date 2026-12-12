@@ -10,8 +10,18 @@ checks. Use this document for decisions that require reviewer judgment.
   [error contract](docs/errors.md#panics-and-shutdown) covers review
   checks that Clippy misses, such as `_ = x;` and `.ok();`.
 - **Disallowed methods.** `clippy.toml` lists each method and the reason.
+- **Bounded waits in tests.** Clippy refuses the waits that end only
+  when the other side does: a channel's `recv`, a thread's `join`, a
+  child's `wait`, `output` and `status`, and Tokio's `read_to_end` and
+  `read_to_string`. In `server/tests`, `bounded::status` and
+  `bounded::output` wait for a child with a bound. A wait bounded another
+  way, such as a timeout around it or a child already killed, carries
+  `#[allow(clippy::disallowed_methods, reason = "...")]` naming its
+  bound. Review still covers what Clippy cannot see: requests and
+  streams awaited outside `tokio::time::timeout`, Tokio channels, and
+  `std::io::Read` on a pipe or a socket.
 - **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
-  verify `test`, `rust`, `cargo-audit`, and `npm-audit`.
+  verify `test`, `rust`, `macos`, `cargo-audit`, and `npm-audit`.
 - **Observable behavior.** [Contract v4](docs/contract-v4.md) links to
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a
