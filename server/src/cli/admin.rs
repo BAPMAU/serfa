@@ -78,7 +78,7 @@ pub async fn dump(client: &Client, file: &Path) -> Result<Counts, Failure> {
         std::fs::hard_link(&partial, file)
             .map_err(|e| Failure::argument(format!("cannot write {shown}: {e}")))?;
         if let Some(warning) = restore_warning(bytes) {
-            eprintln!("{warning}");
+            writeln!(std::io::stderr().lock(), "{warning}").map_err(Failure::output)?;
         }
         Ok(counts)
     };
