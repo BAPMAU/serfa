@@ -1,0 +1,43 @@
+name: Commit identities
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Every address of the commits added to main is in .github/commit-identities.
+  # Logs are public: a refusal names the commit and the field, never the address.
+  commit-identities:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Only allowed addresses
+        env:
+          # A PR is checked out as its merge into main: HEAD^1 is main, HEAD^2 the PR's head.
+          # On main, the push adds before..after, the merge commit GitHub made included.
+          RANGE: ${{ github.event_name == 'pull_request' && 'HEAD^1..HEAD^2' || format('{0}..{1}', github.event.before, github.event.after) }}
+        run: |
+          # Assigned first: a range git cannot walk (main force-pushed) stops the job, red.
+          shas=$(git rev-list "$RANGE")
+          fail=0
+          for sha in $shas; do
+            while read -r field email; do
+              if [ -z "$email" ] || ! grep -Fxqi -- "$email" .github/commit-identities; then
+                echo "::error::$sha: $field address not in .github/commit-identities"
+                fail=1
+              fi
+            done < <(
+              git log -1 --format='author %ae%ncommitter %ce' "$sha"
+              git log -1 --format='%(trailers:key=Co-authored-by,separator=%x0A)' "$sha" |
+                sed -e '/^$/d' -e 's/^[^:]*:[[:space:]]*//' -e 's/^[^<]*<\([^>]*\)>.*$/\1/' -e 's/^/Co-authored-by /'
+            )
+          done
+          exit $fail

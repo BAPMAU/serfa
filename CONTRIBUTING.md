@@ -55,6 +55,15 @@ cargo test --locked
 The Rust integration tests open local ports. A clone, the tools listed
 above, and access to the dependency registries are enough to run the checks.
 
+## Commit identities
+
+The `commit-identities` job ([workflow](.github/workflows/commit-identities.yml))
+fails a pull request when one of its commits carries an author, committer or
+`Co-authored-by` address missing from
+[`.github/commit-identities`](.github/commit-identities). That file is public: to
+contribute under another address, add it in your pull request, or commit under
+your GitHub `noreply` address.
+
 ## Platforms and installation
 
 - **Ubuntu 24.04 x64.** CI builds from source and runs the Rust, Node.js,
