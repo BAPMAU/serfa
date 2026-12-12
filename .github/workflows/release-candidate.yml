@@ -1,4 +1,4 @@
-name: Release candidate installation
+name: Published release installation
 
 on:
   push:
@@ -36,8 +36,9 @@ jobs:
           fi
           stage=$(mktemp -d)
           echo "CANDIDATE_STAGE=$stage" >> "$GITHUB_ENV"
-          git -c tar.umask=0022 -c 'tar.tar.gz.command=gzip -n -6' archive \
-            --format=tar.gz --prefix=serfa-0.1.0/ "$CANDIDATE_COMMIT" > "$stage/serfa-0.1.0.tar.gz"
+          curl --disable --fail --silent --show-error --location \
+            https://github.com/bapmau/serfa/releases/download/v0.1.0/serfa-0.1.0.tar.gz \
+            -o "$stage/serfa-0.1.0.tar.gz"
           printf '%s  %s\n' "$CANDIDATE_SHA256" "$stage/serfa-0.1.0.tar.gz" | shasum -a 256 -c -
           tar -xzf "$stage/serfa-0.1.0.tar.gz" -C "$stage"
           git init --bare --initial-branch=main "$stage/source.git"
@@ -48,7 +49,7 @@ jobs:
           import sys
           stage, sha = Path(sys.argv[1]), sys.argv[2]
           formula = (stage / 'serfa-0.1.0/Formula/serfa.rb').read_text()
-          formula = formula.replace('  license "MIT"', f'  url "file://{stage}/serfa-0.1.0.tar.gz"\n  sha256 "{sha}"\n  license "MIT"')
+          formula = formula.replace('  license "MIT"', f'  url "https://github.com/bapmau/serfa/releases/download/v0.1.0/serfa-0.1.0.tar.gz"\n  sha256 "{sha}"\n  license "MIT"')
           formula = formula.replace('head "https://github.com/bapmau/serfa.git", branch: "main"', f'head "file://{stage}/source.git", branch: "main", using: :git')
           (stage / 'tap/Formula/serfa.rb').write_text(formula)
           PY
@@ -63,6 +64,7 @@ jobs:
           set -euo pipefail
           brew install serfa
           brew test serfa
+          brew style bapmau/serfa/serfa
           test "$(serfa --version)" = 0.1.0
           share="$(brew --prefix serfa)/share/serfa"
           diff -r "$CANDIDATE_STAGE/serfa-0.1.0/skills" "$share/skills"
