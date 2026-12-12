@@ -36,8 +36,8 @@ jobs:
               fi
             done < <(
               git log -1 --format='author %ae%ncommitter %ce' "$sha"
-              git log -1 --format='%(trailers:key=Co-authored-by,valueonly,separator=%x0A)' "$sha" |
-                sed -e '/^$/d' -e 's/^[^<]*<\([^>]*\)>.*$/\1/' -e 's/^/Co-authored-by /'
+              git log -1 --format='%(trailers:key=Co-authored-by,separator=%x0A)' "$sha" |
+                sed -e '/^$/d' -e 's/^[^:]*:[[:space:]]*//' -e 's/^[^<]*<\([^>]*\)>.*$/\1/' -e 's/^/Co-authored-by /'
             )
           done
           exit $fail
