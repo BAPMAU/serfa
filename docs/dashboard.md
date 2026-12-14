@@ -124,7 +124,7 @@ result shows `Aucun résultat.` (“No results.”).
 
 ## Prototype browser checks
 
-The prototype ran in the CadencR browser against the Rust server from
+The prototype ran in the built-in browser against the Rust server from
 `main` with disposable data. Before `/` and the dashboard key existed,
 a temporary proxy implemented the two new routes on one origin. It
 served the page, accepted the key on `GET /questions`, reversed the
@@ -140,7 +140,7 @@ order, added `page_url`, and forwarded other requests unchanged.
 
 Pasting a link into a tab already open at `/` changes only the fragment
 by default. The dashboard reloads on `hashchange` to handle this.
-The CadencR browser isolates storage by tab, so a second tab cannot
+The built-in browser isolates storage by tab, so a second tab cannot
 retrieve the saved key. Persistence was verified in Chrome with a
 persistent profile.
 
@@ -170,7 +170,7 @@ The command prints the link. The server already accepts it (#33).
 ## Production browser checks (#33)
 
 The server from the implementation branch ran on a temporary port with
-disposable data in the CadencR browser. Without a key, the page asks for
+disposable data in the built-in browser. Without a key, the page asks for
 the link. Pasting it into a tab at `/` reloads the page, saves the key,
 and clears the fragment. The questions appear newest first. An ID with
 `<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`
