@@ -1,18 +1,11 @@
 ---
 name: serfa
-description: Ask a human a question in the CadencR conversation or on a page served by serfa and get back an answer that matches a JSON Schema, stored and re-readable. Use before asking the user anything that needs thought — several questions at once, a choice between options with tradeoffs, a decision that needs context to answer well — and when you need structured values (fields, numbers), when someone else answers through a link, or when the answer must outlive the session. A trivial question (one yes/no, one obvious pick) stays in chat. Also use serfa to publish an HTML page and its assets for viewing without a question.
+description: Ask a human a question on a page served by serfa and get back an answer that matches a JSON Schema, stored and re-readable. Use before asking the user anything that needs thought — several questions at once, a choice between options with tradeoffs, a decision that needs context to answer well — and when you need structured values (fields, numbers), when someone else answers through a link, or when the answer must outlive the session. A trivial question (one yes/no, one obvious pick) stays in chat. Also use serfa to publish an HTML page and its assets for viewing without a question.
 ---
 
-## Questions in CadencR
-
-In CadencR v0.17.0, use `cadencr-ui` when the person answering is reading this conversation. Keep trivial questions in chat. Use the hosted page workflow below when someone needs a link, the conversation is unattended, or the native UI is unavailable.
-
-1. Prepare the question and its JSON Schema using steps 1 and 2 below. With the CLI, create it with `serfa ask <id> --schema <dir>/<id>.json`, omitting `--page`.
-2. Call `project_get_ui_catalog` for the supported components and their syntax. Include the context the person needs to decide. Bind each answer field to its schema property in widget state with `$bindState` and add a Button with the `submit` action.
-3. If you need the answer this turn, call `project_ask_ui` with the widget spec. Otherwise end your reply with a fenced `cadencr-ui` block containing the spec and handle the submission next turn. On cancellation, timeout or interruption, leave the question open and handle any new message.
-4. On submission, map the returned state to the schema fields, preserving their JSON types. Record that object through standard input with `serfa answer <id> -`. Check the validation result before continuing. This completes the native workflow.
-
 ## Hosted questions
+
+A serfa question is always answered on its hosted page, even when the human is reading the conversation: never through a form widget of the chat client. A trivial question stays in chat.
 
 serfa is a local server: you create a **question** (id + JSON Schema) over MCP, or with the `serfa` command line when the MCP is not connected, serfa hosts its **page**, the human answers on that page, and each **answer** reaches you as an event. serfa listens on `http://127.0.0.1:7777` (the commands below use that address; adapt it if serfa runs with another `-addr`). Every HTTP call carries the per-user token from `~/.serfa/token` as `Authorization: Bearer`. Another account of the machine can listen on that port while serfa is stopped, and the token opens everything: send it only through the `serfa` command, which first checks that the server holds the same token (`GET /proof`), or through the one `curl` of step 3, right after `serfa list` succeeded. That `curl` reads the token on its standard input (`-K -`), never as an argument: other accounts can read command lines with `ps`. If `serfa` is not on your `PATH`, run `$(brew --prefix)/opt/serfa/bin/serfa`. The full contract (tools, routes, formats, status codes) is [`docs/contract-v4.md`](../../docs/contract-v4.md) in the serfa repo.
 
@@ -52,7 +45,7 @@ serfa is a local server: you create a **question** (id + JSON Schema) over MCP, 
 
    *CLI:* `serfa ask <id> --schema <dir>/<id>.json --page <page>.html` creates the question, then uploads the page: it prints `created <id>`, then `page: <url>`, the page link. Exit `5`: the id is taken, pick another; `4`: the schema or the page is refused, the message says why. If only the page failed, the question exists: upload the page with the command above, `serfa list` included.
 
-4. **Show it.** The link is the `url` from step 3, `http://127.0.0.1:7777/questions/<id>/page?key=<key>`. Its key opens this question only, and serfa trades it for a cookie, then reloads the page without it. Give the Markdown link `[<title>](<url>)`, and open it where the human reads: in the browser their instructions name, otherwise, inside cadencr, with `browser_open_url` and `new_tab: true`. Then one line: what you are waiting for. In a cadencr gate, the gate text is that line plus the link.
+4. **Show it.** The link is the `url` from step 3, `http://127.0.0.1:7777/questions/<id>/page?key=<key>`. Its key opens this question only, and serfa trades it for a cookie, then reloads the page without it. Give the Markdown link `[<title>](<url>)`, and open it where the human reads: in the browser their instructions name, otherwise in a new tab of the browser your environment provides. Then one line: what you are waiting for. If you ask through a gate, its text is that line plus the link.
 
 5. **Watch for the answer.** Arm a `Monitor` on the question's answers, MCP path or not, then end your turn:
 
