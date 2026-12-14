@@ -4422,3 +4422,73 @@ async fn a_standalone_page_that_shows_nothing_is_refused() {
         .unwrap();
     assert_eq!(listing, serde_json::json!([]));
 }
+
+/// The bounded check explains a rejected large entry point and preserves
+/// the previously published bundle. Early body content still permits a
+/// larger entry point, served in full.
+#[tokio::test]
+async fn standalone_page_requires_content_in_the_first_mib() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = start(&dir.path().join("serfa.db")).await;
+        let kept = b"<p>kept</p>";
+        let url = page_link(publish(&srv, "report", page_tar(&[("index.html", kept)])).await).await;
+
+        let late = format!("<!--{}--><p>too late</p>", " ".repeat(1 << 20));
+        let res = publish(&srv, "report", page_tar(&[("index.html", late.as_bytes())])).await;
+        assert_eq!(res.status(), 400);
+        let error: Value = res.json().await.unwrap();
+        assert_eq!(error["error"]["code"], "request_invalid");
+        assert_eq!(error["error"]["details"][0]["path"], "index.html");
+        let detail = error["error"]["details"][0]["message"].as_str().unwrap();
+        assert!(detail.contains("first 1 MiB"), "{detail}");
+        assert!(detail.contains("separate files"), "{detail}");
+        // Exactly 1 MiB is still checked in full and keeps the ordinary
+        // blank-page explanation, not the oversized-prefix explanation.
+        let blank = format!("<!--{}-->", " ".repeat((1 << 20) - 7));
+        assert_eq!(blank.len(), 1 << 20);
+        let res = publish(
+            &srv,
+            "report",
+            page_tar(&[("index.html", blank.as_bytes())]),
+        )
+        .await;
+        assert_eq!(res.status(), 400);
+        let error: Value = res.json().await.unwrap();
+        let detail = error["error"]["details"][0]["message"].as_str().unwrap();
+        assert!(detail.contains("page shows nothing"), "{detail}");
+        assert_eq!(
+            srv.anon
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+            &kept[..]
+        );
+
+        let early = format!("<p>shown</p><!--{}-->", " ".repeat(1 << 20));
+        let res = publish(
+            &srv,
+            "report",
+            page_tar(&[("index.html", early.as_bytes())]),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(
+            srv.anon
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            early
+        );
+    })
+    .await
+    .expect("bounded publication and reads");
+}
