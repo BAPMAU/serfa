@@ -93,7 +93,7 @@ the token stays the same. A link with the wrong key or the token returns
 
 **Question pages are trusted.** They share Serfa's origin. Cookie `Path`
 does not isolate them, so a page script can read and answer any question
-whose page this browser has opened. This was verified in the CadencR browser
+whose page this browser has opened. This was verified in the built-in browser
 on 4 November 2026. A client must hold the token to upload a page. Agents
 can design pages freely, but they must write the page themselves, escape
 text from other sources, and pin any third-party script and verify its
