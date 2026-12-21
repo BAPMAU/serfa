@@ -21,7 +21,10 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa list [--json]
        serfa show <id> [--json]
        serfa answer <id> [<json> | -] [--comment TEXT] [--json]
-       serfa ask <id> --schema <file | -> [--page <file>] [--json]
+       serfa ask <id> --schema <file | -> [--page <file>]
+                 [--supersedes <id,…>] [--follows <id,…>] [--json]
+       serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
+       serfa link <id> --follows <id,…> [--json]
        serfa watch <id> [--after N] [--json]
        serfa publish <id> <page.html> [<file or directory>…] [--json]
        serfa pages [<prefix>] [--json]
@@ -67,11 +70,24 @@ pub enum Name {
         value: Option<String>,
         comment: Option<String>,
     },
-    /// The schema's file, `-` for the standard input; the page's file.
+    /// The schema's file, `-` for the standard input; the page's file; the
+    /// questions it replaces and follows.
     Ask {
         id: String,
         schema: String,
         page: Option<PathBuf>,
+        supersedes: Vec<String>,
+        follows: Vec<String>,
+    },
+    /// Cancelled without `superseded_by`.
+    Close {
+        ids: Vec<String>,
+        superseded_by: Option<String>,
+        comment: Option<String>,
+    },
+    Link {
+        id: String,
+        follows: Vec<String>,
     },
     /// Skips the first `after` answers.
     Watch {
@@ -93,7 +109,21 @@ pub enum Name {
 }
 
 /// The options that go with one command only.
-const COMMAND_OPTIONS: [&str; 4] = ["comment", "schema", "page", "after"];
+const COMMAND_OPTIONS: [&str; 7] = [
+    "comment",
+    "schema",
+    "page",
+    "after",
+    "supersedes",
+    "follows",
+    "superseded-by",
+];
+
+/// `a,b`: question ids, which never hold a comma.
+fn id_list(list: Option<String>) -> Vec<String> {
+    list.map(|l| l.split(',').map(str::to_owned).collect())
+        .unwrap_or_default()
+}
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7777";
 
@@ -307,7 +337,38 @@ pub fn parse(
                 return usage("ask needs --schema <file | ->".into());
             };
             let page = own.remove("page").map(PathBuf::from);
-            Name::Ask { id, schema, page }
+            let supersedes = id_list(own.remove("supersedes"));
+            let follows = id_list(own.remove("follows"));
+            Name::Ask {
+                id,
+                schema,
+                page,
+                supersedes,
+                follows,
+            }
+        }
+        Some("close") => {
+            let ids: Vec<String> = words.by_ref().collect();
+            if ids.is_empty() {
+                return usage("close needs a question id".into());
+            }
+            Name::Close {
+                ids,
+                superseded_by: own.remove("superseded-by"),
+                comment: own.remove("comment"),
+            }
+        }
+        Some("link") => {
+            let Some(id) = words.next() else {
+                return usage("link needs a question id".into());
+            };
+            let Some(follows) = own.remove("follows") else {
+                return usage("link needs --follows <id,…>".into());
+            };
+            Name::Link {
+                id,
+                follows: id_list(Some(follows)),
+            }
         }
         Some(other) => return usage(format!("unknown command {other}")),
     };
@@ -437,7 +498,52 @@ impl Command {
                 if !stored.valid() {
                     eprintln!("{}", text::flagged(&stored));
                 }
+                if stored.late() {
+                    eprintln!("{}", text::late(&id));
+                }
                 Ok(())
+            }
+            Name::Close {
+                ids,
+                superseded_by,
+                comment,
+            } => {
+                let body = match superseded_by {
+                    Some(by) => serde_json::json!({
+                        "ids": ids, "reason": "superseded", "superseded_by": by,
+                        "comment": comment.unwrap_or_default(),
+                    }),
+                    None => serde_json::json!({
+                        "ids": ids, "reason": "cancelled", "comment": comment.unwrap_or_default(),
+                    }),
+                };
+                let lost = "the questions may have been closed: check with serfa show";
+                let closed = client
+                    .post("/closures", body.to_string().into_bytes(), lost)
+                    .await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(closed)?));
+                }
+                out(&text::closures(&client::parse_body::<Vec<text::ClosedId>>(
+                    &closed,
+                )?))
+            }
+            Name::Link { id, follows } => {
+                let body = serde_json::json!({ "follows": follows }).to_string();
+                let lost = format!("the link may have been recorded: check with serfa show {id}");
+                let path = client::question_path(&id, "/links");
+                let linked = client
+                    .post(&path, body.into_bytes(), &text::visible(&lost, false))
+                    .await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(linked)?));
+                }
+                let page = client.has_page(&id).await?.then(|| client.page_link(&id));
+                out(&text::show(
+                    &client::parse_body::<text::Question>(&linked)?,
+                    page,
+                    &tz,
+                ))
             }
             Name::Watch { id, after } => watch::run(&client, &id, after, self.json).await,
             // Printed, never passed to `open`: `ps` shows arguments to every account.
@@ -480,7 +586,13 @@ impl Command {
                     false,
                 ))
             }
-            Name::Ask { id, schema, page } => {
+            Name::Ask {
+                id,
+                schema,
+                page,
+                supersedes,
+                follows,
+            } => {
                 let schema = match schema.as_str() {
                     "-" => stdin("the schema", crate::http::MAX_QUESTION_BODY)?,
                     file => read(
@@ -490,7 +602,7 @@ impl Command {
                     )?,
                 };
                 let html = page.as_deref().map(read_page).transpose()?;
-                let body = question_body(&id, &schema)?;
+                let body = question_body(&id, &schema, &supersedes, &follows)?;
                 let lost =
                     format!("the question may have been created: check with serfa show {id}");
                 let created = client
@@ -585,12 +697,21 @@ fn answer_body(value: Option<String>, comment: Option<String>) -> Result<Vec<u8>
 }
 
 /// `{"id": "…", "schema": <schema>}`, the schema checked to be JSON only:
-/// the server judges it.
-fn question_body(id: &str, schema: &str) -> Result<Vec<u8>, Failure> {
+/// the server judges it; `supersedes` and `follows` when not empty.
+fn question_body(
+    id: &str,
+    schema: &str,
+    supersedes: &[String],
+    follows: &[String],
+) -> Result<Vec<u8>, Failure> {
     #[derive(serde::Serialize)]
     struct Body<'a> {
         id: &'a str,
         schema: &'a serde_json::value::RawValue,
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        supersedes: &'a [String],
+        #[serde(skip_serializing_if = "<[String]>::is_empty")]
+        follows: &'a [String],
     }
     // JSON's own blanks around it are fine; any other byte is not.
     let schema = serde_json::from_str(schema)
@@ -599,7 +720,13 @@ fn question_body(id: &str, schema: &str) -> Result<Vec<u8>, Failure> {
         clippy::expect_used,
         reason = "strings and JSON already parsed always serialize"
     )]
-    let body = serde_json::to_vec(&Body { id, schema }).expect("a body serializes");
+    let body = serde_json::to_vec(&Body {
+        id,
+        schema,
+        supersedes,
+        follows,
+    })
+    .expect("a body serializes");
     // The server's limit is on the whole body, the id around the schema
     // included: a schema just under it would still be refused.
     let max = crate::http::MAX_QUESTION_BODY;
@@ -924,6 +1051,8 @@ mod tests {
                     id: "q".into(),
                     schema: "-".into(),
                     page: page.map(PathBuf::from),
+                    supersedes: Vec::new(),
+                    follows: Vec::new(),
                 },
                 "127.0.0.1:7777",
                 "/home/me/.serfa/serfa.db",
@@ -966,6 +1095,57 @@ mod tests {
             "watch q --after -1",
             "watch q --after x",
             "list --after 1",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn close_and_link_name_questions() {
+        let data = "/home/me/.serfa/serfa.db";
+        let cmd = |name| Ok(command(name, "127.0.0.1:7777", data, false));
+        let ids = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            parse("close a b --superseded-by v2 --comment dup", None),
+            cmd(Name::Close {
+                ids: ids(&["a", "b"]),
+                superseded_by: Some("v2".into()),
+                comment: Some("dup".into()),
+            })
+        );
+        assert_eq!(
+            parse("close a", None),
+            cmd(Name::Close {
+                ids: ids(&["a"]),
+                superseded_by: None,
+                comment: None,
+            })
+        );
+        assert_eq!(
+            parse("link v2 --follows v0,v1", None),
+            cmd(Name::Link {
+                id: "v2".into(),
+                follows: ids(&["v0", "v1"]),
+            })
+        );
+        assert_eq!(
+            parse("ask v2 --schema - --supersedes v1 --follows v0,x", None),
+            cmd(Name::Ask {
+                id: "v2".into(),
+                schema: "-".into(),
+                page: None,
+                supersedes: ids(&["v1"]),
+                follows: ids(&["v0", "x"]),
+            })
+        );
+        for args in [
+            "close",
+            "close --superseded-by v2",
+            "link",
+            "link v2",
+            "link v2 v1 --follows v0",
+            "show q --follows v0",
+            "answer q 1 --superseded-by v2",
         ] {
             assert_eq!(parse(args, None), Err(2), "{args}");
         }

@@ -2033,3 +2033,131 @@ async fn publish_warns_only_of_local_references() {
     assert!(stderr(&published).contains("absent.png"));
     assert!(!stderr(&published).contains("cdn.example.org"));
 }
+
+/// `ask --supersedes --follows`, `close` and `link` (contract v5), and an
+/// answer to a closed question, kept late.
+#[tokio::test]
+async fn close_link_and_a_late_answer() {
+    let srv = start(|_, app| logo(app)).await;
+    let o = srv
+        .cli_with(
+            &[
+                "ask",
+                "v2",
+                "--schema",
+                "-",
+                "--supersedes",
+                "logo",
+                "--follows",
+                "older",
+            ],
+            "{}",
+        )
+        .await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    let o = srv.cli(&["show", "logo"]).await;
+    let shown = stdout(&o);
+    assert!(
+        shown.contains("\nClosed ") && shown.contains(" · superseded by v2 · account_token"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\n\nLinks\n  superseded_by   v2   open"),
+        "{shown}"
+    );
+
+    // Several at once; once closed, closed for good (5).
+    let o = srv
+        .cli(&["close", "older", "--comment", "plus\nutile"])
+        .await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "closed older: cancelled\n");
+    let o = srv
+        .cli(&["close", "older", "v2", "--superseded-by", "logo"])
+        .await;
+    assert_eq!(exit(&o), 5, "{}", stderr(&o));
+    assert!(stderr(&o).contains("closed already"), "{}", stderr(&o));
+    let o = srv.cli(&["close", "nope"]).await;
+    assert_eq!(exit(&o), 3);
+    let o = srv.cli(&["show", "older"]).await;
+    assert!(
+        stdout(&o).contains("· cancelled · account_token\n  comment: plus\n           utile"),
+        "{}",
+        stdout(&o)
+    );
+    let o = srv.cli(&["show", "v2", "--json"]).await;
+    let v2: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert!(v2.get("closure").is_none(), "{v2}");
+
+    // A link after the fact.
+    let o = srv
+        .cli(&["link", "v2", "--follows", "logo", "--json"])
+        .await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    let v2: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(
+        v2["links"],
+        json!([
+            {"id": "logo", "relation": "supersedes", "state": "superseded"},
+            {"id": "older", "relation": "follows", "state": "cancelled"},
+            {"id": "logo", "relation": "follows", "state": "superseded"},
+        ])
+    );
+    let o = srv.cli(&["link", "v2", "--follows", "nope"]).await;
+    assert_eq!(exit(&o), 3);
+
+    // A late answer: stored, said on the standard error, 0.
+    let o = srv.cli(&["answer", "logo", "--comment", "too late"]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert!(stdout(&o).contains("  valid  late\n"), "{}", stdout(&o));
+    assert!(stderr(&o).contains("logo is closed"), "{}", stderr(&o));
+    let o = srv.cli(&["answer", "v2", "--comment", "on time"]).await;
+    assert_eq!((exit(&o), stderr(&o)), (0, String::new()));
+
+    let o = srv
+        .cli(&["close", "v2", "--superseded-by", "logo", "--json"])
+        .await;
+    let closed: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(closed[0]["closure"]["superseded_by"], "logo");
+}
+
+/// The closure ends `serfa watch` with 8, its line last; a late answer
+/// never shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn watch_ends_with_the_closure() {
+    let (srv, app) = start_app(|_, app| logo(app)).await;
+    let args = |extra: &[&str]| {
+        let mut all = vec!["--addr".into(), srv.addr.clone(), "--data".into()];
+        all.push(srv.db.display().to_string());
+        all.extend(extra.iter().map(|a| a.to_string()));
+        all
+    };
+    let watch = Running::start(srv.dir.path(), args(&["watch", "logo", "--after", "1"]));
+    assert!(watch.line().starts_with("2  "));
+    app.serfa
+        .close(
+            &["logo".into()],
+            serfa_core::Reason::Cancelled,
+            "fini".into(),
+            serfa_core::ClosureProvenance::DashboardKey,
+        )
+        .unwrap();
+    let line = watch.line();
+    assert!(line.starts_with("closed  "), "{line}");
+    assert!(
+        line.ends_with("  cancelled  dashboard_key  comment: fini"),
+        "{line}"
+    );
+    assert_eq!(watch.end(), (8, String::new()));
+
+    // Closed already: the answers before the closure, then its line.
+    app.serfa.add_answer("logo", None, "late".into()).unwrap();
+    let watch = Running::start(srv.dir.path(), args(&["watch", "logo", "--json"]));
+    for _ in 0..2 {
+        let answer: Value = serde_json::from_str(&watch.line()).unwrap();
+        assert!(answer.get("valid").is_some(), "{answer}");
+    }
+    let closed: Value = serde_json::from_str(&watch.line()).unwrap();
+    assert_eq!(closed["closure"]["comment"], "fini");
+    assert_eq!(watch.end(), (8, String::new()));
+}

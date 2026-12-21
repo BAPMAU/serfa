@@ -27,6 +27,7 @@ pub enum Code {
     SessionNotFound,
     MethodNotAllowed,
     QuestionExists,
+    QuestionClosed,
     PayloadTooLarge,
     SchemaInvalid,
     AnswerEmpty,
@@ -36,7 +37,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 15] = [
+    pub const ALL: [Code; 16] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
@@ -46,6 +47,7 @@ impl Code {
         Code::SessionNotFound,
         Code::MethodNotAllowed,
         Code::QuestionExists,
+        Code::QuestionClosed,
         Code::PayloadTooLarge,
         Code::SchemaInvalid,
         Code::AnswerEmpty,
@@ -65,6 +67,7 @@ impl Code {
             Code::SessionNotFound => "session_not_found",
             Code::MethodNotAllowed => "method_not_allowed",
             Code::QuestionExists => "question_exists",
+            Code::QuestionClosed => "question_closed",
             Code::PayloadTooLarge => "payload_too_large",
             Code::SchemaInvalid => "schema_invalid",
             Code::AnswerEmpty => "answer_empty",
@@ -90,7 +93,7 @@ impl Code {
             | Code::RouteNotFound
             | Code::SessionNotFound => StatusCode::NOT_FOUND,
             Code::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Code::QuestionExists => StatusCode::CONFLICT,
+            Code::QuestionExists | Code::QuestionClosed => StatusCode::CONFLICT,
             Code::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Code::SchemaInvalid | Code::AnswerEmpty => StatusCode::UNPROCESSABLE_ENTITY,
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
@@ -113,7 +116,7 @@ impl Code {
             | Code::PayloadTooLarge
             | Code::SchemaInvalid
             | Code::AnswerEmpty => 4,
-            Code::QuestionExists => 5,
+            Code::QuestionExists | Code::QuestionClosed => 5,
             Code::RateLimited | Code::StorageUnavailable => 6,
             Code::Unauthorized | Code::ForbiddenOrigin => 7,
         }
@@ -207,7 +210,11 @@ impl From<serfa_core::Error> for ApiError {
                 ApiError::new(Code::RequestInvalid, "invalid comment").detail("/comment", message)
             }
             Error::Exists => ApiError::new(Code::QuestionExists, message),
-            Error::NotFound => ApiError::new(Code::QuestionNotFound, message),
+            Error::NotFound | Error::UnknownQuestion(_) => {
+                ApiError::new(Code::QuestionNotFound, message)
+            }
+            Error::Closed(_) => ApiError::new(Code::QuestionClosed, message),
+            Error::InvalidReference(_) => ApiError::new(Code::RequestInvalid, message),
             Error::NoPage => ApiError::new(Code::PageNotFound, message),
             Error::InvalidSchema(errors) => errors
                 .into_iter()

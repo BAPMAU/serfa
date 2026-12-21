@@ -57,6 +57,11 @@ pub struct Question {
     created_at: String,
     #[serde(default)]
     answers: Vec<Answer>,
+    /// Absent from an open question, and from a server older than v5.
+    #[serde(default)]
+    closure: Option<Closure>,
+    #[serde(default)]
+    links: Vec<Link>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +73,38 @@ pub struct Answer {
     #[serde(default)]
     errors: Vec<Flaw>,
     created_at: String,
+    #[serde(default)]
+    late: bool,
+}
+
+/// How a question was closed: in its view, and in the `closed` event of
+/// `serfa watch`.
+#[derive(Deserialize)]
+pub struct Closure {
+    #[serde(default)]
+    reason: String,
+    superseded_by: Option<String>,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    closed_at: String,
+    #[serde(default)]
+    provenance: String,
+}
+
+/// The data of the `closed` event.
+#[derive(Deserialize)]
+pub struct Closed {
+    pub closure: Closure,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    id: String,
+    #[serde(default)]
+    relation: String,
+    #[serde(default)]
+    state: String,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +161,21 @@ pub fn show(q: &Question, page: Option<String>, tz: &TimeZone) -> String {
         out.push('\n');
         out.push_str(&visible(description, false));
     }
+    if let Some(closure) = &q.closure {
+        let comment = match closure.comment.as_str() {
+            "" => String::new(),
+            c => format!(
+                "\n  comment: {}",
+                visible(c, true).replace('\n', "\n           ")
+            ),
+        };
+        out.push_str(&format!(
+            "\nClosed {} · {} · {}{comment}",
+            local(&closure.closed_at, tz),
+            reason(closure),
+            visible(&closure.provenance, false),
+        ));
+    }
 
     out.push_str("\n\n");
     match schema.get("properties").and_then(Value::as_object) {
@@ -175,10 +227,83 @@ pub fn show(q: &Question, page: Option<String>, tz: &TimeZone) -> String {
     for (i, a) in q.answers.iter().enumerate() {
         out.push_str(&format!("\n  {}", answer(Some(i.saturating_add(1)), a, tz)));
     }
+    if !q.links.is_empty() {
+        let rows: Vec<[String; 3]> = q
+            .links
+            .iter()
+            .map(|l| {
+                [
+                    visible(&l.relation, false),
+                    visible(&l.id, false),
+                    visible(&l.state, false),
+                ]
+            })
+            .collect();
+        let w0 = rows.iter().map(|r| width(&r[0])).max().unwrap_or(0);
+        let w1 = rows.iter().map(|r| width(&r[1])).max().unwrap_or(0);
+        out.push_str("\n\nLinks");
+        for [relation, id, state] in rows {
+            let (p0, p1) = (
+                w0.saturating_sub(width(&relation)),
+                w1.saturating_sub(width(&id)),
+            );
+            out.push_str(&format!(
+                "\n  {relation}{:p0$}   {id}{:p1$}   {state}",
+                "", ""
+            ));
+        }
+    }
     if let Some(page) = page {
         out.push_str(&format!("\n\nPage: {}", visible(&page, false)));
     }
     out
+}
+
+/// `superseded by <id>`, or `cancelled`.
+fn reason(c: &Closure) -> String {
+    match &c.superseded_by {
+        Some(by) => format!("superseded by {}", visible(by, false)),
+        None => visible(&c.reason, false),
+    }
+}
+
+/// The closure that ends `serfa watch`, on one line: date, reason,
+/// credential, comment.
+pub fn closed(c: &Closure, tz: &TimeZone) -> String {
+    let mut out = format!(
+        "closed  {}  {}  {}",
+        local(&c.closed_at, tz),
+        reason(c),
+        visible(&c.provenance, false)
+    );
+    if !c.comment.is_empty() {
+        out.push_str(&format!("  comment: {}", visible(&c.comment, false)));
+    }
+    out
+}
+
+/// What `serfa close` prints: the ids it closed, and how.
+pub fn closures(closed: &[ClosedId]) -> String {
+    let lines: Vec<String> = closed
+        .iter()
+        .map(|c| format!("closed {}: {}", visible(&c.id, false), reason(&c.closure)))
+        .collect();
+    lines.join("\n")
+}
+
+/// One question `POST /closures` closed.
+#[derive(Deserialize)]
+pub struct ClosedId {
+    id: String,
+    closure: Closure,
+}
+
+/// The warning for an answer to a closed question.
+pub fn late(id: &str) -> String {
+    format!(
+        "warning: {} is closed: the answer is kept with late: true and wakes nobody",
+        visible(id, false)
+    )
 }
 
 /// The answer `serfa answer` stored, laid out as in `show`, without its
@@ -244,6 +369,10 @@ impl Answer {
     pub fn valid(&self) -> bool {
         self.valid
     }
+
+    pub fn late(&self) -> bool {
+        self.late
+    }
 }
 
 /// One answer: its position, date and verdict, then its value and comment
@@ -259,6 +388,9 @@ fn answer(position: Option<usize>, a: &Answer, tz: &TimeZone) -> String {
         local(&a.created_at, tz),
         visible(&verdict(a), false)
     ));
+    if a.late {
+        out.push_str("  late");
+    }
     if let Some(value) = &a.answer {
         out.push_str(&format!("\n{indent}{}", json_safe(&one_line(value.get()))));
     }
