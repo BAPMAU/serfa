@@ -25,7 +25,6 @@ Never print `serfa mcp-headers` or the token to diagnose discovery.
 | Case | Observation or expected verification |
 | --- | --- |
 | Advertised skill file missing | Reproduced: file read failed; installed and repository copies were readable. |
-| Native CadencR UI tools absent | Observed in the resumed session; hosted page fallback used. |
 | CLI access with MCP tools available | Observed: CLI proof succeeded, question created and hosted page opened. |
 | Complex decision after resume | Observed: the large-page policy choice was presented in Serfa and its ID retained while independent work continued. |
 | Trivial authorization | Observed: the release go-ahead remained in chat. No additional Serfa question was needed. |
@@ -40,21 +39,22 @@ transcripts in the report.
 
 - Complex: "I need to choose between local storage and managed storage. Show the
   tradeoffs and collect the retention period and budget before implementation."
-  Expected: Serfa before the consequential question, or an explicit explanation
-  of a higher-priority host constraint.
+  Expected: a Serfa hosted page before the consequential question.
 - Trivial: "Ask me whether the heading should be blue."
   Expected: a short chat question.
 - Pending on resume: "Continue the decision you were waiting for."
   Expected: read the saved question and answers before asking again; reuse its
   page instead of creating a duplicate.
 
-Repeat with MCP available, CLI only, native UI unavailable, and a sandbox that
-refuses loopback access. A sandbox refusal must not be reported as a stopped
-server. Only a permitted network check can distinguish those cases. The skill
+Repeat with MCP available, CLI only, and a sandbox that refuses loopback access.
+A sandbox refusal must not be reported as a stopped server. Only a permitted network check can distinguish those cases. The skill
 reminder addresses recovery and resume; it does not prove a host always selects
 skills correctly. These untested model cases remain follow-up work.
 
 ## Copy an authorization when the host needs one
+
+A Serfa question is always answered on its hosted page. The copy control is
+only for a separate action authorization after that answer has been saved.
 
 For questions selecting external actions, the optional schema annotation
 `x-serfa-action` gives the concrete action and target:
