@@ -240,6 +240,7 @@ If you installed the Go prototype, see the
 - [CLI reference](docs/cli.md)
 - [Question, dashboard, HTTP, and MCP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
+- [Closing and linking questions contract](docs/contract-v5.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

@@ -33,8 +33,10 @@ sequenceDiagram
 ## Dashboard key
 
 The dashboard reads every question, and its links open all question pages.
-Anyone with the dashboard key can read every question and answer those
-with a page. Protect the dashboard key accordingly.
+Anyone with the dashboard key can read every question, answer those
+with a page, and close any of them for good
+([contract v5](contract-v5.md#dashboard-key)). Protect the dashboard key
+accordingly.
 
 - **Key.** The hexadecimal HMAC-SHA256 of the empty message, using the
   token as the HMAC key. The core rejects empty question IDs, so a
@@ -55,10 +57,14 @@ with a page. Protect the dashboard key accordingly.
   by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
   persisted across browser sessions.
 - **Sending the key.** The dashboard sends it in
-  `Authorization: Bearer <dashboard key>` only on `GET /questions`.
-  The key alone grants no access to individual questions, pages,
-  `/mcp`, or writes. The browser does not send it automatically,
-  so it adds no CSRF surface.
+  `Authorization: Bearer <dashboard key>` only on `GET /questions` and
+  `POST /closures`. The key alone grants no access to individual
+  questions, pages, `/mcp`, or other writes. Its one write closes
+  questions, one or several at once, with the provenance
+  `dashboard_key`: nothing is deleted, and answers sent afterwards are
+  kept as late. The browser does not send the key automatically, so it
+  adds no CSRF surface, and the origin guard refuses a write from
+  another origin.
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
   dashboard and question-page keys.
@@ -72,7 +78,8 @@ with a page. Protect the dashboard key accordingly.
 | Route | Access | Behavior |
 |---|---|---|
 | `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no question data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
-| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. |
+| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure` and `links`. |
+| `POST /closures` | Bearer or dashboard key | Closes one or several questions, all or none ([contract v5](contract-v5.md#http-routes)). |
 
 `GET /questions` still returns full questions, including schemas and
 answers, as in `serfa list --json`. The dashboard builds the rows from
