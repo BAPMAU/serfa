@@ -194,7 +194,10 @@ The banner escapes every text it shows and is served with
 
 The dashboard key also opens `POST /closures`: it closes one or several
 questions, with the provenance `dashboard_key`. It still opens nothing
-else but `GET /questions`. See the [dashboard](dashboard.md#dashboard-key).
+else but `GET /questions`. The dashboard uses it to cancel the questions
+picked in its list, several at once with one comment; see
+[Closing questions](dashboard.md#closing-questions) and the
+[dashboard key](dashboard.md#dashboard-key).
 
 ## Storage
 
