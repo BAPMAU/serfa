@@ -41,6 +41,25 @@ const el = (tag, props = {}, ...kids) => {
   n.append(...kids.filter(k => k != null));
   return n;
 };
+// This template is uploaded alone: keep the copy control self-contained.
+function authorization(action, questionId, payload) {
+  const section = document.createElement('section');
+  const help = document.createElement('p');
+  help.textContent = 'Si ton agent demande une autorisation dans le chat, relis puis copie ce texte. Rien n’est envoyé automatiquement.';
+  const text = document.createElement('textarea');
+  text.className = 'authorization-text'; text.readOnly = true; text.rows = 6;
+  text.setAttribute('aria-label', 'Autorisation à copier');
+  text.value = `J’autorise l’action suivante : ${action}\nQuestion Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.textContent = 'Copier l’autorisation';
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(text.value); copy.textContent = 'Copié'; }
+    catch { text.focus(); text.select(); copy.textContent = 'Sélectionné : copie le texte'; }
+  };
+  section.append(help, text, copy);
+  return section;
+}
+
 const fmt = d => new Date(d).toLocaleString('fr-FR');
 
 // Hosted by serfa at /questions/<id>/page, the page finds its question in its own URL.
@@ -65,6 +84,7 @@ async function showForm(id, confirmation) {
   if (!res.ok) throw Object.assign(new Error(errorText((await res.json()).error)), { refused: true });
   const q = await res.json();
   const s = q.schema;
+  const action = typeof s['x-serfa-action'] === 'string' ? s['x-serfa-action'].trim() : '';
   document.title = (s.title || q.id) + ' · serfa';
 
   // A flat object schema becomes one field per property; anything else is a raw JSON textarea.
@@ -82,6 +102,11 @@ async function showForm(id, confirmation) {
     el('div', { className: 'field' }, el('label', { className: 'name', textContent: 'Commentaire' }), comment),
     send, msg);
 
+  let revision = 0;
+  form.addEventListener('input', () => {
+    revision++;
+    confirmation?.querySelector('.authorization-text')?.parentElement.remove();
+  });
   form.onsubmit = async e => {
     e.preventDefault();
     if (send.disabled) return;
@@ -89,6 +114,7 @@ async function showForm(id, confirmation) {
     try { answer = readers.length && isObject ? collect(readers) : readers[0]?.(); }
     catch (err) { msg.className = 'msg bad'; msg.textContent = err.message; return; }
     const body = { comment: comment.value.trim() };
+    const submittedRevision = revision;
     if (answer !== undefined) body.answer = answer;
     confirmation?.remove();
     send.disabled = true;
@@ -115,6 +141,7 @@ async function showForm(id, confirmation) {
     msg.className = out.valid ? 'msg ok' : 'msg bad';
     msg.textContent = out.valid ? 'Réponse enregistrée.' : 'Réponse enregistrée, mais non conforme au schéma :\n'
       + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n');
+    if (out.valid === true && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
     form.replaceWith(msg);
     const retry = el('button', { type: 'button', textContent: 'Actualiser l’historique' });
     async function refreshHistory() {
@@ -131,6 +158,7 @@ async function showForm(id, confirmation) {
     el('h1', { textContent: s.title || q.id }),
     el('div', { className: 'muted', textContent: `${q.id} · créée le ${fmt(q.created_at)}` }),
     s.description ? el('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
+    ...(action ? [el('p', { textContent: 'Action à autoriser dans le chat : ' + action })] : []),
     ...(confirmation ? [confirmation] : []), form, el('hr'),
     el('h2', { textContent: `Réponses (${q.answers.length})` }),
     ...q.answers.slice().reverse().map(a => el('div', { className: 'answer' },

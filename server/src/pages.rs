@@ -117,7 +117,12 @@ fn unpack(bytes: &[u8]) -> Result<Files, ApiError> {
         return Err(invalid("index.html", "missing entry point"));
     };
     if std::str::from_utf8(index).is_ok_and(crate::http::shows_nothing) {
-        return Err(invalid("index.html", crate::http::BLANK_PAGE));
+        let message = if index.len() > serfa_core::MAX_PAGE_BYTES {
+            "no body content or frameset confirmed in the first 1 MiB of index.html; move scripts and styles into separate files so body content starts within that prefix"
+        } else {
+            crate::http::BLANK_PAGE
+        };
+        return Err(invalid("index.html", message));
     }
     Ok(files)
 }

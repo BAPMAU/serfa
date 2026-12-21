@@ -299,19 +299,40 @@ pub const BLANK_PAGE: &str = "page shows nothing: its body is empty once parsed;
 
 /// Whether a page leaves the tab blank: its body, parsed as a browser does,
 /// holds no element and no text. A frameset has no body and shows its frames.
+/// Above 1 MiB, require confirmed content in that prefix, without finishing
+/// an incomplete token at the cutoff. The remainder is not parsed.
 pub fn shows_nothing(html: &str) -> bool {
-    let html = scraper::Html::parse_document(html);
-    let body = html
-        .root_element()
-        .child_elements()
-        .find(|e| e.value().name() == "body");
-    body.is_some_and(|body| {
-        !body.children().any(|node| match node.value() {
-            scraper::Node::Element(_) => true,
-            scraper::Node::Text(text) => !text.trim().is_empty(),
+    use html5ever::tendril::TendrilSink;
+
+    if html.len() <= serfa_core::MAX_PAGE_BYTES {
+        return !has_page_content(&scraper::Html::parse_document(html));
+    }
+    let end = html.floor_char_boundary(serfa_core::MAX_PAGE_BYTES);
+    let mut parser = html5ever::parse_document(
+        scraper::HtmlTreeSink::new(scraper::Html::new_document()),
+        Default::default(),
+    );
+    parser.process(html.get(..end).unwrap_or_default().into());
+    !has_page_content(&parser.tokenizer.sink.sink.0.borrow())
+}
+
+fn has_page_content(html: &scraper::Html) -> bool {
+    // An unfinished document can still have no <html> element (for example,
+    // a long leading comment). Html::root_element would panic in that case.
+    html.tree
+        .root()
+        .children()
+        .filter_map(scraper::ElementRef::wrap)
+        .flat_map(|root| root.child_elements())
+        .any(|element| match element.value().name() {
+            "frameset" => true,
+            "body" => element.children().any(|node| match node.value() {
+                scraper::Node::Element(_) => true,
+                scraper::Node::Text(text) => !text.trim().is_empty(),
+                _ => false,
+            }),
             _ => false,
         })
-    })
 }
 
 /// What an id path segment keeps as is: RFC 3986 unreserved characters.
@@ -1281,6 +1302,60 @@ pub(crate) fn json(status: StatusCode, body: impl serde::Serialize) -> Response 
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn page_analysis_does_not_read_past_one_mib() {
+        let mut html = "\0".repeat(serfa_core::MAX_PAGE_BYTES);
+        html.push_str("<p>too late</p>");
+        assert!(shows_nothing(&html));
+    }
+
+    #[test]
+    fn page_analysis_does_not_finish_a_truncated_token() {
+        let mut html = " ".repeat(serfa_core::MAX_PAGE_BYTES - 1);
+        html.push('<');
+        // At real EOF the literal '<' is body text. At the analysis cutoff
+        // it could still start a comment, so it is not confirmed content.
+        assert!(!shows_nothing(&html));
+        html.push_str("!-- still hidden -->");
+        assert!(shows_nothing(&html));
+    }
+
+    #[test]
+    fn page_analysis_keeps_real_eof_for_small_pages() {
+        assert!(!shows_nothing("<"));
+        assert!(!shows_nothing("&"));
+    }
+
+    #[test]
+    fn page_analysis_cuts_only_at_utf8_boundaries() {
+        let mut html = " ".repeat(serfa_core::MAX_PAGE_BYTES - 2);
+        html.push('é');
+        assert!(!shows_nothing(&html));
+        html.push_str(" more");
+        assert!(!shows_nothing(&html));
+        html.insert(0, ' ');
+        assert!(shows_nothing(&html));
+    }
+
+    #[test]
+    fn page_analysis_requires_content_in_large_prefixes() {
+        for (prefix, blank) in [
+            ("<!--", true),
+            ("<head><script>", true),
+            ("<head><style>", true),
+            ("<head><title>", true),
+            ("<body>", true),
+            ("<body><!--", true),
+            ("<body><script>", false),
+            ("<p>shown</p>", false),
+            ("shown", false),
+            ("<frameset><frame src='frame.html'>", false),
+        ] {
+            let html = format!("{prefix}{}", " ".repeat(serfa_core::MAX_PAGE_BYTES));
+            assert_eq!(shows_nothing(&html), blank, "{prefix}");
+        }
+    }
 
     #[test]
     fn question_body_checks_the_schema_depth_before_decoding() {

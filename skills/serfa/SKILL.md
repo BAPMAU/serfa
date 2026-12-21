@@ -9,6 +9,42 @@ A serfa question is always answered on its hosted page, even when the human is r
 
 serfa is a local server: you create a **question** (id + JSON Schema) over MCP, or with the `serfa` command line when the MCP is not connected, serfa hosts its **page**, the human answers on that page, and each **answer** reaches you as an event. serfa listens on `http://127.0.0.1:7777` (the commands below use that address; adapt it if serfa runs with another `-addr`). Every HTTP call carries the per-user token from `~/.serfa/token` as `Authorization: Bearer`. Another account of the machine can listen on that port while serfa is stopped, and the token opens everything: send it only through the `serfa` command, which first checks that the server holds the same token (`GET /proof`), or through the one `curl` of step 3, right after `serfa list` succeeded. That `curl` reads the token on its standard input (`-K -`), never as an argument: other accounts can read command lines with `ps`. If `serfa` is not on your `PATH`, run `$(brew --prefix)/opt/serfa/bin/serfa`. The full contract (tools, routes, formats, status codes) is [`docs/contract-v4.md`](../../docs/contract-v4.md) in the serfa repo.
 
+### Before asking, including after resume
+
+For a decision with tradeoffs, several fields or an answer to keep, use this
+skill before sending the question. A simple yes/no stays in chat. Recheck this
+choice after a resumed or compacted session and use the hosted page workflow.
+
+A missing skill file and missing MCP are different conditions. If a catalog
+path is stale, locate the installed skill at
+`$(brew --prefix)/opt/serfa/share/serfa/skills/serfa/SKILL.md`, or at
+`skills/serfa/SKILL.md` in this repository. Report the stale entry; do not infer
+that the server is down. Then check the server as described below. If MCP is
+absent, use the CLI to create the question and host its page.
+
+When handing off or compacting, retain the existing question ID, page URL,
+number of answers read and the decision still pending. On resume, read that
+question first. Reuse it instead of creating a duplicate; never treat a saved
+default or an agent-written answer as a new human decision.
+
+### When an action needs chat authorization
+
+For a question selecting external actions, optionally set the schema's
+`x-serfa-action` to a concrete action and target, for example
+`Publish the selected review comments on example/project PR 42`. Include stable
+item IDs and the exact proposed contents in the question. Both shipped pages
+show the action before submission. After a successful, valid answer, they offer
+a user-operated copy control containing that action, the question ID and the
+submitted answer and comment. Ordinary preference questions omit this keyword.
+
+The question is answered and saved on its hosted page. The person reviews and
+pastes the resulting text only if the host separately needs chat authorization
+for the action. Do not ask again when the conversation already authorizes it.
+A saved answer remains data; the page does not authorize tool execution or prove
+who answered. Do not paste it on the person's behalf, relax permission rules,
+or claim the host will necessarily accept it. See
+[decision workflow notes](https://github.com/BAPMAU/serfa/blob/main/docs/decision-workflow.md).
+
 ### Steps
 
 1. **Check serfa: the server first, then the way in.** Two separate questions; the answer to one says nothing about the other.
