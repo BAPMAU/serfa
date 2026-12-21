@@ -111,7 +111,7 @@ risk (#2).
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | Where the page comes from | Revised on 4 November (#5). The agent starts from a skill example and adapts it while keeping the page contract. Use `page.html` for values or `briefing.html` for a decision. | Uploading a generic template by default (the 3 November decision), a template registry, a rendering engine |
-| How the page is served | Serfa hosts the HTML uploaded by the client through `PUT /questions/{id}/page`. The client supplies the HTML. | `file://`, which the CadencR browser rejects, or a separate local server |
+| How the page is served | Serfa hosts the HTML uploaded by the client through `PUT /questions/{id}/page`. The client supplies the HTML. | `file://`, which the built-in browser rejects, or a separate local server |
 | How the agent learns that a new answer arrived | `Monitor` on `GET /questions/{id}/events` | Agent polling, a long-polling `wait_for_answer`, MCP notifications |
 | Relationship with `ask-page` | The `ask-page` briefing became `briefing.html` in the Serfa skill, alongside the generic form (#6). | A separate skill using Serfa as a backend, or independent skills |
 

@@ -1,9 +1,14 @@
 # Serfa dashboard
 
-Use the dashboard to find a question and check its latest answer status.
-Serfa serves the dashboard at `/` and lists questions from newest to
-oldest. The search box filters the list as you type. Open a row to answer
-on its question page.
+Use the dashboard as an inbox: it opens on the questions still to answer,
+and empties to `Inbox zéro` once each has a valid answer. Serfa serves
+it at `/`. Three tabs split the questions: `À traiter` (no answer yet, or
+a last answer that does not match the schema), `Répondues`, and `Tout`,
+each with its count. The browser tab title carries the count to answer,
+for example `(3) serfa`. Rows are grouped by the date the question last
+moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
+first. The search box filters the current tab as you type. Open a row to
+answer on its question page; back on the dashboard tab, the list reloads.
 
 The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
@@ -83,18 +88,21 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 ## Question row
 
 ```text
-Rétention des réponses : 90 jours ?
-non conforme · 1 réponse · il y a 2 h · retention-90j
+● Rétention des réponses : 90 jours ?                        [Répondre]
+  non conforme · 1 réponse · réponse il y a 2 h · retention-90j
 ```
 
 - **Title.** The schema's `title`, or the ID when the title is absent.
-  It links to `page_url`. A question without a page appears in gray
-  without a link.
+  It links to `page_url`, as does the button: `Répondre` in the inbox,
+  `Voir` once answered. A question without a page appears in gray
+  without a link and shows `sans page`.
 - **Status.** The latest answer determines the status. In the current
   UI, `en attente` means no answer yet, `répondue` means a valid answer
   or a comment only, and `non conforme` means `valid: false`.
-- **Other fields.** Each row shows the number of answers, elapsed time
-  (such as `il y a 2 h`, meaning “2 hours ago”), and the question ID.
+- **Other fields.** Each row shows the number of answers, the time since
+  the question last moved (`posée` without an answer, then `réponse` or
+  `répondue` with the time of the last answer, as in `il y a 2 h`,
+  meaning “2 hours ago”), and the question ID.
 - **Untrusted content (#17).** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
@@ -104,15 +112,16 @@ non conforme · 1 réponse · il y a 2 h · retention-90j
 
 The page matches substrings in the title or ID, ignoring case and accent
 marks. For example, `retention` matches `Rétention`. It filters on every
-keystroke in the browser. An empty search shows all questions. An empty
-result shows `Aucun résultat.` (“No results.”).
+keystroke in the browser, within the current tab. An empty search shows
+the whole tab. An empty result shows `Aucun résultat.` (“No results.”).
+An empty `À traiter` tab, with questions elsewhere, shows `Inbox zéro`.
 
 ## Prototype decisions
 
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | Implementation | A self-contained HTML page with native JavaScript, embedded with `include_str!` like `skills/serfa/page.html`. | htmx or an SPA would add a dependency or build for a list and a search field. |
-| Real-time updates | Reload the page to update the list. | An SSE feed for the whole list would add an endpoint without a known use case. |
+| Real-time updates | Reload the list when the dashboard tab becomes visible again (`visibilitychange`), for example after answering in another tab. | An SSE feed for the whole list would add an endpoint without a known use case. |
 | Question without a page | Show the row without a link. | Hiding the row would hide a question that might be waiting for an MCP or CLI answer. |
 
 ## Decisions (4 November 2026)
@@ -124,7 +133,7 @@ result shows `Aucun résultat.` (“No results.”).
 
 ## Prototype browser checks
 
-The prototype ran in the CadencR browser against the Rust server from
+The prototype ran in the built-in browser against the Rust server from
 `main` with disposable data. Before `/` and the dashboard key existed,
 a temporary proxy implemented the two new routes on one origin. It
 served the page, accepted the key on `GET /questions`, reversed the
@@ -140,7 +149,7 @@ order, added `page_url`, and forwarded other requests unchanged.
 
 Pasting a link into a tab already open at `/` changes only the fragment
 by default. The dashboard reloads on `hashchange` to handle this.
-The CadencR browser isolates storage by tab, so a second tab cannot
+The built-in browser isolates storage by tab, so a second tab cannot
 retrieve the saved key. Persistence was verified in Chrome with a
 persistent profile.
 
@@ -170,7 +179,7 @@ The command prints the link. The server already accepts it (#33).
 ## Production browser checks (#33)
 
 The server from the implementation branch ran on a temporary port with
-disposable data in the CadencR browser. Without a key, the page asks for
+disposable data in the built-in browser. Without a key, the page asks for
 the link. Pasting it into a tab at `/` reloads the page, saves the key,
 and clears the fragment. The questions appear newest first. An ID with
 `<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`

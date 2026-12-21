@@ -1,8 +1,8 @@
 class Serfa < Formula
   desc "Question/answer server: ask over MCP (id + JSON Schema), answer over HTTP"
   homepage "https://github.com/bapmau/serfa"
-  url "https://github.com/bapmau/serfa/releases/download/v0.1.0/serfa-0.1.0.tar.gz"
-  sha256 "86657dc34f008c92a911eccb0cea80fe3671476b7185ee1f73c018b4d1b9c57f"
+  url "https://github.com/bapmau/serfa/releases/download/v0.1.1/serfa-0.1.1.tar.gz"
+  sha256 "62991f3986fc5038ce5bdcd25066aaa91b5932c7dc8bb90715699e57baaf6697"
   license "MIT"
   head "https://github.com/bapmau/serfa.git", branch: "main"
 
