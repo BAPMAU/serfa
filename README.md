@@ -203,6 +203,17 @@ mkdir -p ~/.claude/skills
 ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.claude/skills/serfa
 ```
 
+For Codex, expose the same installed skill in its user skill directory:
+
+```sh
+mkdir -p ~/.codex/skills
+ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.codex/skills/serfa
+```
+
+Start a fresh session after changing skill discovery. See the
+[decision workflow troubleshooting guide](docs/decision-workflow.md) if the
+agent skips Serfa or a resumed session repeats a question.
+
 From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
 
 ## Update

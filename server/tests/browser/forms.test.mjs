@@ -131,3 +131,111 @@ for (const outcome of ['valid', 'flagged', 'offline']) {
     }
   });
 }
+
+for (const template of ['page', 'briefing']) {
+  for (const valid of [true, false]) {
+    test(`${template}: authorization text only follows a valid saved decision`, async t => {
+      const page = await formPage(t, template);
+      await page.route(endpoint, route => route.fulfill({ json: {
+        ...question, schema: { ...question.schema, 'x-serfa-action': 'Publier les commentaires choisis sur la PR 42 de example/project' },
+      } }));
+      await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: stored(valid) }));
+      await page.goto(endpoint + '/page');
+      await page.getByText(/Action à autoriser/).waitFor();
+      await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('Uniquement la sélection validée');
+      await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
+      await page.getByText(valid ? /Réponse enregistrée/ : /non conforme au schéma/).first().waitFor();
+      const authorization = page.locator('textarea.authorization-text');
+      if (valid) {
+        await authorization.waitFor();
+        const value = await authorization.inputValue();
+        assert.match(value, /J’autorise/);
+        assert.match(value, /PR 42 de example\/project/);
+        assert.match(value, /example/);
+        assert.match(value, /Uniquement la sélection validée/);
+      } else assert.equal(await authorization.count(), 0);
+    });
+  }
+}
+
+for (const template of ['page', 'briefing']) {
+  test(`${template}: copying uses the saved selection and edits dismiss it`, async t => {
+    const page = await formPage(t, template);
+    await page.addInitScript(() => {
+      window.copied = [];
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied.push(text) } });
+    });
+    const action = 'Publier <img src=x onerror=alert(1)> sur example/project PR 42';
+    await page.route(endpoint, route => route.fulfill({ json: {
+      ...question, schema: { ...question.schema, 'x-serfa-action': action },
+    } }));
+    let submitted;
+    await page.route(endpoint + '/answers', route => {
+      submitted = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: stored(true) });
+    });
+    await page.goto(endpoint + '/page');
+    await page.getByText(/Action à autoriser/).waitFor();
+    const input = page.locator(template === 'page' ? 'textarea.comment' : '[name=note]');
+    await input.fill('Selected comment only');
+    await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
+    await page.locator('textarea.authorization-text').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copied), []);
+    await page.getByRole('button', { name: 'Copier l’autorisation' }).click();
+    const copied = await page.evaluate(() => window.copied);
+    assert.equal(copied.length, 1);
+    assert.ok(copied[0].includes(JSON.stringify(submitted, null, 2)));
+    assert.equal(await page.locator('img').count(), 0);
+    await input.fill('Changed selection');
+    assert.equal(await page.locator('textarea.authorization-text').count(), 0);
+  });
+}
+
+for (const template of ['page', 'briefing']) {
+  test(`${template}: a pending response does not resurrect authorization after edits`, async t => {
+    const page = await formPage(t, template);
+    await page.route(endpoint, route => route.fulfill({ json: {
+      ...question, schema: { ...question.schema, 'x-serfa-action': 'Publish selected comments on example/project PR 42' },
+    } }));
+    let release;
+    const wait = new Promise(resolve => { release = resolve; });
+    t.after(() => release());
+    await page.route(endpoint + '/answers', async route => {
+      await wait;
+      return route.fulfill({ status: 201, json: stored(true) });
+    });
+    await page.goto(endpoint + '/page');
+    await page.getByText(/Action à autoriser/).waitFor();
+    const input = page.locator(template === 'page' ? 'textarea.comment' : '[name=note]');
+    await input.fill('first choice');
+    await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
+    await input.fill('changed while saving');
+    release();
+    await page.getByText(/Réponse enregistrée/).first().waitFor();
+    assert.equal(await page.locator('textarea.authorization-text').count(), 0);
+  });
+}
+
+test('briefing: metadata arriving during a POST cannot introduce authorization', async t => {
+  const page = await formPage(t, 'briefing');
+  let releaseQuestion, releaseAnswer;
+  const questionWait = new Promise(resolve => { releaseQuestion = resolve; });
+  const answerWait = new Promise(resolve => { releaseAnswer = resolve; });
+  t.after(() => { releaseQuestion(); releaseAnswer(); });
+  await page.route(endpoint, async route => {
+    await questionWait;
+    return route.fulfill({ json: { ...question, schema: { ...question.schema, 'x-serfa-action': 'Publish comments' } } });
+  });
+  await page.route(endpoint + '/answers', async route => {
+    await answerWait;
+    return route.fulfill({ status: 201, json: stored(true) });
+  });
+  await page.goto(endpoint + '/page');
+  await page.locator('[name=note]').fill('selection');
+  await page.locator('#submit').click();
+  releaseQuestion();
+  await page.getByText(/Action à autoriser/).waitFor();
+  releaseAnswer();
+  await page.getByText(/Réponse enregistrée/).waitFor();
+  assert.equal(await page.locator('textarea.authorization-text').count(), 0);
+});
