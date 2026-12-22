@@ -28,6 +28,9 @@ ended there. A page with a larger head can therefore be rejected even if
 its body appears later. The error advises moving scripts and styles into
 separate files. This bounds the blank-page check; it does not validate the
 rest of a large entry point. Pages up to 1 MiB retain the full-file check.
+The check, here and on `PUT /questions/{id}/page`, stops at the first
+confirmed body content. A page it cannot judge within 2 seconds or
+524,288 parsed nodes is accepted: it was not shown to be blank.
 Serfa accepts only regular files and ignores directory entries. Each file
 path must be unique, relative, encoded in UTF-8, and at most 256 bytes.
 Empty segments, `.`, `..`, backslashes, and control characters are

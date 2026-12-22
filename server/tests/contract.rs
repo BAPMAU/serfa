@@ -5281,3 +5281,99 @@ async fn standalone_page_requires_content_in_the_first_mib() {
     .await
     .expect("bounded publication and reads");
 }
+
+/// A page over the limit is too large whatever it holds: the size check
+/// comes before the UTF-8 check and the blank-page analysis, which reads
+/// only the first MiB. A blank page of exactly 1 MiB is still analyzed.
+#[tokio::test]
+async fn a_page_over_the_limit_is_too_large_even_if_blank() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let mut invalid = vec![0xff];
+    invalid.resize((1 << 20) + 1, b' ');
+    for html in [
+        " ".repeat((1 << 20) + 1).into_bytes(),
+        format!("<!--{}", " ".repeat(1 << 20)).into_bytes(),
+        invalid,
+    ] {
+        let res = srv
+            .http
+            .put(format!("{}/questions/q/page", srv.url))
+            .body(html)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 413);
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "payload_too_large");
+    }
+    let res = srv
+        .http
+        .put(format!("{}/questions/q/page", srv.url))
+        .body(" ".repeat(1 << 20))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "request_invalid");
+}
+
+/// The blank-page analysis of `PUT …/page` runs off the async workers:
+/// on this single-threaded runtime, another request is served while a
+/// page is still being analyzed. That page is slow to judge (end tags
+/// under deep inline nesting, inside a `<template>`): the analysis gives
+/// up within its budget and lets it through.
+#[tokio::test]
+async fn page_analysis_leaves_the_server_responsive() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let html = format!(
+        "<template>{}{}",
+        "<span>".repeat(500),
+        "</x>".repeat(((1 << 20) - 3010) / 4)
+    );
+    let put = srv
+        .http
+        .put(format!("{}/questions/q/page", srv.url))
+        .body(html)
+        .send();
+    let mut put = std::pin::pin!(put);
+    let wait = |ms| std::time::Duration::from_millis(ms);
+    let analyzing = tokio::time::timeout(wait(500), &mut put).await;
+    assert!(analyzing.is_err(), "the analysis ended too soon");
+    let list = srv.http.get(format!("{}/questions", srv.url)).send();
+    let res = tokio::time::timeout(wait(5000), list).await;
+    assert_eq!(res.expect("served in time").unwrap().status(), 200);
+    let analyzing = tokio::time::timeout(wait(100), &mut put).await;
+    assert!(analyzing.is_err(), "served only once the analysis ended");
+    let res = tokio::time::timeout(wait(60_000), put).await;
+    assert_eq!(res.expect("the analysis ends").unwrap().status(), 200);
+}
+
+/// The quickstart page of the README declares its charset in a `<meta>`:
+/// it is published, as a question page and as a standalone page.
+#[tokio::test]
+async fn the_quickstart_page_is_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/quickstart/annonce.html"
+    );
+    let html = std::fs::read(path).unwrap();
+    assert!(String::from_utf8_lossy(&html).contains("<meta charset"));
+    let res = srv
+        .http
+        .put(format!("{}/questions/q/page", srv.url))
+        .body(html.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let res = publish(&srv, "annonce", page_tar(&[("index.html", &html)])).await;
+    assert_eq!(res.status(), 200);
+}
