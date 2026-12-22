@@ -480,7 +480,7 @@ async function submit() {
       // An answer to a closed question is kept, late: nobody is told (contract v5).
       const late = out.late === true;
       if (r.ok && out.valid === false) return say('bad', `Réponse enregistrée, mais ${late ? 'tardive et ' : ''}non conforme au schéma :\n` + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n'));
-      if (r.ok && late) return say('wait', 'Réponse enregistrée, mais tardive : la question est fermée, personne n’est prévenu.');
+      if (r.ok && late) return say('wait', 'Réponse enregistrée, mais tardive : personne n’est prévenu.');
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
         authorizationPanel = authorization(submittedAction, questionId, { answer: c.answer, comment: c.comment });
         form.after(authorizationPanel);

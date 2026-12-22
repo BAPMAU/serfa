@@ -147,7 +147,7 @@ async function showForm(id, confirmation) {
     const late = out.late === true;
     msg.className = !out.valid ? 'msg bad' : late ? 'msg wait' : 'msg ok';
     msg.textContent = out.valid
-      ? (late ? 'Réponse enregistrée, mais tardive : la question est fermée, personne n’est prévenu.' : 'Réponse enregistrée.')
+      ? (late ? 'Réponse enregistrée, mais tardive : personne n’est prévenu.' : 'Réponse enregistrée.')
       : `Réponse enregistrée, mais ${late ? 'tardive et ' : ''}non conforme au schéma :\n`
         + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n');
     if (out.valid === true && !late && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
