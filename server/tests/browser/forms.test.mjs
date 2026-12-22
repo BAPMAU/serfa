@@ -239,3 +239,54 @@ test('briefing: metadata arriving during a POST cannot introduce authorization',
   await page.getByText(/Réponse enregistrée/).waitFor();
   assert.equal(await page.locator('textarea.authorization-text').count(), 0);
 });
+
+// Contract v5: a closed question still takes answers, kept as late.
+const closed = (reason, extra = {}) => ({ ...question, closure: {
+  reason, comment: 'plus utile <img src=x onerror=alert(1)>',
+  closed_at: '2026-12-21T10:00:00Z', provenance: 'account_token', ...extra } });
+
+for (const template of ['page', 'briefing']) {
+  test(`${template}: a cancelled question says so and can still be answered`, async t => {
+    const page = await formPage(t, template);
+    await page.route(endpoint, route => route.fulfill({ json: closed('cancelled') }));
+    await page.goto(endpoint + '/page');
+    await page.getByText('Annulée', { exact: true }).waitFor();
+    await page.getByText('plus utile <img src=x onerror=alert(1)>').waitFor();
+    await page.getByText(/Une réponse envoyée maintenant est gardée/).waitFor();
+    assert.equal(await page.getByRole('link', { name: /Ouvrir/ }).count(), 0);
+    assert.equal(await page.locator('img').count(), 0);
+    assert.equal(await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').isEnabled(), true);
+  });
+
+  test(`${template}: a superseded question links to the one that replaces it`, async t => {
+    const page = await formPage(t, template);
+    await page.route(endpoint, route => route.fulfill({ json: closed('superseded', { superseded_by: 'example v2' }) }));
+    await page.goto(endpoint + '/page');
+    await page.getByText(/Remplacée par/).waitFor();
+    const open = page.getByRole('link', { name: 'Ouvrir example v2' });
+    assert.equal(await open.getAttribute('href'), '/questions/example%20v2/page');
+    assert.equal(await page.getByText('Annulée', { exact: true }).count(), 0);
+    assert.equal(await page.locator('img').count(), 0);
+  });
+
+  for (const valid of [true, false]) {
+    test(`${template}: a late ${valid ? 'valid' : 'flagged'} answer says it is late, not the usual confirmation`, async t => {
+      const page = await formPage(t, template);
+      await page.route(endpoint, route => route.fulfill({ json: { ...closed('cancelled'),
+        schema: { ...question.schema, 'x-serfa-action': 'Publier les commentaires choisis sur la PR 42 de example/project' } } }));
+      await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: { ...stored(valid), late: true } }));
+      await page.goto(endpoint + '/page');
+      await page.getByText('Annulée', { exact: true }).waitFor();
+      await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('trop tard ?');
+      await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
+      const msg = page.getByText(/Réponse enregistrée, mais tardive/);
+      await msg.first().waitFor();
+      const text = await msg.first().innerText();
+      if (valid) assert.doesNotMatch(text, /non conforme/);
+      else assert.match(text, /non conforme au schéma :\n\/ : expected an integer/);
+      assert.equal(await page.getByText(/^✓? ?Réponse enregistrée[. ]/).count(), 0);
+      // The closed question's action is no longer pending: nothing to authorize.
+      assert.equal(await page.locator('textarea.authorization-text').count(), 0);
+    });
+  }
+}
