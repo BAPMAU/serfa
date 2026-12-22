@@ -4600,6 +4600,28 @@ async fn closing_a_question() {
         );
     }
     assert!(get("v0").await.get("closure").is_none());
+    // A body near 1 MiB of ids is refused at once: at most 1000 named per
+    // request, checked in linear time (a quadratic check took minutes).
+    let many: Vec<String> = (0..100_000).map(|i| format!("q{i}")).collect();
+    let start = std::time::Instant::now();
+    let (status, e) = post("/closures", json!({"ids": many, "reason": "cancelled"})).await;
+    assert_eq!(
+        (status, &e["error"]["code"]),
+        (400, &json!("request_invalid")),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("at most 1000"),
+        "{e}"
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
     // Null counts as absent for the optional fields, as over MCP.
     let (status, q) = post("/questions", json!({"id": "nulls", "schema": {}})).await;
     assert_eq!(status, 201, "{q}");

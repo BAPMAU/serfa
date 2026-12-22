@@ -227,6 +227,11 @@ pub const MAX_ID_LEN: usize = 128;
 /// The longest comment, in bytes.
 pub const MAX_COMMENT_BYTES: usize = 64 << 10;
 
+/// The most questions one request closes, supersedes or follows. A
+/// dashboard batch stays far below it, and the checks and the transaction
+/// stay bounded whatever the body size.
+pub const MAX_REFERENCES: usize = 1000;
+
 /// The deepest nesting of arrays and objects in an answer or a schema. A
 /// client reading `GET /questions` parses a few levels more around it, and
 /// common parsers stop at 128: half leaves room.
@@ -581,13 +586,20 @@ fn new_question(id: &str, schema: Json, created_at: Timestamp) -> Question {
 /// The ids a closure or a link names: each once, and never `own`, the
 /// question they link from.
 fn check_references(own: Option<&str>, ids: &[String]) -> Result<()> {
-    for (i, id) in ids.iter().enumerate() {
+    if ids.len() > MAX_REFERENCES {
+        return Err(Error::InvalidReference(format!(
+            "{} questions named: at most {MAX_REFERENCES} at once",
+            ids.len()
+        )));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for id in ids {
         if own == Some(id.as_str()) {
             return Err(Error::InvalidReference(format!(
                 "question {id:?} cannot supersede or follow itself"
             )));
         }
-        if ids.get(..i).is_some_and(|before| before.contains(id)) {
+        if !seen.insert(id.as_str()) {
             return Err(Error::InvalidReference(format!(
                 "question {id:?} is named twice"
             )));
@@ -1256,6 +1268,32 @@ mod tests {
             ),
             Err(Error::CommentControl)
         );
+        // At most MAX_REFERENCES at once, refused before any lookup: the
+        // missing ids would otherwise answer UnknownQuestion.
+        let many: Vec<String> = (0..=MAX_REFERENCES).map(|i| format!("q{i}")).collect();
+        let refused = s.close(
+            &many,
+            Reason::Cancelled,
+            String::new(),
+            ClosureProvenance::AccountToken,
+        );
+        assert!(
+            matches!(&refused, Err(Error::InvalidReference(why)) if why.contains("at most 1000")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            s.close(
+                &many[..MAX_REFERENCES],
+                Reason::Cancelled,
+                String::new(),
+                ClosureProvenance::AccountToken
+            ),
+            Err(Error::UnknownQuestion("q0".into()))
+        );
+        assert!(matches!(
+            s.follow("a", &many),
+            Err(Error::InvalidReference(_))
+        ));
         assert_eq!(s.get("a").unwrap().closure, None);
         assert!(signals.0.lock().unwrap().is_empty());
     }

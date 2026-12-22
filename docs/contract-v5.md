@@ -52,6 +52,13 @@ An answer posted to a closed question is accepted (`201`) and stored with
 - A creation, with what it supersedes and follows, happens whole or not
   at all. So does a closure of several questions.
 - A follows link declared twice stays one link.
+- One request names at most 1,000 questions in each list (`ids`,
+  `supersedes`, `follows`): otherwise `400 request_invalid`, before any
+  lookup.
+- Links can form cycles: `a` follows `c` and `c` follows `a`, or `a`
+  superseded by `c` then `c` superseded by `a`. serfa does not look for
+  them. A client that walks links keeps track of the questions it has
+  seen.
 
 ## Question view
 
@@ -220,6 +227,8 @@ answers: the foreign keys have no `ON DELETE CASCADE`.
 | Surface | Protection | Test |
 |---|---|---|
 | Dashboard key closing questions | A closure is a write: the key goes in `Authorization`, which a browser never adds by itself, so no other site can close a question; the origin guard refuses a write from another origin. A leaked key lets its holder close every question, and so end the watches of the agents waiting on them (exit `8`), but nothing is lost: the questions and answers stay, and a late answer is still kept. Protect the key as in v3. | `the_dashboard_key_closes_questions` |
+| Question page scripts | A page runs on serfa's origin and can read the dashboard key from the browser's storage once the dashboard has been opened there. It can then close any question, with the provenance `dashboard_key`. Upload pages from sources you trust, as in v4; [SECURITY.md](../SECURITY.md) says so. | — |
+| Size of a closure or link request | At most 1,000 questions named per list, checked in linear time: a body near 1 MiB of IDs is refused at once. | `closing_a_question` |
 | Other writes with the dashboard key | Still refused: creation, links, answers, pages, administration. | `the_dashboard_key_closes_questions` |
 | Banner of a superseded question | It links to the page of the question that replaces it, with that question's key: whoever holds the old link gets the new one. Only the token or the dashboard key can supersede, and superseding says the new question takes over the old one. | `the_page_link_of_a_closed_question_says_so` |
 | Comment and title on the banner | Escaped, under a CSP that runs and loads nothing. | `the_page_link_of_a_closed_question_says_so` |
