@@ -20,11 +20,11 @@ use futures_util::{Stream, StreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use serfa_core::{Answer, AnswerProvenance, Json};
+use serfa_core::{Answer, AnswerProvenance, Closure, ClosureProvenance, Json, Links, Reason};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::error::{ApiError, Code, RequestId, panic_message};
-use crate::{AnswerView, App, QuestionView, blocking};
+use crate::{AnswerView, App, ClosureView, QuestionView, blocking};
 
 /// The largest body of `POST /questions/{id}/answers`.
 pub const MAX_ANSWER_BODY: usize = 1 << 20;
@@ -50,6 +50,14 @@ pub fn router(app: App) -> Router {
         .route(
             "/questions/{id}/answers",
             post(add_answer).layer(DefaultBodyLimit::max(MAX_ANSWER_BODY)),
+        )
+        .route(
+            "/questions/{id}/links",
+            post(link).layer(DefaultBodyLimit::max(MAX_QUESTION_BODY)),
+        )
+        .route(
+            "/closures",
+            post(close).layer(DefaultBodyLimit::max(MAX_ANSWER_BODY)),
         )
         .route("/questions/{id}/page", get(page).put(set_page))
         .route("/questions/{id}/events", get(events))
@@ -153,19 +161,77 @@ async fn list(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 
 /// `{"id": "...", "schema": {...}}`, the input of the MCP tool
-/// `create_question`, through the same use case. Bearer only: a page answers
+/// `create_question`, through the same use case, with `supersedes` and
+/// `follows` if it links to earlier questions. Bearer only: a page answers
 /// its question, it does not create others.
-async fn create(State(app): State<App>, body: Result<Bytes, BytesRejection>) -> Response {
+async fn create(
+    State(app): State<App>,
+    Extension(provenance): Extension<ClosureProvenance>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
     let body = match body {
         Ok(b) => b,
         Err(e) => return body_error(e),
     };
-    let (id, schema) = match question_in(&body) {
+    let (id, schema, links) = match question_in(&body) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    match blocking(&app.serfa, move |s| s.create_question(&id, schema)).await {
+    match blocking(&app.serfa, move |s| {
+        s.create_linked_question(&id, schema, links, provenance)
+    })
+    .await
+    {
         Ok(q) => json(StatusCode::CREATED, QuestionView::from(q)),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// `{"ids": [...], "reason": "cancelled" | "superseded", "superseded_by":
+/// "...", "comment": "..."}`: closes every question of `ids`, or none.
+/// The token or the dashboard key: the dashboard closes questions too.
+async fn close(
+    State(app): State<App>,
+    Extension(provenance): Extension<ClosureProvenance>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(b) => b,
+        Err(e) => return body_error(e),
+    };
+    let (ids, reason, comment) = match closure_in(&body) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let closing = ids.clone();
+    match blocking(&app.serfa, move |s| {
+        s.close(&closing, reason, comment, provenance)
+    })
+    .await
+    {
+        Ok(closure) => {
+            let closed: Vec<_> = ids
+                .into_iter()
+                .map(|id| serde_json::json!({"id": id, "closure": ClosureView::from(closure.clone())}))
+                .collect();
+            json(StatusCode::OK, closed)
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// `{"follows": [...]}`: the question follows each of them. Bearer only.
+async fn link(State(app): State<App>, Id(id): Id, body: Result<Bytes, BytesRejection>) -> Response {
+    let body = match body {
+        Ok(b) => b,
+        Err(e) => return body_error(e),
+    };
+    let follows = match follows_in(&body) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    match blocking(&app.serfa, move |s| s.follow(&id, &follows)).await {
+        Ok(q) => json(StatusCode::OK, QuestionView::from(q)),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -291,7 +357,17 @@ pub(crate) fn host(headers: &HeaderMap) -> &str {
         .unwrap_or_default()
 }
 
-async fn page(State(app): State<App>, Id(id): Id) -> Response {
+/// The page; through its link (`?key=`), the transition page that sets the
+/// key's cookie first.
+async fn page(
+    State(app): State<App>,
+    Id(id): Id,
+    uri: axum::http::Uri,
+    relayed: Option<Extension<Relayed>>,
+) -> Response {
+    if let Some(Extension(relayed)) = relayed {
+        return transition(&app, id, uri.path(), relayed).await;
+    }
     match blocking(&app.serfa, move |s| s.page(&id)).await {
         Ok(html) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response(),
         Err(e) => ApiError::from(e).into_response(),
@@ -327,8 +403,8 @@ async fn events(
     let wake = app.answers.subscribe();
     let restores = app.restores.load(Ordering::Relaxed);
     let (check, after) = (id.clone(), q.after);
-    let pending = match blocking(&app.serfa, move |s| s.answers_after(&check, after)).await {
-        Ok(answers) => answers,
+    let (pending, closure) = match blocking(&app.serfa, move |s| s.watch(&check, after)).await {
+        Ok(pending) => pending,
         Err(e) => return ApiError::from(e).into_response(),
     };
     let subscription = Subscription {
@@ -342,7 +418,7 @@ async fn events(
     // A panic in the stream ends it, logged under the request's id: the
     // watcher sees the stream close, as when serfa stops.
     let logged = request.clone();
-    let stream = std::panic::AssertUnwindSafe(answer_stream(subscription, pending))
+    let stream = std::panic::AssertUnwindSafe(answer_stream(subscription, pending, closure))
         .catch_unwind()
         .filter_map(move |item| {
             let item = item.map_err(|panic| {
@@ -364,19 +440,25 @@ struct Subscription {
 }
 
 enum Phase {
-    Emit(std::vec::IntoIter<Answer>),
+    /// The answers read, then the closure if the question is closed.
+    Emit(std::vec::IntoIter<Answer>, Option<Closure>),
     Wait,
     Read,
+    /// The `closed` event went: the stream ends.
+    Closed,
 }
 
 /// Subscribe before reading history. A wake (including receiver lag) means
 /// read again from the last emitted position; it never carries the answer.
 /// Ends when a restore replaced the base: positions would no longer match.
+/// Ends too once the question is closed, after a `closed` event: its late
+/// answers wake nobody.
 fn answer_stream(
     subscription: Subscription,
     history: Vec<Answer>,
+    closure: Option<Closure>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
-    let initial = (subscription, Phase::Emit(history.into_iter()));
+    let initial = (subscription, Phase::Emit(history.into_iter(), closure));
     futures_util::stream::unfold(initial, |(mut sub, mut phase)| async move {
         loop {
             // Check again after each read: a restore may have replaced the
@@ -385,16 +467,22 @@ fn answer_stream(
                 return None;
             }
             phase = match phase {
-                Phase::Emit(mut answers) => {
+                Phase::Emit(mut answers, closure) => {
                     if let Some(answer) = answers.next() {
                         sub.sent = sub.sent.saturating_add(1);
                         let data =
                             serde_json::to_string(&AnswerView::from(answer)).unwrap_or_default();
                         let event = Event::default().id(sub.sent.to_string()).data(data);
-                        return Some((Ok(event), (sub, Phase::Emit(answers))));
+                        return Some((Ok(event), (sub, Phase::Emit(answers, closure))));
+                    }
+                    if let Some(closure) = closure {
+                        let data = serde_json::json!({ "closure": ClosureView::from(closure) });
+                        let event = Event::default().event("closed").data(data.to_string());
+                        return Some((Ok(event), (sub, Phase::Closed)));
                     }
                     Phase::Wait
                 }
+                Phase::Closed => return None,
                 Phase::Wait => {
                     // serfa stopping ends the stream: the watcher sees it
                     // close, as when the server goes away.
@@ -413,8 +501,8 @@ fn answer_stream(
                 Phase::Read => {
                     let id = sub.id.clone();
                     let sent = sub.sent;
-                    match blocking(&sub.app.serfa, move |s| s.answers_after(&id, sent)).await {
-                        Ok(answers) => Phase::Emit(answers.into_iter()),
+                    match blocking(&sub.app.serfa, move |s| s.watch(&id, sent)).await {
+                        Ok((answers, closure)) => Phase::Emit(answers.into_iter(), closure),
                         Err(e) => {
                             ApiError::from(e).log(&sub.request);
                             return None;
@@ -586,8 +674,8 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 ///
 /// The dashboard page at `/` opens without anything: it holds no data. It
 /// sends the dashboard key as `Authorization: Bearer`, which opens
-/// `GET /questions` only. `GET /proof` opens without anything too: a
-/// client calls it before it sends the token.
+/// `GET /questions` and `POST /closures` only. `GET /proof` opens without
+/// anything too: a client calls it before it sends the token.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method(), req.uri().path());
     if method == Method::GET && (path == "/" || path == "/proof")
@@ -595,19 +683,27 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
     {
         return next.run(req).await;
     }
-    let listing = method == Method::GET && path == "/questions";
+    let dashboard_route = method == Method::GET && path == "/questions"
+        || method == Method::POST && path == "/closures";
     let dashboard = crate::token::dashboard_key(&token);
-    let bearer = header_values(req.headers(), header::AUTHORIZATION)
+    let bearers: Vec<&str> = header_values(req.headers(), header::AUTHORIZATION)
         .filter_map(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, t)| t.trim())
-        .any(|t| {
-            crate::token::matches(&token, t) || listing && crate::token::matches(&dashboard, t)
-        });
+        .collect();
+    let account = bearers.iter().any(|t| crate::token::matches(&token, t));
+    let dashboard = dashboard_route && bearers.iter().any(|t| crate::token::matches(&dashboard, t));
+    let bearer = account || dashboard;
     let Some((raw_id, link)) = page_route(&req) else {
         return if bearer {
-            // The dashboard key opens a GET only: a write here holds the token.
             if req.method() == Method::POST {
+                // The token comes first when both are sent, as for answers.
+                let closure = if account {
+                    ClosureProvenance::AccountToken
+                } else {
+                    ClosureProvenance::DashboardKey
+                };
+                req.extensions_mut().insert(closure);
                 req.extensions_mut().insert(AnswerProvenance::AccountToken);
             }
             next.run(req).await
@@ -622,7 +718,14 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
         if !crate::token::matches(&key, candidate) {
             return unauthorized();
         }
-        return relay(req.uri().path(), raw_id, &key);
+        // The page handler answers with the transition page: it reads
+        // whether the question is closed.
+        let relayed = Relayed {
+            raw_id: raw_id.to_owned(),
+            key,
+        };
+        req.extensions_mut().insert(relayed);
+        return next.run(req).await;
     }
     let provenance = if bearer {
         // The dashboard key is accepted only on the listing, outside page_route.
@@ -664,18 +767,148 @@ fn page_route(req: &Request) -> Option<(&str, Option<&str>)> {
     Some((id, link))
 }
 
+/// A page link whose key the guard checked: the page handler answers with
+/// the transition page.
+#[derive(Clone)]
+pub struct Relayed {
+    /// The id as it appears in the path.
+    raw_id: String,
+    key: String,
+}
+
+/// The transition page of a page link: for an open question, [`relay`];
+/// for a closed one, a banner that says so and lets the human choose:
+/// open the question that replaces it, or answer anyway (a late answer).
+/// The cookie is set either way.
+async fn transition(app: &App, id: String, path: &str, relayed: Relayed) -> Response {
+    let Relayed { raw_id, key } = relayed;
+    let question = blocking(&app.serfa, move |s| s.get(&id)).await;
+    // An unknown question, or a failure: the page itself will say so.
+    let Ok(serfa_core::Question {
+        id,
+        schema,
+        closure: Some(closure),
+        ..
+    }) = question
+    else {
+        return relay(path, &raw_id, &key);
+    };
+    let successor = match &closure.reason {
+        Reason::SupersededBy(by) => {
+            let by = by.clone();
+            let check = by.clone();
+            let has_page = blocking(&app.serfa, move |s| s.get(&check))
+                .await
+                .is_ok_and(|q| q.has_page);
+            let link = has_page.then(|| {
+                let key = crate::token::question_key(&app.token, &by);
+                format!(
+                    "/questions/{}/page?key={key}",
+                    utf8_percent_encode(&by, SEGMENT)
+                )
+            });
+            Some((by, link))
+        }
+        Reason::Cancelled => None,
+    };
+    let title = serde_json::from_str::<serde_json::Value>(&schema.0)
+        .ok()
+        .and_then(|s| s.get("title").and_then(|t| t.as_str()).map(str::to_owned))
+        .unwrap_or(id);
+    let html = banner(&title, &closure, successor, path);
+    let mut res = transition_response(&raw_id, &key, html);
+    // It shows text from clients: nothing on it runs, nothing loads.
+    res.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+    );
+    res
+}
+
+/// The banner of a closed question, in French as the dashboard. `successor`
+/// is the id that replaces it, and the link to its page when it has one.
+fn banner(
+    title: &str,
+    closure: &Closure,
+    successor: Option<(String, Option<String>)>,
+    page: &str,
+) -> String {
+    let (state, open) = match &successor {
+        Some((by, link)) => (
+            format!("Remplacée par <b>{}</b>", escape(by)),
+            link.as_ref().map(|link| {
+                format!(
+                    r#"<a class="go primary" href="{}">Ouvrir {}</a>"#,
+                    escape(link),
+                    escape(by)
+                )
+            }),
+        ),
+        None => ("Annulée".to_owned(), None),
+    };
+    let comment = match closure.comment.as_str() {
+        "" => String::new(),
+        c => format!("<blockquote>{}</blockquote>", escape(c)),
+    };
+    format!(
+        r#"<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · serfa</title>
+<style>
+:root {{ --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e7e3da; --accent: #0a66d8; --wait: #b7791f; --wait-bg: #fdf3e1; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg: #161618; --card: #212124; --fg: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #5aa2ff; --wait: #f0b44c; --wait-bg: #3a2e16; }} }}
+body {{ font: 14px/1.45 -apple-system, system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; }}
+main {{ max-width: 560px; margin: 12vh auto 0; padding: 0 16px; }}
+.card {{ background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }}
+h1 {{ font-size: 17px; margin: 0 0 10px; overflow-wrap: anywhere; }}
+.state {{ display: inline-block; color: var(--wait); background: var(--wait-bg); border-radius: 999px; padding: 2px 10px; font-weight: 600; overflow-wrap: anywhere; }}
+blockquote {{ margin: 14px 0 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }}
+nav {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }}
+a.go {{ text-decoration: none; padding: 6px 14px; border-radius: 8px; color: var(--accent); border: 1px solid var(--line); }}
+a.go.primary {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
+.note {{ color: var(--muted); font-size: 12px; margin: 12px 0 0; }}
+</style>
+<main><div class="card" role="alert"><h1>{title}</h1><span class="state">{state}</span>{comment}
+<nav>{open}<a class="go" href="{page}">Répondre quand même</a></nav>
+<p class="note">Une réponse envoyée maintenant est gardée, marquée en retard ; personne n’est prévenu.</p></div></main>"#,
+        title = escape(title),
+        open = open.unwrap_or_default(),
+        page = escape(page),
+    )
+}
+
+/// Text from a client, as HTML text or attribute value.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Sets the question key and reloads the page without it in its address.
 /// A relay page rather than a 303: after a link clicked on another site,
 /// the redirect would still count as cross-site and the browser would hold
 /// back a SameSite=Strict cookie. The refresh starts from serfa's own
 /// origin, so it carries the cookie.
 fn relay(page: &str, raw_id: &str, key: &str) -> Response {
+    let page = page.replace('&', "&amp;").replace('"', "&quot;");
+    let html = format!(r#"<!doctype html><meta http-equiv="refresh" content="0; url={page}">"#);
+    transition_response(raw_id, key, html)
+}
+
+/// A transition page: it sets the question key's cookie, and stays out of
+/// caches and of the `Referer` of the next page.
+fn transition_response(raw_id: &str, key: &str, html: String) -> Response {
     let cookie = format!(
         "serfa_key={key}; HttpOnly; SameSite=Strict; Path=/questions/{}",
         raw_id.replace(';', "%3B")
     );
-    let page = page.replace('&', "&amp;").replace('"', "&quot;");
-    let html = format!(r#"<!doctype html><meta http-equiv="refresh" content="0; url={page}">"#);
     (
         [
             (header::SET_COOKIE, cookie),
@@ -834,10 +1067,11 @@ fn answer_in(body: &[u8]) -> Result<(Option<Json>, String), ApiError> {
     Ok((answer.transpose()?, comment))
 }
 
-/// `{"id": "...", "schema": <json>}`, both required, nothing else. The
+/// `{"id": "...", "schema": <json>}`, both required, and `supersedes` and
+/// `follows`, two lists of question ids, optional; nothing else. The
 /// schema is stored as parsed, like the MCP tool's: its properties keep
 /// their order.
-fn question_in(body: &[u8]) -> Result<(String, Json), ApiError> {
+fn question_in(body: &[u8]) -> Result<(String, Json, Links), ApiError> {
     // Not JSON, not UTF-8, something after the object, or not an object:
     // the body as a whole is at fault.
     let Fields(fields) = serde_json::from_slice(body).map_err(|e| {
@@ -845,7 +1079,7 @@ fn question_in(body: &[u8]) -> Result<(String, Json), ApiError> {
             .detail("", e.to_string())
     })?;
     let mut error = ApiError::new(Code::RequestInvalid, "invalid question");
-    let (mut id, mut schema) = (None, None);
+    let (mut id, mut schema, mut links) = (None, None, Links::default());
     let mut seen = BTreeSet::new();
     for (name, value) in fields {
         let path = crate::json::pointer(&name);
@@ -875,7 +1109,19 @@ fn question_in(body: &[u8]) -> Result<(String, Json), ApiError> {
                     Err(e) => error = error.detail(path, format!("invalid JSON: {e}")),
                 }
             }
-            _ => error = error.detail(path, "unknown field: send id and schema only"),
+            // null counts as absent, as `answer: null` does.
+            "supersedes" | "follows" if value.get() == "null" => {}
+            "supersedes" | "follows" => match id_list(value.get()) {
+                Ok(ids) if name == "supersedes" => links.supersedes = ids,
+                Ok(ids) => links.follows = ids,
+                Err(why) => error = error.detail(path, why),
+            },
+            _ => {
+                error = error.detail(
+                    path,
+                    "unknown field: send id, schema, supersedes and follows only",
+                )
+            }
         }
     }
     if !seen.contains("id") {
@@ -885,8 +1131,120 @@ fn question_in(body: &[u8]) -> Result<(String, Json), ApiError> {
         error = error.detail("/schema", "required");
     }
     match (id, schema) {
-        (Some(id), Some(schema)) if error.details.is_empty() => Ok((id, schema?)),
+        (Some(id), Some(schema)) if error.details.is_empty() => Ok((id, schema?, links)),
         _ => Err(error),
+    }
+}
+
+/// A list of question ids, as JSON text.
+pub(crate) fn id_list(raw: &str) -> Result<Vec<String>, &'static str> {
+    serde_json::from_str(raw).map_err(|_| "must be an array of question ids")
+}
+
+/// The reason of a closure, from its two fields, `None` when absent:
+/// `cancelled`, or `superseded` with the id that replaces it. What is
+/// wrong goes to `error`, at the field's pointer.
+pub(crate) fn reason_in(
+    reason: Option<&str>,
+    by: Option<String>,
+    mut error: ApiError,
+) -> Result<Reason, ApiError> {
+    match (reason, by) {
+        (Some("cancelled"), None) => return Ok(Reason::Cancelled),
+        (Some("superseded"), Some(by)) => return Ok(Reason::SupersededBy(by)),
+        (None, _) => error = error.detail("/reason", "required"),
+        (Some("cancelled"), Some(_)) => {
+            error = error.detail("/superseded_by", "only with reason superseded")
+        }
+        (Some("superseded"), None) => {
+            error = error.detail("/superseded_by", "required with reason superseded")
+        }
+        (Some(_), _) => error = error.detail("/reason", "must be cancelled or superseded"),
+    }
+    Err(error)
+}
+
+/// `{"ids": [...], "reason": "...", "superseded_by": "...", "comment":
+/// "..."}`: `ids` and `reason` required, `superseded_by` with `superseded`
+/// only, `comment` optional; nothing else.
+fn closure_in(body: &[u8]) -> Result<(Vec<String>, Reason, String), ApiError> {
+    let Fields(fields) = serde_json::from_slice(body).map_err(|e| {
+        ApiError::new(Code::RequestInvalid, "unreadable body: send a JSON object")
+            .detail("", e.to_string())
+    })?;
+    let mut error = ApiError::new(Code::RequestInvalid, "invalid closure");
+    let (mut ids, mut reason, mut by, mut comment) = (None, None, None, String::new());
+    let mut seen = BTreeSet::new();
+    for (name, value) in fields {
+        let path = crate::json::pointer(&name);
+        if !seen.insert(name.clone()) {
+            error = error.detail(path, "field appears twice");
+            continue;
+        }
+        let text = || serde_json::from_str::<String>(value.get()).map_err(|_| "must be a string");
+        match name.as_str() {
+            "ids" => match id_list(value.get()) {
+                Ok(v) => ids = Some(v),
+                Err(why) => error = error.detail(path, why),
+            },
+            "reason" => match text() {
+                Ok(v) => reason = Some(v),
+                Err(why) => error = error.detail(path, why),
+            },
+            "superseded_by" | "comment" if value.get() == "null" => {}
+            "superseded_by" => match text() {
+                Ok(v) => by = Some(v),
+                Err(why) => error = error.detail(path, why),
+            },
+            "comment" => match text() {
+                Ok(v) => comment = v,
+                Err(why) => error = error.detail(path, why),
+            },
+            _ => {
+                error = error.detail(
+                    path,
+                    "unknown field: send ids, reason, superseded_by and comment only",
+                )
+            }
+        }
+    }
+    if !seen.contains("ids") {
+        error = error.detail("/ids", "required");
+    }
+    let reason = reason_in(reason.as_deref(), by, error.clone());
+    match (ids, reason) {
+        (Some(ids), Ok(reason)) if error.details.is_empty() => Ok((ids, reason, comment)),
+        (_, Err(e)) => Err(e),
+        _ => Err(error),
+    }
+}
+
+/// `{"follows": [...]}`, required, nothing else.
+fn follows_in(body: &[u8]) -> Result<Vec<String>, ApiError> {
+    let Fields(fields) = serde_json::from_slice(body).map_err(|e| {
+        ApiError::new(Code::RequestInvalid, "unreadable body: send a JSON object")
+            .detail("", e.to_string())
+    })?;
+    let mut error = ApiError::new(Code::RequestInvalid, "invalid links");
+    let mut follows = None;
+    for (name, value) in fields {
+        let path = crate::json::pointer(&name);
+        match name.as_str() {
+            "follows" if follows.is_some() => error = error.detail(path, "field appears twice"),
+            "follows" => match id_list(value.get()) {
+                Ok(v) => follows = Some(v),
+                Err(why) => {
+                    follows = Some(Vec::new());
+                    error = error.detail(path, why)
+                }
+            },
+            _ => error = error.detail(path, "unknown field: send follows only"),
+        }
+    }
+    match follows {
+        Some(follows) if error.details.is_empty() => Ok(follows),
+        None => Err(error.detail("/follows", "required")),
+        Some(_) => Err(error),
     }
 }
 
@@ -1040,7 +1398,7 @@ mod tests {
         };
         app.serfa.add_answer("q", None, "first".into()).unwrap();
         let history = app.serfa.answers_after("q", 0).unwrap();
-        let mut stream = Box::pin(answer_stream(subscription, history));
+        let mut stream = Box::pin(answer_stream(subscription, history, None));
         let first = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
         assert!(first.expect("the first answer comes").is_some());
         app.serfa.add_answer("q", None, "stored".into()).unwrap();

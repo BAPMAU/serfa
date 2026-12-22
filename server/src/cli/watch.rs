@@ -7,9 +7,14 @@ use tokio::signal::unix::{SignalKind, signal};
 use super::client::{Client, Failure, parse_body};
 use super::{out, text};
 
+/// The exit code of a watch that ends because the question closed: not an
+/// error, and none of the codes of `docs/errors.md`.
+pub const CLOSED: i32 = 8;
+
 /// Runs until `SIGTERM` or the reader of the standard output leaving (`0`:
-/// the way a watch ends), `Ctrl-C` (`130`, so that a shell loop stops), or
-/// the server closing the stream (`6`).
+/// the way a watch ends), `Ctrl-C` (`130`, so that a shell loop stops),
+/// the question closing ([`CLOSED`], its closure printed last), or the
+/// server closing the stream (`6`).
 pub async fn run(client: &Client, id: &str, after: usize, json: bool) -> Result<(), Failure> {
     let mut stream = client.events(id, after).await?;
     leave_when_nobody_reads();
@@ -43,6 +48,17 @@ pub async fn run(client: &Client, id: &str, after: usize, json: bool) -> Result<
                     &tz,
                 ))?;
             }
+        }
+        // The last event of a stream: its answers came before it.
+        if let Some(data) = events.closed.take() {
+            if json {
+                let data = super::client::check_body(data)?.replace('\n', " ");
+                out(&text::json_safe(&data))?;
+            } else {
+                let closed = parse_body::<text::Closed>(&data)?;
+                out(&text::closed(&closed.closure, &tz))?;
+            }
+            std::process::exit(CLOSED);
         }
     }
 }
@@ -102,9 +118,13 @@ fn leave_when_nobody_reads() {
 const MAX_EVENT: usize = 4 << 20;
 
 /// Server-Sent Events, cut into events as the bytes come. Lines may end in
-/// `\n`, `\r\n` or `\r`, as SSE allows: all become `\n`.
+/// `\n`, `\r\n` or `\r`, as SSE allows: all become `\n`. An answer is an
+/// event without a name; the `closed` event is kept aside, and an event of
+/// another name is skipped, as `EventSource.onmessage` does.
 #[derive(Default)]
 struct Events {
+    /// The data of the `closed` event, once it came.
+    closed: Option<String>,
     pending: Vec<u8>,
     /// How far `pending` was searched for the end of an event already.
     searched: usize,
@@ -137,18 +157,22 @@ impl Events {
             let block: Vec<u8> = self.pending.drain(..end).collect();
             self.searched = 0;
             let block = String::from_utf8_lossy(&block);
-            let (mut id, mut data) = (String::new(), Vec::new());
+            let (mut id, mut name, mut data) = (String::new(), "", Vec::new());
             for line in block.lines() {
                 let (field, value) = line.split_once(':').unwrap_or((line, ""));
                 let value = value.strip_prefix(' ').unwrap_or(value);
                 match field {
                     "id" => id = value.to_owned(),
+                    "event" => name = value,
                     "data" => data.push(value),
                     _ => {}
                 }
             }
-            if !data.is_empty() {
-                events.push((id, data.join("\n")));
+            match name {
+                _ if data.is_empty() => {}
+                "" | "message" => events.push((id, data.join("\n"))),
+                "closed" => self.closed = Some(data.join("\n")),
+                _ => {}
             }
         }
         if self.pending.len() > MAX_EVENT {
@@ -232,6 +256,14 @@ mod tests {
             }
             assert_eq!(events, expected);
         }
+    }
+
+    #[test]
+    fn the_closed_event_is_kept_aside() {
+        let mut events = Events::default();
+        let wire = b"id: 1\ndata: {}\n\nevent: other\ndata: x\n\nevent: closed\ndata: {\"closure\":\r\ndata: {}}\n\n";
+        assert_eq!(events.push(wire).unwrap(), [("1".into(), "{}".into())]);
+        assert_eq!(events.closed.as_deref(), Some("{\"closure\":\n{}}"));
     }
 
     #[test]

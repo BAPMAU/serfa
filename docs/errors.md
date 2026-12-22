@@ -50,7 +50,9 @@ messages, and the underlying cause stay in the log under that ID.
 - **CLI.** The [CLI](cli.md#errors-and-exit-codes) uses the exit code from
   the table and writes the message to standard error. With `--json`, it
   writes the complete error object. The four CLI-only codes are local
-  to the CLI.
+  to the CLI. `serfa watch` exits with `8` when its question closes
+  ([contract v5](contract-v5.md#serfa-watch)): not an error, so nothing
+  goes to standard error.
 
 ## Error codes
 
@@ -60,7 +62,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 
 | `code` | HTTP | MCP | CLI | When |
 |---|---|---|---|---|
-| `request_invalid` | 400 | Tool, HTTP | 4 | Unreadable body or wrong object shape, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, missing, extra, or mistyped tool argument, duplicate member in an MCP message, `answer` or `schema` deeper than 64 levels, or unsupported `Accept`, `Content-Type`, or MCP version |
+| `request_invalid` | 400 | Tool, HTTP | 4 | Unreadable body or wrong object shape, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, missing, extra, or mistyped tool argument, duplicate member in an MCP message, closure or link body of the wrong shape, closure or link that names a question twice, names itself, or names more than 1,000 questions, `answer` or `schema` deeper than 64 levels, or unsupported `Accept`, `Content-Type`, or MCP version |
 | `unauthorized` | 401 | HTTP | 7 | Missing or invalid token, or invalid page key |
 | `forbidden_origin` | 403 | HTTP | 7 | Non-loopback or repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
 | `question_not_found` | 404 | Tool | 3 | No question has that ID |
@@ -69,6 +71,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `session_not_found` | 404 | HTTP | 1 | Unknown or expired MCP session. The client opens a new session. |
 | `method_not_allowed` | 405 | HTTP | 1 | Known route with an unsupported method |
 | `question_exists` | 409 | Tool | 5 | The ID is already in use. Questions are immutable. |
+| `question_closed` | 409 | Tool | 5 | The question to close or supersede is closed already. A closure is final ([contract v5](contract-v5.md)). |
 | `payload_too_large` | 413 | HTTP | 4 | Body or page exceeds the size limit |
 | `schema_invalid` | 422 | Tool | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
 | `answer_empty` | 422 | — | 4 | Missing both `answer` and `comment` |

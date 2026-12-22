@@ -12,7 +12,7 @@ live SQLite database.
 
 ```mermaid
 flowchart LR
-  T["serfa list · show · answer · ask · watch · publish · pages · unpublish · dump · restore"] -->|"HTTP + Bearer (loopback only)"| S["serfa serve (brew services)"]
+  T["serfa list · show · answer · ask · close · link · watch · publish · pages · unpublish · dump · restore"] -->|"HTTP + Bearer (loopback only)"| S["serfa serve (brew services)"]
   A["Agent · MCP"] -->|/mcp| S
   P["Page · browser"] -->|"/questions…"| S
   S --> DB[("~/.serfa/serfa.db")]
@@ -107,8 +107,10 @@ serfa --help | --version
 | `list` | List questions | `GET /questions` (all pages) | `0` |
 | `show <id>` | Show a question, its schema, and its answers | `GET /questions/{id}` | `0` |
 | `answer <id> [<json> \| -] [--comment TEXT]` | Submit an answer | `POST /questions/{id}/answers` | `0`, even when stored with `valid: false` |
-| `ask <id> --schema <file \| -> [--page <file>]` | Create a question and optionally upload its page | `POST /questions`, then `PUT /questions/{id}/page` | `0` |
-| `watch <id> [--after N]` | Follow answers until interrupted | `GET /questions/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C` |
+| `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a question and optionally upload its page | `POST /questions`, then `PUT /questions/{id}/page` | `0` |
+| `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions for good | `POST /closures` | `0` |
+| `link <id> --follows <id,…>` | Record that a question follows others | `POST /questions/{id}/links` | `0` |
+| `watch <id> [--after N]` | Follow answers until interrupted or the question closes | `GET /questions/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C`, `8` once the question closes |
 | `publish <id> <page.html> [<asset>…]` | Publish or replace a standalone page | `PUT /pages/{id}` | `0` |
 | `pages [<prefix>]` | List standalone pages | `GET /pages` | `0` |
 | `unpublish <id>` | Remove a standalone page | `DELETE /pages/{id}` | `0` |
@@ -159,6 +161,11 @@ Page: http://127.0.0.1:7777/questions/logo-color-20261103-2215/page?key=…
 
 - `*` marks a required field. A schema without object properties is
   pretty-printed as JSON under `Schema`.
+- A closed question shows `Closed <date> · <reason> · <provenance>`
+  under its title, then its comment, if any. Its links come in a
+  `Links` section after the answers, one per line: relation, ID, state
+  ([contract v5](contract-v5.md#question-view)). An answer stored after
+  the closure shows `late` after its verdict.
 - `Page` appears only when the question has one
   (`HEAD /questions/{id}/page`). The CLI computes its keyed link using
   the token and the same function as the server. The link carries only
@@ -187,6 +194,11 @@ with `6` and reports
 `the answer may have been stored: check with serfa show <id>`.
 The HTTP client leaves all retries to the caller, even after a drop it
 might consider safe to retry.
+
+**Closed question.** The server keeps an answer to a closed question with
+`late: true` ([contract v5](contract-v5.md#late-answers)). The CLI exits
+with `0`. In text mode, standard error says
+`warning: <id> is closed: the answer is kept with late: true and wakes nobody`.
 
 Text output shows the stored answer in the same format as `show`.
 The server omits its position from the response, so the CLI omits it too.
@@ -228,14 +240,49 @@ IDs, IDs in use (`409`), and invalid schemas. Like `GET /questions`,
 creating a question requires the Bearer token. A page key grants access
 only to its question's routes, including submitting answers.
 
+`--supersedes` closes each question it names, superseded by the new one,
+and `--follows` links the new one to those it names without closing
+them. Both take IDs separated by commas, which no ID holds. The creation,
+its closures, and its links happen together or not at all: a question to
+supersede that is closed already gives `question_closed` and exit code
+`5`, an unknown one `question_not_found` and `3`, and nothing is created.
+
 With `--json`, returns the new question. A successful `--page` upload
 adds `page_url`, like `GET /questions`. If the upload fails, standard
 output still contains the question and standard error contains the error.
 
+### `close <id>… [--superseded-by <id>] [--comment TEXT]`
+
+Closes each question named, for good ([contract v5](contract-v5.md#closure)):
+superseded by the question of `--superseded-by`, or cancelled without it.
+The closures happen together or not at all. A question closed already
+gives `question_closed` and exit code `5`; an unknown one,
+`question_not_found` and `3`. The provenance of a CLI closure is
+`account_token`.
+
+```text
+serfa close retention-v1 retention-draft --superseded-by retention-v2 --comment "doublons"
+closed retention-v1: superseded by retention-v2
+closed retention-draft: superseded by retention-v2
+```
+
+With `--json`, returns the array of `POST /closures`, one `{"id",
+"closure"}` per question.
+
+### `link <id> --follows <id,…>`
+
+Records that the question follows each question named, separated by
+commas, without closing anything. A link already there stays as it is.
+Prints the question as `show` does, or with `--json` the question object.
+
 ### `watch <id> [--after N]`
 
 Prints one line per answer as it arrives, starting with existing answers
-after the first `N`. The command exits with `0` on `SIGTERM`, `130` on
+after the first `N`. When the question closes, it prints the closure as
+its last line and exits with `8`; a watch on a question closed already
+prints the answers stored before the closure, then the closure, and exits
+with `8` at once. Answers stored after the closure (`late`) never show.
+The command exits with `0` on `SIGTERM`, `130` on
 `Ctrl-C` so a shell loop can stop, and `6` if the stream closes, including after a restore
 (`serfa closed the stream of <id>`, with the cause). It accepts SSE lines
 ending in `\n`, `\r\n`, or `\r`. An event larger than 4 MiB gives exit
@@ -244,10 +291,14 @@ breaks in comments are shown as `\u{a}` to keep each answer on one line.
 
 ```text
 3  2026-11-04 10:12  valid  {"choice": "http"}  comment: ok
+closed  2026-11-04 10:20  superseded by choice-v2  account_token  comment: see v2
 ```
 
 With `--json`, prints one answer object per line, equivalent to the SSE
-`data`. Multiple data lines are folded into one line of JSON. The skill
+`data`. Multiple data lines are folded into one line of JSON. The closure
+line is the data of the `closed` event, `{"closure": {...}}`, which no
+answer line has ([contract v5](contract-v5.md#events)). Exit code `8`
+is not an error: standard error stays empty. The skill
 uses `serfa watch <id> --after <N> --json` in a `Monitor` with or without
 MCP. To wait for one answer only, use
 `serfa watch <id> --after <N> --json | head -n 1`. The command monitors
@@ -376,7 +427,9 @@ dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
     an empty ID or an ID with a NUL, an empty page or a page over 1 MiB,
     a timestamp outside RFC 3339, `valid` inconsistent with `errors`,
     an answer sequence number (`seq`) outside 1 to 2³² − 1, an answer
-    without its question, and a duplicate ID. Like Serfa databases, the
+    without its question, and a duplicate ID. The checks of
+    [contract v5](contract-v5.md#storage) apply to closures and links.
+    Like Serfa databases, the
     backup must be UTF-8. Reading other encodings could silently replace
     invalid characters. Rows keep the rules of the versions that wrote
     them. IDs and comments from before #46 and schemas from before strict
@@ -413,8 +466,9 @@ dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 - **Full restore only.** `restore` always loads the whole backup.
 
 **Clean up data manually.** Use `serfa dump`, edit the copy with `sqlite3`,
-then run `serfa restore` with the edited copy. Delete answers before their
-questions because the foreign key has no `ON DELETE CASCADE`. This uses
+then run `serfa restore` with the edited copy. Delete answers, closures,
+and links (`closures`, `follows`) before their questions because the
+foreign keys have no `ON DELETE CASCADE`. This uses
 the internal SQL schema, which can change between versions. Make the
 copy with the installed version and restore it immediately after editing.
 
@@ -555,7 +609,8 @@ may later be displayed with `cat`.
 
 The exit codes follow the categories from #11: usage, not found, invalid
 request, conflict, unavailable server, and internal error. Code `7`
-covers authentication (#12). The [error contract](errors.md) defines
+covers authentication (#12). Code `8` ends `watch` when the question
+closes ([contract v5](contract-v5.md#serfa-watch)). The [error contract](errors.md) defines
 the mapping to HTTP, MCP, and CLI. This table groups it by exit code.
 
 | Exit code | Meaning | Contract `code` |
@@ -565,12 +620,13 @@ the mapping to HTTP, MCP, and CLI. This table groups it by exit code.
 | `2` | Invalid command, option, argument, or non-loopback address, or missing input outside a terminal | `usage` (CLI only) |
 | `3` | Question or page not found | `question_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
-| `5` | Conflict because the ID is already in use | `question_exists` |
+| `5` | Conflict because the ID is already in use, or the question to close is closed already | `question_exists`, `question_closed` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
+| `8` | `watch` only: the question closed, its closure printed last. Not an error. | |
 | `130` | Interrupted with `Ctrl-C`, abandoned prompt, or interrupted dump | `interrupted` (CLI only) |
 
-Codes `1` to `7` stay below the ranges reserved for `sysexits.h` (64 and
+Codes `1` to `8` stay below the ranges reserved for `sysexits.h` (64 and
 above) and the shell (126 and above). An unknown code from a newer
 server maps to `1`. The mapping is an exhaustive match in
 `Code::exit_code` (`server/src/error.rs`). A new code requires an
@@ -580,7 +636,8 @@ exit code before the code compiles.
 
 - **Contract.** Three routes use the Bearer token. `POST /questions`
   for `ask` (contract v3), and `GET /admin/dump` and
-  `POST /admin/restore` for backups.
+  `POST /admin/restore` for backups. `close` and `link` use the routes
+  of [contract v5](contract-v5.md#http-routes).
 - **Formula.** Starts `serfa serve` (#13).
 - **Documentation.** The [README](https://github.com/BAPMAU/serfa/blob/main/README.md) shows the quick start. The
   [Serfa skill](../skills/serfa/SKILL.md) describes the CLI workflow for
