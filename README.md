@@ -185,14 +185,20 @@ When you finish the example, stop the server with `kill "$serfa_demo_pid"`.
 ## Command line
 
 Use `serfa list` to find questions, `serfa show <id>` to read one, and
-`serfa watch <id> --json` to stream its answers as they arrive. To change
-a question's schema, create a question with a new ID.
+`serfa watch <id> --json` to stream its answers as they arrive.
+For [bounded agent waits](docs/cli.md#bounded-waits-for-agents), add
+`--cycle 1` to return on the first answer, on closure (exit `8`), or after
+55 minutes of silence.
+To change a question's schema, create a question with a new ID.
 
 Answers that fail validation are saved with `valid: false` and their errors.
 Check the validation result before using an answer in a workflow. See the
 [CLI reference](docs/cli.md) for commands, formats, and exit codes.
 
 ## Agent skill
+
+See the [one-page guide to HTML forms and design (in French)](docs/templates-design.fr.md)
+for examples of customizing the question page.
 
 The [Serfa skill](skills/serfa/SKILL.md) explains how an agent creates a
 question, uploads its page, and waits for an answer. After a Homebrew

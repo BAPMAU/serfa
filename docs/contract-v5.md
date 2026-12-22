@@ -179,7 +179,10 @@ closed  2026-12-21 10:00  superseded by retention-v2  account_token  comment: la
 
 `8` is not an error: nothing goes to standard error. A watch started on
 a question already closed prints its remaining answers and the closure,
-then exits with `8` at once. See the [CLI reference](cli.md#watch-id---after-n).
+then exits with `8` at once. This also applies to a
+[bounded watch](cli.md#bounded-waits-for-agents). On an open question
+`--cycle` stops after one answer or a local timeout checkpoint.
+Checkpoints never appear in the events stream.
 
 ## Transition page
 

@@ -111,6 +111,7 @@ serfa --help | --version
 | `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions for good | `POST /closures` | `0` |
 | `link <id> --follows <id,…>` | Record that a question follows others | `POST /questions/{id}/links` | `0` |
 | `watch <id> [--after N]` | Follow answers until interrupted or the question closes | `GET /questions/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C`, `8` once the question closes |
+| `watch <id> [--after N] --cycle C [--interval-seconds S] --json` | Wait for an answer, closure or checkpoint | `GET /questions/{id}/events`, then `GET /questions/{id}` on the first answer | `8` on closure, otherwise `0` on answer or checkpoint |
 | `publish <id> <page.html> [<asset>…]` | Publish or replace a standalone page | `PUT /pages/{id}` | `0` |
 | `pages [<prefix>]` | List standalone pages | `GET /pages` | `0` |
 | `unpublish <id>` | Remove a standalone page | `DELETE /pages/{id}` | `0` |
@@ -298,12 +299,56 @@ With `--json`, prints one answer object per line, equivalent to the SSE
 `data`. Multiple data lines are folded into one line of JSON. The closure
 line is the data of the `closed` event, `{"closure": {...}}`, which no
 answer line has ([contract v5](contract-v5.md#events)). Exit code `8`
-is not an error: standard error stays empty. The skill
-uses `serfa watch <id> --after <N> --json` in a `Monitor` with or without
-MCP. To wait for one answer only, use
+leaves standard error empty. To read only the first line, use
 `serfa watch <id> --after <N> --json | head -n 1`. The command monitors
 standard output and exits silently with `0` as soon as the reader
 disconnects, even before the next answer arrives.
+
+### Bounded waits for agents
+
+```sh
+serfa watch q1 --after 0 --cycle 1 --json
+```
+
+Start with cycle 1 and the number of answers already read (initially 0).
+The command uses the same events stream as a continuous watch.
+
+| Outcome | Standard output | Exit |
+|---|---|---|
+| Open question | First unread answer, in the continuous watch format | `0` |
+| Closed question | All unread answers from before closure, then `{"closure":{...}}` | `8` |
+| Silence | One local checkpoint, never stored as an answer | `0` |
+
+On the first answer the CLI reads the question once to check whether
+a closure follows, even across multiple chunks of the stream. If the
+deadline interrupts this check or a closure replay, the command exits
+with `6`. Read the question again before acting. A cancellation ends
+the decision. For a replacement, inspect `closure.superseded_by`.
+Ignore late answers.
+
+After 55 minutes of silence the first cycle returns this checkpoint.
+
+```json
+{"watch":"waiting","id":"q1","after":0,"cycle":1,"interval_seconds":3300,"next_cycle":2}
+```
+
+The host must deliver this line to the agent. If still waiting, run the
+command again with `--cycle 2`, keeping the cursor and interval unchanged.
+After an answer, read `serfa show q1 --json` to check for closure or more
+responses. Only advance `--after` for answers actually read. A shell loop that hides
+checkpoints from the agent cannot refresh model context.
+
+The default leaves five minutes before an assumed one-hour cache expiry.
+Set `--interval-seconds` (60 to 43200 inclusive) below the shorter of the cache
+lifetime and host timeout. Cache reuse depends on the provider. Each
+wake-up can cost a model turn. Cycles start at 1 and cover 12 hours of
+silence (13 × 55 minutes and a final 5 minutes by default). The last
+timeout emits `"watch":"expired"` and `"next_cycle":null`. Check once for
+an answer sent at the deadline, then stop. The question stays open. The CLI derives
+the budget from the arguments. Time between calls and repeated cycles
+do not count toward it. Cycles run through 43200 divided by the interval,
+rounded up. Invalid cycles or intervals, an interval without a cycle,
+or a cycle without `--json` give exit `2`.
 
 ### Standalone pages (#75)
 
@@ -562,7 +607,8 @@ send? [Y/n]
 
 - **Text** is the default for people. Colors are used only on a terminal
   when `NO_COLOR` is unset.
-- **`--json`** writes only the contract objects to standard output.
+- **`--json`** writes JSON objects or arrays to standard output, including
+  local checkpoints when `watch --cycle` times out.
   Scripts should use this mode, since the text format may change.
 - **Errors** go to standard error. With `--json`, they follow the
   [error contract](errors.md) (#11):
