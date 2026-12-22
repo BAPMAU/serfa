@@ -5352,3 +5352,28 @@ async fn page_analysis_leaves_the_server_responsive() {
     let res = tokio::time::timeout(wait(60_000), put).await;
     assert_eq!(res.expect("the analysis ends").unwrap().status(), 200);
 }
+
+/// The quickstart page of the README declares its charset in a `<meta>`:
+/// it is published, as a question page and as a standalone page.
+#[tokio::test]
+async fn the_quickstart_page_is_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/quickstart/annonce.html"
+    );
+    let html = std::fs::read(path).unwrap();
+    assert!(String::from_utf8_lossy(&html).contains("<meta charset"));
+    let res = srv
+        .http
+        .put(format!("{}/questions/q/page", srv.url))
+        .body(html.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let res = publish(&srv, "annonce", page_tar(&[("index.html", &html)])).await;
+    assert_eq!(res.status(), 200);
+}

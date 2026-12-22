@@ -336,11 +336,16 @@ fn analyze(html: &str) -> (bool, usize) {
         let cut = rest.floor_char_boundary(ANALYSIS_CHUNK);
         let (chunk, tail) = rest.split_at_checked(cut).unwrap_or((rest, ""));
         input.push_back(chunk.into());
-        // A script end tag suspends the tokenizer too: it goes on, as in
-        // html5ever's own driver, unless the node cap stopped it.
-        while let TokenizerResult::Script(_) = tokenizer.feed(&input) {
-            if document().tree.nodes().len() > ANALYSIS_NODES {
-                break;
+        // A script end tag or a charset <meta> suspends the tokenizer too:
+        // it goes on, as in html5ever's own driver, until the chunk is read
+        // or the node cap stopped it.
+        loop {
+            match tokenizer.feed(&input) {
+                TokenizerResult::Done => break,
+                TokenizerResult::Script(_) if document().tree.nodes().len() > ANALYSIS_NODES => {
+                    break;
+                }
+                _ => {}
             }
         }
         rest = tail;
@@ -1578,6 +1583,20 @@ mod tests {
         assert!(!blank);
         assert!(nodes > ANALYSIS_NODES, "stopped by its node cap: {nodes}");
         assert!(nodes <= ANALYSIS_NODES + 2 * k, "{nodes}");
+    }
+
+    /// A `<meta>` that declares a charset suspends the tokenizer, as a
+    /// script end tag does: the analysis reads on after both.
+    #[test]
+    fn page_analysis_reads_on_after_a_charset() {
+        for head in [
+            "<meta charset=utf-8>",
+            r#"<meta http-equiv="Content-Type" content="text/html; charset=utf-8">"#,
+            "<head><script>go()</script></head>",
+        ] {
+            assert!(!shows_nothing(&format!("{head}<p>x")), "{head}");
+            assert!(shows_nothing(&format!("{head}<!--<p>x")), "{head}");
+        }
     }
 
     /// The analysis reads its input in chunks: a cut never splits a
