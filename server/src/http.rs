@@ -1357,6 +1357,62 @@ mod tests {
         }
     }
 
+    /// The verdict on `html`, or `None` past `limit`: the analysis runs on
+    /// its own thread, so a slow one fails the test instead of hanging it.
+    fn analyzed_within(limit: Duration, html: String) -> Option<bool> {
+        let (verdict, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || verdict.send(shows_nothing(&html)));
+        received.recv_timeout(limit).ok()
+    }
+
+    /// One start tag per nesting level: html5ever scans the stack of open
+    /// elements on each, about six minutes for 1 MiB in release. Body
+    /// content shows in the first element: the analysis stops there.
+    #[test]
+    fn nested_elements_are_analyzed_in_bounded_time() {
+        let html = "<div>".repeat(serfa_core::MAX_PAGE_BYTES / 5);
+        let verdict = analyzed_within(Duration::from_secs(10), html);
+        assert_eq!(verdict, Some(false));
+    }
+
+    /// Pages that confirm no body content and cost the parser more than
+    /// linear time: the analysis gives up within its budget and lets them
+    /// through, since it could not show that they are blank.
+    #[test]
+    fn a_page_too_slow_to_analyze_is_let_through() {
+        let mib = serfa_core::MAX_PAGE_BYTES;
+        let mut attributes = String::from("<head><link");
+        for i in 0.. {
+            if attributes.len() > mib - 16 {
+                break;
+            }
+            attributes.push_str(&format!(" a{i}"));
+        }
+        for (name, html) in [
+            ("template nesting", format!("<template>{}", "<div>".repeat(mib / 5 - 2))),
+            ("attributes", attributes),
+            (
+                "end tags",
+                format!("<template>{}{}", "<span>".repeat(500), "</x>".repeat((mib - 3010) / 4)),
+            ),
+        ] {
+            assert!(html.len() <= mib, "{name}");
+            let verdict = analyzed_within(Duration::from_secs(10), html);
+            assert_eq!(verdict, Some(false), "{name}");
+        }
+    }
+
+    /// The analysis reads its input in chunks: a cut never splits a
+    /// character, and content after the first chunk still counts.
+    #[test]
+    fn page_analysis_cuts_chunks_at_utf8_boundaries() {
+        assert!(!shows_nothing(&"€".repeat(5000)));
+        let late = format!("<!--{}--><p>shown</p>", " ".repeat(64 << 10));
+        assert!(!shows_nothing(&late));
+        let blank = format!("<!--{}-->", " ".repeat(64 << 10));
+        assert!(shows_nothing(&blank));
+    }
+
     #[test]
     fn question_body_checks_the_schema_depth_before_decoding() {
         let body = |depth: usize| {

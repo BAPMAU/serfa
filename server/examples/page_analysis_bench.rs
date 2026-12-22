@@ -9,4 +9,16 @@ fn main() {
         let blank = serfa::http::shows_nothing(std::hint::black_box(&html));
         println!("{name}: blank={blank} elapsed={:?}", started.elapsed());
     }
+    // Nested elements: each start tag can scan the stack of open elements.
+    let mut kib = 16;
+    while kib <= 1024 {
+        let html = "<div>".repeat((kib << 10) / 5);
+        let started = std::time::Instant::now();
+        let blank = serfa::http::shows_nothing(std::hint::black_box(&html));
+        println!(
+            "nested div {kib} KiB: blank={blank} elapsed={:?}",
+            started.elapsed()
+        );
+        kib *= 2;
+    }
 }
