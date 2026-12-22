@@ -2020,9 +2020,10 @@ async fn publish_warns_only_of_local_references() {
     let site = srv.dir.path().join("site");
     std::fs::create_dir(&site).unwrap();
     let source = site.join("report.html");
+    // A charset <meta> suspends the parser: the check reads on after it.
     std::fs::write(
         &source,
-        r#"<script src="https://cdn.example.org/full.js"></script>
+        r#"<meta charset="utf-8"><script src="https://cdn.example.org/full.js"></script>
            <script src="//cdn.example.org/relative.js"></script><img src="absent.png">"#,
     )
     .unwrap();
@@ -2032,6 +2033,31 @@ async fn publish_warns_only_of_local_references() {
     assert_eq!(exit(&published), 0, "{}", stderr(&published));
     assert!(stderr(&published).contains("absent.png"));
     assert!(!stderr(&published).contains("cdn.example.org"));
+    assert!(!stderr(&published).contains("not checked"));
+}
+
+/// Nested elements cost the parser more than linear time: minutes for
+/// 256 KiB in a debug build. The reference check gives up within its
+/// budget, says so, and the page is sent anyway.
+#[tokio::test]
+async fn publish_does_not_wait_on_a_page_too_costly_to_check() {
+    let srv = start(|_, _| {}).await;
+    let site = srv.dir.path().join("site");
+    std::fs::create_dir(&site).unwrap();
+    let source = site.join("report.html");
+    let html = format!("<img src=absent.png>{}", "<div>".repeat((256 << 10) / 5));
+    std::fs::write(&source, &html).unwrap();
+    let published = srv
+        .cli(&["publish", "demo", source.to_str().unwrap()])
+        .await;
+    assert_eq!(exit(&published), 0, "{}", stderr(&published));
+    assert_eq!(
+        stderr(&published),
+        "warning: references not checked: the HTML file is too complex to analyze\n"
+    );
+    let url = stdout(&published);
+    let served = reqwest::get(url.trim()).await.unwrap().text().await.unwrap();
+    assert_eq!(served, html);
 }
 
 /// `ask --supersedes --follows`, `close` and `link` (contract v5), and an
