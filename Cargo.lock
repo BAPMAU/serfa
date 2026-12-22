@@ -1749,11 +1749,12 @@ dependencies = [
 
 [[package]]
 name = "serfa"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "futures-util",
  "hmac-sha256",
+ "html5ever",
  "http-body-util",
  "jiff",
  "jsonschema",
@@ -1776,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "serfa-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "servo_arc"

@@ -471,11 +471,14 @@ mod tests {
         // In a debug build, the crate's compilation of 512 levels needs more
         // than the 2 MiB of a test thread; serfa's release build fits in it
         // (measured past 4 000 levels).
-        let (deep, deeper) = std::thread::Builder::new()
+        let (send, checked) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
             .stack_size(16 << 20)
-            .spawn(move || (check(&deep), check(&deeper)))
-            .unwrap()
-            .join()
+            .spawn(move || send.send((check(&deep), check(&deeper))).unwrap())
+            .unwrap();
+        // Bounded: without the cost check, the compilation does not end.
+        let (deep, deeper) = checked
+            .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap();
         assert_eq!(deep, Ok(()));
         let refused = deeper.unwrap_err();

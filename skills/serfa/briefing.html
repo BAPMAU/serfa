@@ -283,7 +283,30 @@
 // - Opened anywhere else, or when serfa refuses, it falls back to a text to copy into the conversation.
 const MERMAID = { src: 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js', // pinned and checked by SRI:
   integrity: 'sha384-HHW54r639fK42Ip0coGF3mz8oSiGn0eEoWNTLs75X7H63pLSDBa0Tqs0RwGmLlXE' };  // the page can read every question
+// This template is uploaded alone: keep the copy control self-contained.
+function authorization(action, questionId, payload) {
+  const section = document.createElement('section');
+  const help = document.createElement('p');
+  help.textContent = 'Si ton agent demande une autorisation dans le chat, relis puis copie ce texte. Rien n’est envoyé automatiquement.';
+  const text = document.createElement('textarea');
+  text.className = 'authorization-text'; text.readOnly = true; text.rows = 6;
+  text.setAttribute('aria-label', 'Autorisation à copier');
+  text.value = `J’autorise l’action suivante : ${action}\nQuestion Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.textContent = 'Copier l’autorisation';
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(text.value); copy.textContent = 'Copié'; }
+    catch { text.focus(); text.select(); copy.textContent = 'Sélectionné : copie le texte'; }
+  };
+  section.append(help, text, copy);
+  return section;
+}
+
 const form = document.getElementById('form');
+let action = '';
+let revision = 0;
+let authorizationPanel;
+let questionId = '';
 const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
 const id = hosted && hosted[1]; // kept URL-encoded: decoding a malformed % would throw and kill the page
 const base = id && `/questions/${id}`;
@@ -292,6 +315,13 @@ const title = s => s.querySelector('h2 span:not(.num):not(.tag)').textContent;
 
 if (id) fetch(base).then(r => r.json()).then(q => {
   const n = q.answers?.length;
+  questionId = q.id;
+  action = typeof q.schema?.['x-serfa-action'] === 'string' ? q.schema['x-serfa-action'].trim() : '';
+  if (action) {
+    const context = document.createElement('p');
+    context.textContent = 'Action à autoriser dans le chat : ' + action;
+    form.before(context);
+  }
   document.getElementById('qid').textContent = q.id + (n ? ` · ${n} réponse${n > 1 ? 's' : ''} déjà postée${n > 1 ? 's' : ''} (la dernière compte)` : '');
 }).catch(() => {});
 
@@ -381,6 +411,9 @@ function restore() {
 }
 
 function refresh() {
+  revision++;
+  authorizationPanel?.remove();
+  authorizationPanel = undefined;
   sections.forEach(s => {
     s.hidden = !visible(s);
     const r = read(s);
@@ -402,10 +435,14 @@ function say(tone, msg) {
   status.className = tone; status.textContent = msg;
 }
 async function submit() {
+  authorizationPanel?.remove();
+  authorizationPanel = undefined;
   const fb = document.getElementById('fallback');
   fb.style.display = 'none';
   say('', '');
   const c = collect();
+  const submittedAction = action;
+  const submittedRevision = revision;
   if (!c.answer && !c.comment) return say('bad', 'Rien à envoyer.');
   const button = document.getElementById('submit');
   button.disabled = true; // a double click would post twice
@@ -415,6 +452,10 @@ async function submit() {
     if (r) {
       const out = await r.json().catch(() => ({}));
       if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n'));
+      if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
+        authorizationPanel = authorization(submittedAction, questionId, { answer: c.answer, comment: c.comment });
+        form.after(authorizationPanel);
+      }
       if (r.ok) return say('ok', '✓ Réponse enregistrée' + (out.created_at ? ' le ' + new Date(out.created_at).toLocaleString('fr-FR') : ''));
       const details = (out.error?.details ?? []).map(d => `\n${d.path || '/'} : ${d.message}`).join('');
       if (r.status !== 401 && r.status !== 403) return say('bad', `${r.status} · ${out.error?.message ?? out.error ?? r.statusText}${details}`);

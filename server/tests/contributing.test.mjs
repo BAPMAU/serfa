@@ -1,4 +1,4 @@
-// CONTRIBUTING.md lists the commands of the CI jobs, for a clone without CadencR (#96).
+// CONTRIBUTING.md lists the commands of the CI jobs, for a plain clone (#96).
 // A copied list drifts: each `run`
 // of the workflows must appear in it as one line, a step with a working-directory as
 // `(cd DIR && CMD && …)`.

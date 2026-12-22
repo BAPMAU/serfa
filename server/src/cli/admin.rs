@@ -67,14 +67,19 @@ pub async fn dump(client: &Client, file: &Path) -> Result<Counts, Failure> {
     // The terminal closing: the same as Ctrl-C.
     let mut hangup = handler(SignalKind::hangup())?;
     let written = async {
+        let mut bytes = 0u64;
         while let Some(chunk) = stream.next().await? {
             out.write_all(&chunk).map_err(Failure::output)?;
+            bytes = bytes.saturating_add(chunk.len() as u64);
         }
         out.sync_all().map_err(Failure::output)?;
         let counts = count(&partial)?;
         // A link, unlike a rename, never replaces a file made meanwhile.
         std::fs::hard_link(&partial, file)
             .map_err(|e| Failure::argument(format!("cannot write {shown}: {e}")))?;
+        if let Some(warning) = restore_warning(bytes) {
+            writeln!(std::io::stderr().lock(), "{warning}").map_err(Failure::output)?;
+        }
         Ok(counts)
     };
     let result = tokio::select! {
@@ -110,4 +115,26 @@ fn count(file: &Path) -> Result<Counts, Failure> {
         )
     };
     read().map_err(|e| super::client::unexpected(&format!("a copy that is not a serfa base: {e}")))
+}
+
+fn restore_warning(bytes: u64) -> Option<&'static str> {
+    (bytes > crate::http::MAX_RESTORE_BODY as u64)
+        .then_some("serfa: copy saved, but it exceeds the 1 GiB limit for serfa restore")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dump_warns_only_above_the_restore_limit() {
+        let limit = crate::http::MAX_RESTORE_BODY as u64;
+        assert_eq!(restore_warning(limit - 1), None);
+        assert_eq!(restore_warning(limit), None);
+        assert!(
+            restore_warning(limit + 1)
+                .unwrap()
+                .contains("serfa restore")
+        );
+    }
 }

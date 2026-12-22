@@ -18,6 +18,11 @@ session.
   SQLite. A script can wait for a reply or read saved answers from the
   command line.
 
+A question defines what answers Serfa expects. Its optional question page
+lets a person respond in the browser. The dashboard lists questions and
+links to their pages. A standalone page publishes HTML and assets at its
+own URL without creating a question.
+
 [Try the quick start](#quick-start) to submit a decision and read it back as JSON.
 
 ## Install
@@ -31,13 +36,20 @@ cd serfa
 
 ### Homebrew on macOS
 
-The Homebrew formula builds Serfa from `main` and installs the agent skill.
-The stable channel is pending its first release.
+The Homebrew formula installs the stable release and the agent skill.
 
 ```sh
 brew tap bapmau/serfa https://github.com/bapmau/serfa
-brew install --HEAD serfa
+brew install serfa
 ```
+
+If Homebrew asks you to trust the formula, review
+[`Formula/serfa.rb`](Formula/serfa.rb), run
+`brew trust --formula bapmau/serfa/serfa`, then repeat the installation command.
+
+To install a released version with Cargo, follow the
+[tagged source instructions](docs/release.md#install-from-the-tag-with-cargo).
+Use `brew install --HEAD serfa` to build the development version from `main`.
 
 ### Build from source
 
@@ -175,7 +187,8 @@ When you finish the example, stop the server with `kill "$serfa_demo_pid"`.
 Use `serfa list` to find questions, `serfa show <id>` to read one, and
 `serfa watch <id> --json` to stream its answers as they arrive.
 For [bounded agent waits](docs/cli.md#bounded-waits-for-agents), add
-`--cycle 1` to return on the first answer or after 55 minutes of silence.
+`--cycle 1` to return on the first answer, on closure (exit `8`), or after
+55 minutes of silence.
 To change a question's schema, create a question with a new ID.
 
 Answers that fail validation are saved with `valid: false` and their errors.
@@ -196,21 +209,45 @@ mkdir -p ~/.claude/skills
 ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.claude/skills/serfa
 ```
 
+For Codex, expose the same installed skill in its user skill directory:
+
+```sh
+mkdir -p ~/.codex/skills
+ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.codex/skills/serfa
+```
+
+Start a fresh session after changing skill discovery. See the
+[decision workflow troubleshooting guide](docs/decision-workflow.md) if the
+agent skips Serfa or a resumed session repeats a question.
+
 From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
 
 ## Update
 
-This repository is also the Homebrew tap. A `--HEAD` installation builds
-`main`. To install a newer commit, update the tap, rebuild Serfa, and
-restart the service.
+This repository is also the Homebrew tap. To install a newer stable release,
+update the tap, upgrade Serfa, and restart the service.
 
 ```sh
 brew update
-brew upgrade --fetch-HEAD serfa
+brew upgrade serfa
 brew services restart serfa
 ```
 
-`serfa --version` shows the installed commit as `HEAD-<commit>`. The skill
+To switch an existing `--HEAD` installation to stable, replace the installed
+package. These commands preserve the data in `~/.serfa`.
+
+```sh
+brew update
+brew services stop serfa
+brew uninstall serfa
+brew install serfa
+brew services start serfa
+```
+
+To stay on the development channel, use
+`brew upgrade --fetch-HEAD serfa` instead of `brew upgrade serfa`.
+
+`serfa --version` shows the release version, or `HEAD-<commit>` for development. The skill
 symlink goes through `opt/serfa`, so new sessions use the updated skill.
 If you installed the Go prototype, see the
 [migration guide](docs/migration-go.md).
@@ -220,6 +257,7 @@ If you installed the Go prototype, see the
 - [CLI reference](docs/cli.md)
 - [Question, dashboard, HTTP, and MCP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
+- [Closing and linking questions contract](docs/contract-v5.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

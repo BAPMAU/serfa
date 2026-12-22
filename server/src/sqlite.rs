@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serfa_core::{
-    Answer, AnswerProvenance, Error, Json, Question, Result, SchemaError, Store, Timestamp,
+    Answer, AnswerProvenance, Closure, ClosureProvenance, Error, Json, Link, Links, Question,
+    Reason, Relation, Result, SchemaError, State, Store, Timestamp,
 };
 
 const SCHEMA: &str = "
@@ -37,7 +38,7 @@ CREATE INDEX IF NOT EXISTS answers_by_question ON answers(question_id, seq);
 /// compares a copy with the text they wrote. The step is a constant,
 /// appended to the batch of [`prepare`], with a branch on the version in
 /// [`check`], [`shape`] and [`copy_rows`].
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const PAGES_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS standalone_pages (
@@ -59,6 +60,30 @@ ALTER TABLE answers ADD COLUMN provenance TEXT NOT NULL DEFAULT 'unknown'
     CHECK (provenance IN ('account_token', 'question_key', 'unknown'));
 ";
 
+/// Schema 4: closures, the questions each one follows, and late answers.
+/// "Supersedes" is the closure's `superseded_by`, stored once.
+const CLOSURES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS closures (
+    question_id   TEXT PRIMARY KEY NOT NULL REFERENCES questions(id),
+    reason        TEXT NOT NULL CHECK (reason IN ('superseded', 'cancelled')),
+    superseded_by TEXT REFERENCES questions(id),
+    comment       TEXT NOT NULL DEFAULT '',
+    closed_at     TEXT NOT NULL,
+    provenance    TEXT NOT NULL CHECK (provenance IN ('account_token', 'dashboard_key')),
+    CHECK ((reason = 'superseded') = (superseded_by IS NOT NULL)),
+    CHECK (superseded_by IS NOT question_id)
+);
+CREATE INDEX IF NOT EXISTS closures_by_successor ON closures(superseded_by);
+CREATE TABLE IF NOT EXISTS follows (
+    question_id TEXT NOT NULL REFERENCES questions(id),
+    follows_id  TEXT NOT NULL REFERENCES questions(id),
+    PRIMARY KEY (question_id, follows_id),
+    CHECK (follows_id IS NOT question_id)
+);
+CREATE INDEX IF NOT EXISTS follows_by_target ON follows(follows_id);
+ALTER TABLE answers ADD COLUMN late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1));
+";
+
 /// How long a write waits for a lock before `storage_unavailable`.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -71,8 +96,22 @@ struct Inner {
     conn: Mutex<Connection>,
     path: PathBuf,
     /// Held as long as the store lives: a second serfa on the same base is
-    /// refused.
-    _lock: File,
+    /// refused. Declared after `conn`, so released once it is closed.
+    _lock: Lock,
+}
+
+/// The lock of a base, released when dropped, not when the last copy of
+/// its descriptor closes: a process spawned at that moment holds one until
+/// its exec, and a store opened right after would find the base taken
+/// (seen on macOS and Linux).
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.unlock() {
+            crate::log!("cannot release the lock of the base: {e:?}");
+        }
+    }
 }
 
 impl SqliteStore {
@@ -118,7 +157,7 @@ impl SqliteStore {
         Ok(Self(Arc::new(Inner {
             conn: Mutex::new(conn),
             path: path.to_owned(),
-            _lock: lock,
+            _lock: Lock(lock),
         })))
     }
 
@@ -269,7 +308,7 @@ impl SqliteStore {
     fn answers(conn: &Connection, id: &str) -> Result<Vec<Answer>> {
         let mut stmt = conn
             .prepare_cached(
-                "SELECT answer, comment, valid, errors, created_at, provenance FROM answers
+                "SELECT answer, comment, valid, errors, created_at, provenance, late FROM answers
                  WHERE question_id = ?1 ORDER BY seq",
             )
             .map_err(db)?;
@@ -282,6 +321,7 @@ impl SqliteStore {
                     errors: decode_errors(&r.get::<_, String>(3)?),
                     created_at: Timestamp(r.get(4)?),
                     provenance: answer_provenance(r)?,
+                    late: r.get(6)?,
                 })
             })
             .map_err(db)?;
@@ -294,6 +334,151 @@ impl SqliteStore {
             .map(|r| r.is_some())
             .map_err(db)
     }
+
+    /// [`Error::UnknownQuestion`] unless `id` exists.
+    fn known(conn: &Connection, id: &str) -> Result<()> {
+        match Self::exists(conn, id)? {
+            true => Ok(()),
+            false => Err(Error::UnknownQuestion(id.to_owned())),
+        }
+    }
+
+    fn closure(conn: &Connection, id: &str) -> Result<Option<Closure>> {
+        conn.prepare_cached(
+            "SELECT reason, superseded_by, comment, closed_at, provenance FROM closures
+             WHERE question_id = ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row([id], |r| {
+                let reason = match r.get::<_, Option<String>>(1)? {
+                    Some(by) => Reason::SupersededBy(by),
+                    None => Reason::Cancelled,
+                };
+                let provenance = r.get::<_, String>(4)?;
+                Ok(Closure {
+                    reason,
+                    comment: r.get(2)?,
+                    closed_at: Timestamp(r.get(3)?),
+                    provenance: ClosureProvenance::parse(&provenance)
+                        .ok_or_else(|| invalid_text(4, "invalid closure provenance"))?,
+                })
+            })
+            .optional()
+        })
+        .map_err(db)
+    }
+
+    /// The links of `id`, both ways, each with the state of the question it
+    /// names: what replaces it, what it replaces, what it follows, what
+    /// follows it, each in the order the questions were created.
+    fn links(conn: &Connection, id: &str) -> Result<Vec<Link>> {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT l.other, l.relation, c.reason FROM (
+                     SELECT superseded_by AS other, 'superseded_by' AS relation, 0 AS rank
+                         FROM closures WHERE question_id = ?1 AND superseded_by IS NOT NULL
+                     UNION ALL SELECT question_id, 'supersedes', 1 FROM closures WHERE superseded_by = ?1
+                     UNION ALL SELECT follows_id, 'follows', 2 FROM follows WHERE question_id = ?1
+                     UNION ALL SELECT question_id, 'followed_by', 3 FROM follows WHERE follows_id = ?1
+                 ) l
+                 JOIN questions q ON q.id = l.other
+                 LEFT JOIN closures c ON c.question_id = l.other
+                 ORDER BY l.rank, q.rowid",
+            )
+            .map_err(db)?;
+        let rows = stmt
+            .query_map([id], |r| {
+                let relation = r.get::<_, String>(1)?;
+                let state = match r.get::<_, Option<String>>(2)?.as_deref() {
+                    None => State::Open,
+                    Some("superseded") => State::Superseded,
+                    Some(_) => State::Cancelled,
+                };
+                Ok(Link {
+                    id: r.get(0)?,
+                    relation: Relation::parse(&relation)
+                        .ok_or_else(|| invalid_text(1, "invalid relation"))?,
+                    state,
+                })
+            })
+            .map_err(db)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db)
+    }
+
+    /// A question as it is read: its answers, closure and links.
+    fn read(
+        conn: &Connection,
+        id: String,
+        schema: String,
+        created_at: String,
+        has_page: bool,
+    ) -> Result<Question> {
+        Ok(Question {
+            answers: Self::answers(conn, &id)?,
+            closure: Self::closure(conn, &id)?,
+            links: Self::links(conn, &id)?,
+            id,
+            schema: Json(schema),
+            created_at: Timestamp(created_at),
+            has_page,
+        })
+    }
+
+    /// Closes each of `ids` with `closure`, in the transaction of the caller.
+    fn close_in(conn: &Connection, ids: &[String], closure: &Closure) -> Result<()> {
+        let by = match &closure.reason {
+            Reason::SupersededBy(by) => {
+                Self::known(conn, by)?;
+                Some(by)
+            }
+            Reason::Cancelled => None,
+        };
+        for id in ids {
+            Self::known(conn, id)?;
+            let inserted = conn
+                .execute(
+                    "INSERT INTO closures (question_id, reason, superseded_by, comment, closed_at, provenance)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(question_id) DO NOTHING",
+                    params![
+                        id,
+                        closure.reason.as_str(),
+                        by,
+                        closure.comment,
+                        closure.closed_at.0,
+                        closure.provenance.as_str()
+                    ],
+                )
+                .map_err(db)?;
+            if inserted == 0 {
+                return Err(Error::Closed(id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that `id` follows each of `follows`, in the transaction of
+    /// the caller.
+    fn follow_in(conn: &Connection, id: &str, follows: &[String]) -> Result<()> {
+        for to in follows {
+            Self::known(conn, to)?;
+            conn.execute(
+                "INSERT INTO follows (question_id, follows_id) VALUES (?1, ?2)
+                 ON CONFLICT DO NOTHING",
+                params![id, to],
+            )
+            .map_err(db)?;
+        }
+        Ok(())
+    }
+}
+
+/// A text column that holds no value of the contract.
+fn invalid_text(index: usize, why: &'static str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        index,
+        rusqlite::types::Type::Text,
+        std::io::Error::new(std::io::ErrorKind::InvalidData, why).into(),
+    )
 }
 
 fn answer_provenance(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnswerProvenance> {
@@ -310,9 +495,11 @@ fn answer_provenance(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnswerProvenan
 }
 
 impl Store for SqliteStore {
-    fn insert_question(&self, q: &Question) -> Result<()> {
-        let conn = self.conn();
-        let inserted = conn
+    fn insert_question(&self, q: &Question, links: &Links, closure: &Closure) -> Result<()> {
+        let mut conn = self.conn();
+        // Dropped without a commit, it rolls everything back.
+        let tx = conn.transaction().map_err(db)?;
+        let inserted = tx
             .execute(
                 "INSERT INTO questions (id, schema, created_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(id) DO NOTHING",
@@ -320,20 +507,22 @@ impl Store for SqliteStore {
             )
             .map_err(db)?;
         if inserted == 0 {
-            Err(Error::Exists)
-        } else {
-            Ok(())
+            return Err(Error::Exists);
         }
+        Self::close_in(&tx, &links.supersedes, closure)?;
+        Self::follow_in(&tx, &q.id, &links.follows)?;
+        tx.commit().map_err(db)
     }
 
-    fn append_answer(&self, id: &str, a: &Answer) -> Result<()> {
+    fn append_answer(&self, id: &str, a: &Answer) -> Result<bool> {
         let conn = self.conn();
         if !Self::exists(&conn, id)? {
             return Err(Error::NotFound);
         }
-        conn.execute(
-            "INSERT INTO answers (question_id, answer, comment, valid, errors, created_at, provenance)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        conn.query_row(
+            "INSERT INTO answers (question_id, answer, comment, valid, errors, created_at, provenance, late)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, EXISTS (SELECT 1 FROM closures WHERE question_id = ?1))
+             RETURNING late",
             params![
                 id,
                 a.answer.as_ref().map(|j| &j.0),
@@ -343,9 +532,24 @@ impl Store for SqliteStore {
                 a.created_at.0,
                 a.provenance.as_str(),
             ],
+            |r| r.get(0),
         )
-        .map_err(db)?;
-        Ok(())
+        .map_err(db)
+    }
+
+    fn close(&self, ids: &[String], closure: &Closure) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(db)?;
+        Self::close_in(&tx, ids, closure)?;
+        tx.commit().map_err(db)
+    }
+
+    fn follow(&self, id: &str, follows: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(db)?;
+        Self::known(&tx, id)?;
+        Self::follow_in(&tx, id, follows)?;
+        tx.commit().map_err(db)
     }
 
     fn question(&self, id: &str) -> Result<Option<Question>> {
@@ -367,13 +571,7 @@ impl Store for SqliteStore {
         let Some((schema, created_at, has_page)) = head else {
             return Ok(None);
         };
-        Ok(Some(Question {
-            id: id.to_owned(),
-            schema: Json(schema),
-            created_at: Timestamp(created_at),
-            answers: Self::answers(&conn, id)?,
-            has_page,
-        }))
+        Self::read(&conn, id.to_owned(), schema, created_at, has_page).map(Some)
     }
 
     fn questions(&self) -> Result<Vec<Question>> {
@@ -394,14 +592,7 @@ impl Store for SqliteStore {
         heads
             .into_iter()
             .map(|(id, schema, created_at, has_page)| {
-                let answers = Self::answers(&conn, &id)?;
-                Ok(Question {
-                    id,
-                    schema: Json(schema),
-                    created_at: Timestamp(created_at),
-                    answers,
-                    has_page,
-                })
+                Self::read(&conn, id, schema, created_at, has_page)
             })
             .collect()
     }
@@ -564,6 +755,9 @@ fn shape(src: &Connection) -> std::result::Result<(), Refused> {
             if format >= 3 {
                 c.execute_batch(ANSWER_PROVENANCE_SCHEMA)?;
             }
+            if format >= 4 {
+                c.execute_batch(CLOSURES_SCHEMA)?;
+            }
             Ok(c)
         })
         .and_then(|c| objects(&c))
@@ -622,16 +816,17 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
         } else {
             "'unknown'"
         };
+        let late_column = if format >= 4 { "late" } else { "0" };
         let mut read = src
             .prepare(&format!(
-                "SELECT seq, question_id, answer, comment, valid, errors, created_at, {provenance_column}
+                "SELECT seq, question_id, answer, comment, valid, errors, created_at, {provenance_column}, {late_column}
                  FROM answers ORDER BY seq",
             ))
             .map_err(unreadable)?;
         let mut insert = tx
             .prepare(
-                "INSERT INTO answers (seq, question_id, answer, comment, valid, errors, created_at, provenance)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO answers (seq, question_id, answer, comment, valid, errors, created_at, provenance, late)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )
             .map_err(refused)?;
         let mut rows = read.query([]).map_err(unreadable)?;
@@ -644,6 +839,7 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
             let errors: String = r.get(5).map_err(unreadable)?;
             let created_at: String = r.get(6).map_err(unreadable)?;
             let provenance: String = r.get(7).map_err(unreadable)?;
+            let late: i64 = r.get(8).map_err(unreadable)?;
             answer_row(
                 seq,
                 answer.as_deref(),
@@ -665,6 +861,7 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
                     errors,
                     created_at,
                     provenance,
+                    late,
                 ])
                 .map_err(write)?;
         }
@@ -672,7 +869,60 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
     if format >= 2 {
         copy_pages(src, &tx)?;
     }
+    if format >= 4 {
+        copy_closures(src, &tx, write)?;
+    }
     tx.commit().map_err(refused)
+}
+
+/// Copies the closures and the follows links, each checked on the way;
+/// the schema's own constraints and foreign keys check the rest, with
+/// `write` sorting their failures.
+fn copy_closures(
+    src: &Connection,
+    dst: &Connection,
+    write: impl Fn(rusqlite::Error) -> Refused,
+) -> std::result::Result<(), Refused> {
+    let unreadable = |e: rusqlite::Error| Refused::Invalid(format!("unreadable closure: {e}"));
+    let mut read = src
+        .prepare(
+            "SELECT question_id, reason, superseded_by, comment, closed_at, provenance
+             FROM closures ORDER BY rowid",
+        )
+        .map_err(unreadable)?;
+    let mut insert = dst
+        .prepare(
+            "INSERT INTO closures (question_id, reason, superseded_by, comment, closed_at, provenance)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .map_err(refused)?;
+    let mut rows = read.query([]).map_err(unreadable)?;
+    while let Some(r) = rows.next().map_err(unreadable)? {
+        let id: String = r.get(0).map_err(unreadable)?;
+        let reason: String = r.get(1).map_err(unreadable)?;
+        let by: Option<String> = r.get(2).map_err(unreadable)?;
+        let comment: String = r.get(3).map_err(unreadable)?;
+        let closed_at: String = r.get(4).map_err(unreadable)?;
+        let provenance: String = r.get(5).map_err(unreadable)?;
+        instant(&closed_at)
+            .map_err(|why| Refused::Invalid(format!("closure of question {id:?}: {why}")))?;
+        insert
+            .execute(params![id, reason, by, comment, closed_at, provenance])
+            .map_err(&write)?;
+    }
+    let mut read = src
+        .prepare("SELECT question_id, follows_id FROM follows ORDER BY rowid")
+        .map_err(unreadable)?;
+    let mut insert = dst
+        .prepare("INSERT INTO follows (question_id, follows_id) VALUES (?1, ?2)")
+        .map_err(refused)?;
+    let mut rows = read.query([]).map_err(unreadable)?;
+    while let Some(r) = rows.next().map_err(unreadable)? {
+        let id: String = r.get(0).map_err(unreadable)?;
+        let to: String = r.get(1).map_err(unreadable)?;
+        insert.execute(params![id, to]).map_err(&write)?;
+    }
+    Ok(())
 }
 
 fn copy_pages(src: &Connection, dst: &Connection) -> std::result::Result<(), Refused> {
@@ -981,6 +1231,16 @@ fn check(conn: &Connection) -> std::result::Result<(), (String, &'static str)> {
         conn.prepare("SELECT provenance FROM answers LIMIT 0")
             .map_err(|e| (format!("not a serfa base: {e}"), FOREIGN))?;
     }
+    if version >= 4 {
+        for shape in [
+            "SELECT late FROM answers LIMIT 0",
+            "SELECT question_id, reason, superseded_by, comment, closed_at, provenance FROM closures LIMIT 0",
+            "SELECT question_id, follows_id FROM follows LIMIT 0",
+        ] {
+            conn.prepare(shape)
+                .map_err(|e| (format!("not a serfa base: {e}"), FOREIGN))?;
+        }
+    }
     Ok(())
 }
 
@@ -1004,11 +1264,16 @@ fn prepare(conn: &Connection) -> std::result::Result<(), (String, &'static str)>
         .map_err(failed)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(failed)?;
-    if version(conn)? < SCHEMA_VERSION {
-        conn.execute_batch(&format!(
-            "BEGIN; {SCHEMA} {PAGES_SCHEMA} {ANSWER_PROVENANCE_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-        ))
-        .map_err(failed)?;
+    let version = version(conn)?;
+    if version < SCHEMA_VERSION {
+        // Each ALTER runs once: only on a base older than its version.
+        let mut steps = format!("BEGIN; {SCHEMA} {PAGES_SCHEMA}");
+        if version < 3 {
+            steps.push_str(ANSWER_PROVENANCE_SCHEMA);
+        }
+        steps.push_str(CLOSURES_SCHEMA);
+        steps.push_str(&format!("PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"));
+        conn.execute_batch(&steps).map_err(failed)?;
     }
     Ok(())
 }
@@ -1169,14 +1434,24 @@ mod tests {
     fn a_store() -> (tempfile::TempDir, SqliteStore) {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteStore::open(&dir.path().join("serfa.db")).unwrap();
+        let created_at = Timestamp("2026-11-29T10:00:00Z".into());
+        let question = Question {
+            id: "q".into(),
+            schema: Json("{}".into()),
+            created_at: created_at.clone(),
+            answers: Vec::new(),
+            has_page: false,
+            closure: None,
+            links: Vec::new(),
+        };
+        let closure = Closure {
+            reason: Reason::Cancelled,
+            comment: String::new(),
+            closed_at: created_at,
+            provenance: ClosureProvenance::AccountToken,
+        };
         store
-            .insert_question(&Question {
-                id: "q".into(),
-                schema: Json("{}".into()),
-                created_at: Timestamp("2026-11-29T10:00:00Z".into()),
-                answers: Vec::new(),
-                has_page: false,
-            })
+            .insert_question(&question, &Links::default(), &closure)
             .unwrap();
         (dir, store)
     }
@@ -1193,6 +1468,7 @@ mod tests {
             errors: Vec::new(),
             created_at: Timestamp("2026-11-29T10:01:00Z".into()),
             provenance: AnswerProvenance::Unknown,
+            late: false,
         };
         store.append_answer("q", &answer).unwrap();
         let answers = store.question("q").unwrap().unwrap().answers;

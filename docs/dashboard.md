@@ -1,11 +1,18 @@
 # Serfa dashboard
 
-Use the dashboard to find a question and check its latest answer status.
-Serfa serves the dashboard at `/` and lists questions from newest to
-oldest. The search box filters the list as you type. Open a row to answer
-on its question page.
+Use the dashboard as an inbox: it opens on the questions still to answer,
+and empties to `Inbox zéro` once each has a valid answer or is closed.
+Serfa serves it at `/`. Four tabs split the questions: `À traiter` (no
+answer yet, or a last answer that does not match the schema),
+`Répondues`, `Fermées` (cancelled or superseded, see
+[Closing questions](#closing-questions)), and `Tout`, each with its
+count. A closed question leaves `À traiter` and `Répondues`. The browser tab title carries the count to answer,
+for example `(3) serfa`. Rows are grouped by the date the question last
+moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
+first. The search box filters the current tab as you type. Open a row to
+answer on its question page; back on the dashboard tab, the list reloads.
 
-The binary embeds [server/src/dashboard.html](../server/src/dashboard.html).
+The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
 
 ## Request flow
@@ -28,8 +35,10 @@ sequenceDiagram
 ## Dashboard key
 
 The dashboard reads every question, and its links open all question pages.
-Anyone with the dashboard key can read every question and answer those
-with a page. Protect the dashboard key accordingly.
+Anyone with the dashboard key can read every question, answer those
+with a page, and close any of them for good
+([contract v5](contract-v5.md#dashboard-key)). Protect the dashboard key
+accordingly.
 
 - **Key.** The hexadecimal HMAC-SHA256 of the empty message, using the
   token as the HMAC key. The core rejects empty question IDs, so a
@@ -50,10 +59,14 @@ with a page. Protect the dashboard key accordingly.
   by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
   persisted across browser sessions.
 - **Sending the key.** The dashboard sends it in
-  `Authorization: Bearer <dashboard key>` only on `GET /questions`.
-  The key alone grants no access to individual questions, pages,
-  `/mcp`, or writes. The browser does not send it automatically,
-  so it adds no CSRF surface.
+  `Authorization: Bearer <dashboard key>` only on `GET /questions` and
+  `POST /closures`. The key alone grants no access to individual
+  questions, pages, `/mcp`, or other writes. Its one write closes
+  questions, one or several at once, with the provenance
+  `dashboard_key`: nothing is deleted, and answers sent afterwards are
+  kept as late. The browser does not send the key automatically, so it
+  adds no CSRF surface, and the origin guard refuses a write from
+  another origin.
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
   dashboard and question-page keys.
@@ -67,7 +80,8 @@ with a page. Protect the dashboard key accordingly.
 | Route | Access | Behavior |
 |---|---|---|
 | `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no question data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
-| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. |
+| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure` and `links`. |
+| `POST /closures` | Bearer or dashboard key | Closes one or several questions, all or none ([contract v5](contract-v5.md#http-routes)). |
 
 `GET /questions` still returns full questions, including schemas and
 answers, as in `serfa list --json`. The dashboard builds the rows from
@@ -83,36 +97,69 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 ## Question row
 
 ```text
-Rétention des réponses : 90 jours ?
-non conforme · 1 réponse · il y a 2 h · retention-90j
+● Rétention des réponses : 90 jours ?                        [Répondre]
+  non conforme · 1 réponse · réponse il y a 2 h · retention-90j
 ```
 
 - **Title.** The schema's `title`, or the ID when the title is absent.
-  It links to `page_url`. A question without a page appears in gray
-  without a link.
+  It links to `page_url`, as does the button: `Répondre` in the inbox,
+  `Voir` once answered. A question without a page appears in gray
+  without a link and shows `sans page`.
 - **Status.** The latest answer determines the status. In the current
   UI, `en attente` means no answer yet, `répondue` means a valid answer
   or a comment only, and `non conforme` means `valid: false`.
-- **Other fields.** Each row shows the number of answers, elapsed time
-  (such as `il y a 2 h`, meaning “2 hours ago”), and the question ID.
+- **Other fields.** Each row shows the number of answers, the time since
+  the question last moved (`posée` without an answer, then `réponse` or
+  `répondue` with the time of the last answer, as in `il y a 2 h`,
+  meaning “2 hours ago”), and the question ID.
+- **Closed question.** The status reads `annulée`, or `remplacée par →`
+  followed by the successor's ID, linked to its page when the list has
+  one. The closure comment follows the ID, between `«` and `»`. The row
+  dates from its closure (`fermée il y a 2 h`), and its button reads
+  `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
+- **Late answer.** A `tardive` pill marks a closed question that received
+  an answer after its closure. That answer does not move the row.
 - **Untrusted content (#17).** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
   `<script>…` and a title containing `<img onerror>`.
 
+## Closing questions
+
+Each open row has a checkbox and a `Plus d’actualité` button. Picking a
+question opens a bar above the list: the count picked, an optional
+comment, `Plus d’actualité` and `Annuler`. The row button picks its
+question alone. `Plus d’actualité`, or Enter in the comment, cancels
+every picked question at once with that one comment, through
+`POST /closures` with the dashboard key
+([contract v5](contract-v5.md#http-routes)). The closure is final: a
+closed row has neither checkbox nor button.
+
+```text
+[2 sélectionnées] [Plus utile après la réunion      ] [Plus d’actualité] [Annuler]
+☑ ● Langue de la doc publique                     [Plus d’actualité] [Répondre]
+```
+
+The server closes all the picked questions or none. On a refusal, for
+example a question closed meanwhile in another tab, the bar shows
+`Rien n’a été fermé :` and the reason, keeps the selection, and the list
+reloads. The dashboard only cancels: superseding a question with another
+goes through `serfa close --superseded-by` or the `close_question` tool.
+
 ## Search
 
 The page matches substrings in the title or ID, ignoring case and accent
 marks. For example, `retention` matches `Rétention`. It filters on every
-keystroke in the browser. An empty search shows all questions. An empty
-result shows `Aucun résultat.` (“No results.”).
+keystroke in the browser, within the current tab. An empty search shows
+the whole tab. An empty result shows `Aucun résultat.` (“No results.”).
+An empty `À traiter` tab, with questions elsewhere, shows `Inbox zéro`.
 
 ## Prototype decisions
 
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | Implementation | A self-contained HTML page with native JavaScript, embedded with `include_str!` like `skills/serfa/page.html`. | htmx or an SPA would add a dependency or build for a list and a search field. |
-| Real-time updates | Reload the page to update the list. | An SSE feed for the whole list would add an endpoint without a known use case. |
+| Real-time updates | Reload the list when the dashboard tab becomes visible again (`visibilitychange`), for example after answering in another tab. | An SSE feed for the whole list would add an endpoint without a known use case. |
 | Question without a page | Show the row without a link. | Hiding the row would hide a question that might be waiting for an MCP or CLI answer. |
 
 ## Decisions (4 November 2026)
@@ -124,7 +171,7 @@ result shows `Aucun résultat.` (“No results.”).
 
 ## Prototype browser checks
 
-The prototype ran in the CadencR browser against the Rust server from
+The prototype ran in the built-in browser against the Rust server from
 `main` with disposable data. Before `/` and the dashboard key existed,
 a temporary proxy implemented the two new routes on one origin. It
 served the page, accepted the key on `GET /questions`, reversed the
@@ -140,7 +187,7 @@ order, added `page_url`, and forwarded other requests unchanged.
 
 Pasting a link into a tab already open at `/` changes only the fragment
 by default. The dashboard reloads on `hashchange` to handle this.
-The CadencR browser isolates storage by tab, so a second tab cannot
+The built-in browser isolates storage by tab, so a second tab cannot
 retrieve the saved key. Persistence was verified in Chrome with a
 persistent profile.
 
@@ -170,7 +217,7 @@ The command prints the link. The server already accepts it (#33).
 ## Production browser checks (#33)
 
 The server from the implementation branch ran on a temporary port with
-disposable data in the CadencR browser. Without a key, the page asks for
+disposable data in the built-in browser. Without a key, the page asks for
 the link. Pasting it into a tab at `/` reloads the page, saves the key,
 and clears the fragment. The questions appear newest first. An ID with
 `<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`

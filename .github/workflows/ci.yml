@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels its running checks; each commit of main keeps its own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Keep these check names in sync with the required contexts on main.
   test:
@@ -43,3 +48,16 @@ jobs:
       - run: cargo fmt --check
       - run: cargo build --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
+
+  # The code under cfg(target_os = "macos") only compiles here.
+  macos:
+    name: macos
+    runs-on: macos-15
+    # A hung test stops here, not after six hours of macOS minutes.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked

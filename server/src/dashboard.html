@@ -4,31 +4,94 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>serfa</title>
-<!-- The dashboard, served by serfa at /: the questions, newest first, filtered as you type (docs/dashboard.md).
+<!-- The dashboard, served by serfa at /: an inbox of the questions, the ones still to answer first (docs/dashboard.md).
      Everything a question carries comes from untrusted clients: it goes through textContent, never innerHTML. -->
 <style>
-  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --bar: #f2efe9; --accent: #0a66d8;
-          --wait: #9a6a00; --ok: #1e8449; --bad: #c0392b; }
-  body { font: 14px/1.4 -apple-system, system-ui, sans-serif; color: var(--fg); max-width: 860px; margin: 0 auto; padding: 0 12px; }
-  header { display: flex; gap: 12px; align-items: center; background: var(--bar); padding: 8px 10px; margin-top: 8px; }
-  header b { font-size: 15px; }
-  input { flex: 1; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; }
-  ol { list-style: none; padding: 0; margin: 8px 0 40px; }
-  li { padding: 6px 10px; }
-  li a { color: var(--fg); text-decoration: none; font-size: 15px; }
-  li a:visited { color: var(--muted); }
-  li span.title { font-size: 15px; color: var(--muted); }
-  .meta { color: var(--muted); font-size: 12px; }
+  :root { --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e7e3da; --accent: #0a66d8;
+          --wait: #b7791f; --wait-bg: #fdf3e1; --ok: #1e8449; --ok-bg: #e6f4ea; --bad: #c0392b; --bad-bg: #fbe9e7;
+          color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --card: #212124; --fg: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #5aa2ff;
+            --wait: #f0b44c; --wait-bg: #3a2e16; --ok: #5cc98a; --ok-bg: #173323; --bad: #ff7a6b; --bad-bg: #3d1d1a; }
+  }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 -apple-system, system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px 48px; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 18px 0 10px; }
+  .top { display: flex; align-items: baseline; gap: 12px; }
+  .top b { font-size: 20px; letter-spacing: -.01em; }
+  #summary { color: var(--muted); }
+  .bar { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  nav { display: flex; gap: 2px; background: var(--line); border-radius: 9px; padding: 2px; }
+  nav button { font: inherit; border: 0; background: none; color: var(--muted); padding: 5px 12px; border-radius: 7px; cursor: pointer; }
+  nav button[aria-pressed="true"] { background: var(--card); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px #0002; }
+  nav .n { margin-left: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  input[type=search], #comment { flex: 1; min-width: 160px; font: inherit; padding: 6px 10px; color: var(--fg); background: var(--card);
+          border: 1px solid var(--line); border-radius: 8px; }
+  input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  #act { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding: 8px 10px;
+         background: var(--card); border: 1px solid var(--accent); border-radius: 10px; }
+  #act[hidden] { display: none; }
+  #act .n { font-weight: 600; }
+  #act .err { flex-basis: 100%; } #act .err:empty { display: none; }
+  button.act { flex: none; font: inherit; font-weight: 600; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+               color: var(--muted); background: none; border: 1px solid var(--line); cursor: pointer; }
+  button.act.primary { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button.act:disabled { opacity: .5; cursor: default; }
+  .closed { color: var(--muted); } .pill.closed { background: var(--line); }
+  li.closed .title { font-weight: 400; color: var(--muted); }
+  .meta a { color: inherit; }
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 20px 4px 8px; }
+  ol { list-style: none; padding: 0; margin: 0; }
+  li.q { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line);
+         border-radius: 10px; padding: 10px 14px; margin-bottom: 6px; }
+  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+  .body { flex: 1; min-width: 0; }
+  .title { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+  a.title { color: inherit; text-decoration: none; }
+  span.title { color: var(--muted); }
+  .meta, .nopage { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-weight: 600; }
   .wait { color: var(--wait); } .ok { color: var(--ok); } .bad { color: var(--bad); }
-  .msg { padding: 10px; color: var(--muted); }
+  .pill.wait { background: var(--wait-bg); } .pill.ok { background: var(--ok-bg); } .pill.bad { background: var(--bad-bg); }
+  a.go { flex: none; text-decoration: none; font-weight: 600; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+         color: var(--accent); border: 1px solid var(--line); }
+  a.go.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  a.go:hover { filter: brightness(1.08); }
+  li.answered .title { font-weight: 400; }
+  .msg { padding: 14px 4px; color: var(--muted); }
+  .zero { text-align: center; padding: 64px 16px; }
+  .zero .big { font-size: 44px; line-height: 1; }
+  .zero b { display: block; font-size: 18px; margin: 12px 0 4px; color: var(--fg); }
 </style>
 </head>
 <body>
-<header><b>serfa</b><input id="q" type="search" placeholder="Rechercher" autofocus></header>
-<ol id="list"><li class="msg">Chargement…</li></ol>
+<div class="wrap">
+<header>
+  <div class="top"><b>serfa</b><span id="summary"></span></div>
+  <div class="bar">
+    <nav id="tabs"></nav>
+    <input id="q" type="search" placeholder="Rechercher" autofocus>
+  </div>
+  <div id="act" hidden>
+    <span class="n" id="picked"></span>
+    <input id="comment" type="text" placeholder="Commentaire (facultatif)">
+    <button type="button" class="act primary" id="close">Plus d’actualité</button>
+    <button type="button" class="act" id="unpick">Annuler</button>
+    <span class="err bad" id="err" role="status"></span>
+  </div>
+</header>
+<main id="list"><p class="msg">Chargement…</p></main>
+</div>
 <script>
 const list = document.getElementById('list');
 const search = document.getElementById('q');
+const tabs = document.getElementById('tabs');
+const summary = document.getElementById('summary');
+const act = document.getElementById('act');
+const comment = document.getElementById('comment');
+const shut = document.getElementById('close');
+const err = document.getElementById('err');
 const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
   n.append(...kids.filter(k => k != null));
@@ -46,38 +109,110 @@ const ago = d => {
 };
 
 // The state is the last answer's: none yet, valid, or not matching the schema.
+// A question is in the inbox until its last answer is valid, or until it is closed.
 function state(q) {
+  if (q.closure) return ['closed', q.closure.reason === 'superseded' ? 'remplacée par' : 'annulée'];
   const last = q.answers.at(-1);
   if (!last) return ['wait', 'en attente'];
   return last.valid ? ['ok', 'répondue'] : ['bad', 'non conforme'];
 }
+const closed = q => !!q.closure;
+const todo = q => !closed(q) && state(q)[0] !== 'ok';
+// When the question last moved: its closure, else its last answer, else its creation.
+// A late answer does not move a closed question: it wakes nobody.
+const when = q => q.closure?.closed_at ?? q.answers.at(-1)?.created_at ?? q.created_at;
+
+// The open questions picked for closing, by ID: kept across renders and tabs.
+const picked = new Set();
 
 function row(q) {
   // A schema may be `true`, or carry a title that is not a string.
   const title = typeof q.schema?.title === 'string' && q.schema.title || q.id;
   const [tone, label] = state(q);
   const n = q.answers.length;
-  const head = q.page_url ? el('a', { href: q.page_url, textContent: title })
+  const verb = closed(q) ? 'fermée' : n ? (tone === 'ok' ? 'répondue' : 'réponse') : 'posée';
+  const head = q.page_url ? el('a', { className: 'title', href: q.page_url, textContent: title })
                           : el('span', { className: 'title', textContent: title, title: 'Pas de page' });
-  const li = el('li', {}, head,
-    el('div', { className: 'meta' },
-      el('span', { className: tone, textContent: label }),
-      ` · ${n} réponse${n > 1 ? 's' : ''} · ${ago(q.created_at)} · ${q.id}`));
+  const go = q.page_url ? el('a', { className: todo(q) ? 'go primary' : 'go', href: q.page_url,
+                                    textContent: todo(q) ? 'Répondre' : 'Voir' })
+                        : el('span', { className: 'nopage', textContent: 'sans page' });
+  // Superseded: the successor, linked to its page when the list has one.
+  const by = q.closure?.superseded_by;
+  const next = by && questions.find(o => o.id === by);
+  const successor = by && [' → ', next?.page_url ? el('a', { href: next.page_url, textContent: by }) : by];
+  const late = q.answers.some(a => a.late) && el('span', { className: 'pill wait', textContent: 'tardive' });
+  const note = q.closure?.comment ? ` · « ${q.closure.comment} »` : '';
+  // Only an open question can be closed: a closure is final.
+  const pick = !closed(q) && el('input', { type: 'checkbox', checked: picked.has(q.id), ariaLabel: `Sélectionner ${title}`,
+    onchange: e => { e.target.checked ? picked.add(q.id) : picked.delete(q.id); bar(); } });
+  const drop = !closed(q) && el('button', { type: 'button', className: 'act', textContent: 'Plus d’actualité',
+    onclick: () => { picked.clear(); picked.add(q.id); render(); comment.focus(); } });
+  const li = el('li', { className: closed(q) ? 'q closed' : todo(q) ? 'q' : 'q answered' },
+    pick || null,
+    el('span', { className: `dot ${tone}` }),
+    el('div', { className: 'body' }, head,
+      el('div', { className: 'meta' },
+        el('span', { className: `pill ${tone}`, textContent: label }), ...(successor || []),
+        late ? ' ' : null, late || null,
+        ` · ${n} réponse${n > 1 ? 's' : ''} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
+    drop || null,
+    go);
   li.dataset.text = fold(`${title} ${q.id}`);
   return li;
 }
 
-function filter() {
+// Today, yesterday, this week, before: by the date the question last moved.
+function bucket(d) {
+  const day = 86400000, start = new Date(); start.setHours(0, 0, 0, 0);
+  const t = new Date(d).getTime();
+  if (t >= start) return 'Aujourd’hui';
+  if (t >= start - day) return 'Hier';
+  if (t >= start - 6 * day) return 'Cette semaine';
+  return 'Plus ancien';
+}
+
+const views = [
+  ['todo', 'À traiter', todo],
+  ['done', 'Répondues', q => !closed(q) && !todo(q)],
+  ['closed', 'Fermées', closed],
+  ['all', 'Tout', () => true],
+];
+let questions = [];
+let view = 'todo';
+
+// The action bar shows while questions are picked.
+function bar() {
+  act.hidden = !picked.size;
+  document.getElementById('picked').textContent = `${picked.size} sélectionnée${picked.size > 1 ? 's' : ''}`;
+}
+
+function render() {
+  bar();
   const needle = fold(search.value.trim());
-  let shown = 0;
-  for (const li of list.children) {
-    if (!li.dataset.text) continue;
-    li.hidden = !li.dataset.text.includes(needle);
-    if (!li.hidden) shown++;
+  const pending = questions.filter(todo).length;
+  document.title = pending ? `(${pending}) serfa` : 'serfa';
+  summary.textContent = pending ? `${pending} à traiter` : 'Inbox zéro';
+  tabs.replaceChildren(...views.map(([id, name, keep]) => el('button',
+    { type: 'button', ariaPressed: String(id === view), onclick: () => { view = id; render(); } },
+    name, el('span', { className: 'n', textContent: questions.filter(keep).length }))));
+
+  const keep = views.find(([id]) => id === view)[2];
+  const shown = questions.filter(keep).map(q => [q, row(q)]).filter(([, li]) => li.dataset.text.includes(needle))
+    .sort(([a], [b]) => new Date(when(b)) - new Date(when(a)));
+  if (!shown.length) {
+    if (needle) return list.replaceChildren(el('p', { className: 'msg', textContent: 'Aucun résultat.' }));
+    if (view === 'todo' && questions.length) return list.replaceChildren(el('div', { className: 'zero' },
+      el('div', { className: 'big', textContent: '✓' }), el('b', { textContent: 'Inbox zéro' }),
+      'Toutes les questions ont une réponse.'));
+    return list.replaceChildren(el('p', { className: 'msg', textContent: 'Aucune question.' }));
   }
-  const none = document.getElementById('none');
-  none.hidden = shown > 0;
-  none.textContent = list.children.length > 1 ? 'Aucun résultat.' : 'Aucune question.';
+  const groups = new Map();
+  for (const [q, li] of shown) {
+    const b = bucket(when(q));
+    if (!groups.has(b)) groups.set(b, []);
+    groups.get(b).push(li);
+  }
+  list.replaceChildren(...[...groups].flatMap(([b, lis]) => [el('h2', { textContent: b }), el('ol', {}, ...lis)]));
 }
 
 // The link of `serfa dashboard` is /#key=<key>. A fragment never leaves the browser, and the key
@@ -89,22 +224,60 @@ if (fromLink) {
 }
 // A link pasted in a tab already on / only changes the fragment: nothing reloads by itself.
 addEventListener('hashchange', () => location.reload());
-const noKey = () => list.replaceChildren(el('li', { className: 'msg', textContent: 'Ouvre le dashboard par le lien que donne serfa dashboard.' }));
+const noKey = () => list.replaceChildren(el('p', { className: 'msg', textContent: 'Ouvre le dashboard par le lien que donne serfa dashboard.' }));
 
 async function load(key) {
   const res = await fetch('/questions', { headers: { Authorization: `Bearer ${key}` } });
   if (res.status === 401) { localStorage.removeItem('serfa_dashboard_key'); return noKey(); }
   if (!res.ok) throw new Error(`${res.status} · ${(await res.json().catch(() => ({}))).error?.message ?? res.statusText}`);
-  // Newest first, as serfa sends them.
-  const qs = await res.json();
-  list.replaceChildren(...qs.map(row), el('li', { id: 'none', className: 'msg' }));
-  search.oninput = filter;
-  filter();
+  questions = await res.json();
+  // A question closed elsewhere leaves the selection.
+  for (const id of picked) if (!questions.some(q => q.id === id && !closed(q))) picked.delete(id);
+  search.oninput = render;
+  render();
 }
+
+// « Plus d’actualité »: cancels the picked questions at once, with the one comment (contract v5,
+// POST /closures). It closes all of them or none: a refusal leaves the selection as it was.
+async function closePicked() {
+  const k = localStorage.getItem('serfa_dashboard_key');
+  if (!k || !picked.size) return;
+  shut.disabled = true;
+  err.textContent = '';
+  try {
+    const body = { ids: [...picked], reason: 'cancelled' };
+    if (comment.value.trim()) body.comment = comment.value.trim();
+    const res = await fetch('/closures', { method: 'POST', body: JSON.stringify(body),
+      headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
+    if (!res.ok) {
+      const e = (await res.json().catch(() => ({}))).error;
+      err.textContent = `Rien n’a été fermé : ${e?.message ?? `${res.status} ${res.statusText}`}`;
+      return await load(k);
+    }
+    picked.clear();
+    comment.value = '';
+    await load(k);
+  } catch (e) {
+    err.textContent = `serfa injoignable : ${e.message}`;
+  } finally {
+    shut.disabled = false;
+  }
+}
+shut.onclick = closePicked;
+document.getElementById('unpick').onclick = () => { picked.clear(); err.textContent = ''; render(); };
+comment.onkeydown = e => { if (e.key === 'Enter') closePicked(); };
+const failed = err => list.replaceChildren(el('p', { className: 'msg bad', textContent: `serfa injoignable : ${err.message}` }));
 
 const key = localStorage.getItem('serfa_dashboard_key');
 if (!key) noKey();
-else load(key).catch(err => list.replaceChildren(el('li', { className: 'msg bad', textContent: `serfa injoignable : ${err.message}` })));
+else {
+  load(key).catch(failed);
+  // Back from answering in another tab: the inbox catches up.
+  addEventListener('visibilitychange', () => {
+    const k = localStorage.getItem('serfa_dashboard_key');
+    if (document.visibilityState === 'visible' && k) load(k).catch(failed);
+  });
+}
 </script>
 </body>
 </html>

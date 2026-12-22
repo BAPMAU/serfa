@@ -52,7 +52,6 @@ pub async fn list(client: &Client, prefix: Option<&str>, json: bool) -> Result<(
     let mut pages: Vec<Listing> = serde_json::from_str(&body)
         .map_err(|_| client::unexpected("GET /pages gave an invalid list"))?;
     if let Some(prefix) = prefix {
-        let prefix = prefix.trim_end_matches('/');
         pages.retain(|page| page.id.starts_with(prefix));
     }
     if json {

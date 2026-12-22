@@ -33,9 +33,10 @@ links only while your server is running on that port.
 
 | Surface | Access and precautions |
 | --- | --- |
-| Links with keys | A question link grants access to that question, its answers, and the ability to reply. A dashboard link grants access to the question list and its links. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
-| Question pages | Their JavaScript shares Serfa's origin. It can act on questions already opened in that browser and access all questions if the dashboard has been opened. Upload pages from sources you trust. |
+| Links with keys | A question link grants access to that question, its answers, and the ability to reply. A dashboard link grants access to the question list and its links, and lets its holder close questions. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
+| Question pages | Their JavaScript shares Serfa's origin. It can act on questions already opened in that browser. If the dashboard has been opened in that browser, it can read every question and close any of them with the dashboard key. Upload pages from sources you trust. |
 | Standalone HTML pages | The browser runs them in a sandbox with an opaque origin, isolated from question pages and the dashboard. They can still load external content and send data to it. |
 
 See the [server proof in contract v3](docs/contract-v3.md#server-proof-17) and
-the [threat model in contract v4](docs/contract-v4.md#threat-model) for details.
+the threat models in [contract v4](docs/contract-v4.md#threat-model) and
+[contract v5](docs/contract-v5.md#threat-model) for details.

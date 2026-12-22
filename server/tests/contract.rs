@@ -12,6 +12,8 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
+mod bounded;
+
 struct Server {
     url: String,
     token: String,
@@ -213,7 +215,10 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     std::fs::write(&legacy, &dump).unwrap();
     rusqlite::Connection::open(&legacy)
         .unwrap()
-        .execute_batch("ALTER TABLE answers DROP COLUMN provenance; PRAGMA user_version = 2;")
+        .execute_batch(
+            "DROP TABLE closures; DROP TABLE follows; ALTER TABLE answers DROP COLUMN late;
+             ALTER TABLE answers DROP COLUMN provenance; PRAGMA user_version = 2;",
+        )
         .unwrap();
     let legacy_dump = std::fs::read(&legacy).unwrap();
     let res = srv
@@ -954,7 +959,12 @@ async fn a_target_in_absolute_form_is_refused() {
         .await
         .unwrap();
         let mut response = String::new();
-        conn.read_to_string(&mut response).await.unwrap();
+        #[allow(clippy::disallowed_methods, reason = "bounded by the timeout")]
+        let read = conn.read_to_string(&mut response);
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .unwrap()
+            .unwrap();
         response
     };
     for target in [
@@ -1515,7 +1525,7 @@ async fn storage() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 
     // A second serfa on the same base starts degraded.
     let second = start(&db).await;
@@ -2023,7 +2033,8 @@ async fn dump_and_restore() {
     rusqlite::Connection::open(&older)
         .unwrap()
         .execute_batch(
-            "DROP TABLE standalone_files; DROP TABLE standalone_pages;
+            "DROP TABLE closures; DROP TABLE follows; ALTER TABLE answers DROP COLUMN late;
+             DROP TABLE standalone_files; DROP TABLE standalone_pages;
              ALTER TABLE answers DROP COLUMN provenance;
              PRAGMA user_version = 0;
              INSERT INTO questions VALUES ('old', '{}', '2026-11-01T10:00:00Z', NULL);",
@@ -2039,7 +2050,7 @@ async fn dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 
     // A copy edited by hand, as the cleanup of docs/cli.md does with
     // sqlite3, whose foreign keys are off by default.
@@ -2295,7 +2306,7 @@ async fn dump_and_restore() {
         for sql in ddl {
             to.execute_batch(&sql).unwrap();
         }
-        to.execute_batch("PRAGMA user_version = 3;").unwrap();
+        to.execute_batch("PRAGMA user_version = 4;").unwrap();
     }
     let res = restore(std::fs::read(&utf16).unwrap()).await.unwrap();
     assert_eq!(res.status(), 400);
@@ -3173,7 +3184,7 @@ async fn sigterm_stops_cleanly() {
     assert_eq!(unsafe { libc::kill(serfa.id() as i32, libc::SIGTERM) }, 0);
     // The stream ends rather than hanging.
     while events.chunk().await.unwrap().is_some() {}
-    let status = serfa.wait().unwrap();
+    let status = bounded::status(&mut serfa, bounded::LIMIT);
     assert!(status.success(), "{status}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(3),
@@ -3209,6 +3220,10 @@ impl std::ops::DerefMut for KillOnDrop {
 }
 
 impl Drop for KillOnDrop {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "after a kill, the wait only reaps the child"
+    )]
     fn drop(&mut self) {
         _ = self.0.kill();
         _ = self.0.wait();
@@ -3216,37 +3231,53 @@ impl Drop for KillOnDrop {
 }
 
 /// Starts the binary on a free port, its stderr in `log`; its URL and token.
+/// A port found free can be taken before serfa listens on it (a process
+/// another test spawns holds the probe until its exec): serfa exits,
+/// and another port is tried.
 async fn binary(dir: &Path) -> (KillOnDrop, String, String) {
     let db = dir.join("serfa.db");
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    // Appended to, as launchd opens the log of brew services.
-    let log = std::fs::File::options()
-        .append(true)
-        .create(true)
-        .open(dir.join("log"))
-        .unwrap();
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
-        .args(["serve", "--addr", &addr.to_string(), "--data"])
-        .arg(&db)
-        .stderr(log)
-        .spawn()
-        .unwrap();
-    let child = KillOnDrop(child);
-    let url = format!("http://{addr}");
-    // Serving first, then the token: serfa writes its token before it
-    // serves, while a token read first could be a file just created, still
-    // empty (the 401 that sigterm_with_an_mcp_session met now and then).
-    loop {
-        if reqwest::get(format!("{url}/")).await.is_ok()
-            && let Ok(token) = std::fs::read_to_string(db.with_file_name("token"))
-        {
-            return (child, url, token.trim().to_owned());
+    for _ in 0..5 {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        // Appended to, as launchd opens the log of brew services.
+        let log = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(dir.join("log"))
+            .unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(["serve", "--addr", &addr.to_string(), "--data"])
+            .arg(&db)
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let mut child = KillOnDrop(child);
+        let url = format!("http://{addr}");
+        let started = std::time::Instant::now();
+        // Serving first, then the token: serfa writes its token before it
+        // serves, while a token read first could be a file just created, still
+        // empty (the 401 that sigterm_with_an_mcp_session met now and then).
+        while child.try_wait().unwrap().is_none() {
+            let served = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                reqwest::get(format!("{url}/")),
+            )
+            .await;
+            if matches!(served, Ok(Ok(_)))
+                && let Ok(token) = std::fs::read_to_string(db.with_file_name("token"))
+            {
+                return (child, url, token.trim().to_owned());
+            }
+            assert!(started.elapsed().as_secs() < 10, "{url}: not serving");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    panic!(
+        "serfa exited 5 times: {}",
+        std::fs::read_to_string(dir.join("log")).unwrap()
+    );
 }
 
 /// The log (#17): a file open to other accounts is closed to 0600 at
@@ -3318,7 +3349,7 @@ async fn sigterm_with_an_mcp_session() {
     let started = std::time::Instant::now();
     // SAFETY: a signal to the child this test started.
     assert_eq!(unsafe { libc::kill(serfa.id() as i32, libc::SIGTERM) }, 0);
-    let status = serfa.wait().unwrap();
+    let status = bounded::status(&mut serfa, bounded::LIMIT);
     assert!(status.success(), "{status}");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(7),
@@ -3338,11 +3369,15 @@ async fn sigterm_with_an_mcp_session() {
 fn a_wrong_address_creates_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("serfa.db");
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
         .args(["serve", "--addr", "nonsense", "--data"])
         .arg(&db)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let out = bounded::output(child, bounded::LIMIT);
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -3361,11 +3396,15 @@ fn cannot_listen_has_one_form() {
     let port = taken.local_addr().unwrap().port();
     for addr in [format!("192.0.2.1:{port}"), format!("127.0.0.1:{port}")] {
         let dir = tempfile::tempdir().unwrap();
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_serfa"))
             .args(["serve", "--addr", &addr, "--data"])
             .arg(dir.path().join("serfa.db"))
-            .output()
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let out = bounded::output(child, bounded::LIMIT);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{addr}: {stderr}");
         assert!(
@@ -4047,7 +4086,12 @@ async fn standalone_page_paths() {
         .await
         .unwrap();
         let mut response = Vec::new();
-        conn.read_to_end(&mut response).await.unwrap();
+        #[allow(clippy::disallowed_methods, reason = "bounded by the timeout")]
+        let read = conn.read_to_end(&mut response);
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(response.starts_with(b"HTTP/1.1 404 "), "{suffix}");
     }
 }
@@ -4070,10 +4114,12 @@ async fn standalone_page_limits() {
         assert_eq!(res.headers()["connection"], "close");
     }
     // At the limit, a page is accepted: 64 MiB of files, in a tar on the
-    // wire past 64 MiB.
-    let mut bytes = b"<p>x</p>".to_vec();
-    bytes.resize(64 << 20, 0);
-    let res = publish(&srv, "at-limit", page_tar(&[("index.html", &bytes)])).await;
+    // wire past 64 MiB. Outside index.html: the blank-page check parses it,
+    // and 64 MiB of NUL bytes take it 40 s in a debug build.
+    let index = b"<p>x</p>";
+    let bytes = vec![0; (64 << 20) - index.len()];
+    let tar = page_tar(&[("index.html", index), ("data.txt", &bytes)]);
+    let res = publish(&srv, "at-limit", tar).await;
     assert_eq!(res.status(), 200);
     // Only a 413 closes the connection: a page refused in 400 keeps it.
     let res = publish(&srv, "refused", page_tar(&[("invalid.pkl", b"x")])).await;
@@ -4379,4 +4425,859 @@ async fn a_standalone_page_that_shows_nothing_is_refused() {
         .await
         .unwrap();
     assert_eq!(listing, serde_json::json!([]));
+}
+
+/// Contract v5: a question closes for good, cancelled or superseded; the
+/// links show both ways, with the state of each linked question.
+#[tokio::test]
+async fn closing_a_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let url = |path: &str| format!("{}{path}", srv.url);
+    let post = async |path: &str, body: Value| {
+        let res = srv.http.post(url(path)).json(&body).send().await.unwrap();
+        (res.status().as_u16(), res.json::<Value>().await.unwrap())
+    };
+    let get = async |id: &str| -> Value {
+        let res = srv.http.get(url(&format!("/questions/{id}"))).send().await;
+        res.unwrap().json().await.unwrap()
+    };
+    for id in ["v0", "v1", "other", "kept"] {
+        let (status, q) = post("/questions", json!({"id": id, "schema": {}})).await;
+        assert_eq!(status, 201, "{q}");
+        // Open and alone: v4's fields, nothing more.
+        assert!(
+            q.get("closure").is_none() && q.get("links").is_none(),
+            "{q}"
+        );
+    }
+    assert_eq!(srv.post("v1", r#"{"comment":"on time"}"#).await, 201);
+
+    // A question replaces v1, which it closes, and follows v0.
+    let (status, v2) = post(
+        "/questions",
+        json!({"id": "v2", "schema": {}, "supersedes": ["v1"], "follows": ["v0"]}),
+    )
+    .await;
+    assert_eq!(status, 201, "{v2}");
+    // null counts as absent.
+    let (status, q) = post(
+        "/questions",
+        json!({"id": "n", "schema": {}, "follows": null}),
+    )
+    .await;
+    assert_eq!(status, 201, "{q}");
+    assert_eq!(
+        v2["links"],
+        json!([
+            {"id": "v1", "relation": "supersedes", "state": "superseded"},
+            {"id": "v0", "relation": "follows", "state": "open"},
+        ])
+    );
+    assert!(v2.get("closure").is_none());
+    let v1 = get("v1").await;
+    assert_eq!(
+        v1["closure"],
+        json!({"reason": "superseded", "superseded_by": "v2",
+               "closed_at": v2["created_at"], "provenance": "account_token"})
+    );
+    assert_eq!(
+        v1["links"],
+        json!([{"id": "v2", "relation": "superseded_by", "state": "open"}])
+    );
+    assert_eq!(
+        get("v0").await["links"],
+        json!([{"id": "v2", "relation": "followed_by", "state": "open"}])
+    );
+    let all: Vec<Value> = srv
+        .http
+        .get(url("/questions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed = all.iter().find(|q| q["id"] == "v1").unwrap();
+    assert_eq!(listed["closure"], v1["closure"]);
+    assert_eq!(listed["links"], v1["links"]);
+
+    // Final: closed again, or superseded again, it is refused.
+    for body in [
+        json!({"ids": ["v1"], "reason": "cancelled"}),
+        json!({"ids": ["v1"], "reason": "superseded", "superseded_by": "v0"}),
+    ] {
+        let (status, e) = post("/closures", body).await;
+        assert_eq!(
+            (status, &e["error"]["code"]),
+            (409, &json!("question_closed"))
+        );
+    }
+    let (status, e) = post(
+        "/questions",
+        json!({"id": "v3", "schema": {}, "supersedes": ["v1"]}),
+    )
+    .await;
+    assert_eq!(
+        (status, &e["error"]["code"]),
+        (409, &json!("question_closed"))
+    );
+    assert_eq!(get("v3").await["error"]["code"], "question_not_found");
+
+    // Several at once, or none: an unknown id closes nothing.
+    let (status, e) = post(
+        "/closures",
+        json!({"ids": ["kept", "nope"], "reason": "cancelled"}),
+    )
+    .await;
+    assert_eq!(
+        (status, &e["error"]["code"]),
+        (404, &json!("question_not_found"))
+    );
+    assert!(get("kept").await.get("closure").is_none());
+    let (status, closed) = post(
+        "/closures",
+        json!({"ids": ["other", "kept"], "reason": "cancelled", "comment": "plus utile"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{closed}");
+    assert_eq!(closed[0]["id"], "other");
+    assert_eq!(closed[1]["id"], "kept");
+    let closure = &closed[0]["closure"];
+    assert_eq!(closure, &closed[1]["closure"]);
+    assert_eq!(
+        (
+            &closure["reason"],
+            &closure["comment"],
+            &closure["provenance"]
+        ),
+        (
+            &json!("cancelled"),
+            &json!("plus utile"),
+            &json!("account_token")
+        )
+    );
+    assert!(closure.get("superseded_by").is_none());
+    assert_eq!(get("other").await["closure"], *closure);
+
+    // What the body must say.
+    for (body, path) in [
+        (json!({"reason": "cancelled"}), "/ids"),
+        (json!({"ids": ["v0"]}), "/reason"),
+        (json!({"ids": "v0", "reason": "cancelled"}), "/ids"),
+        (json!({"ids": ["v0"], "reason": "done"}), "/reason"),
+        (
+            json!({"ids": ["v0"], "reason": "superseded"}),
+            "/superseded_by",
+        ),
+        (
+            json!({"ids": ["v0"], "reason": "cancelled", "superseded_by": "v2"}),
+            "/superseded_by",
+        ),
+        (
+            json!({"ids": ["v0"], "reason": "cancelled", "comment": 1}),
+            "/comment",
+        ),
+        (
+            json!({"ids": ["v0"], "reason": "cancelled", "by": "x"}),
+            "/by",
+        ),
+    ] {
+        let (status, e) = post("/closures", body.clone()).await;
+        assert_eq!(status, 400, "{body}: {e}");
+        assert_eq!(e["error"]["details"][0]["path"], path, "{body}: {e}");
+    }
+    for body in [
+        json!({"ids": [], "reason": "cancelled"}),
+        json!({"ids": ["v0", "v0"], "reason": "cancelled"}),
+        json!({"ids": ["v0"], "reason": "superseded", "superseded_by": "v0"}),
+    ] {
+        let (status, e) = post("/closures", body.clone()).await;
+        assert_eq!(
+            (status, &e["error"]["code"]),
+            (400, &json!("request_invalid")),
+            "{body}"
+        );
+    }
+    assert!(get("v0").await.get("closure").is_none());
+    // A body near 1 MiB of ids is refused at once: at most 1000 named per
+    // request, checked in linear time (a quadratic check took minutes).
+    let many: Vec<String> = (0..100_000).map(|i| format!("q{i}")).collect();
+    let start = std::time::Instant::now();
+    let (status, e) = post("/closures", json!({"ids": many, "reason": "cancelled"})).await;
+    assert_eq!(
+        (status, &e["error"]["code"]),
+        (400, &json!("request_invalid")),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("at most 1000"),
+        "{e}"
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    // Null counts as absent for the optional fields, as over MCP.
+    let (status, q) = post("/questions", json!({"id": "nulls", "schema": {}})).await;
+    assert_eq!(status, 201, "{q}");
+    let (status, closed) = post(
+        "/closures",
+        json!({"ids": ["nulls"], "reason": "cancelled", "superseded_by": null, "comment": null}),
+    )
+    .await;
+    assert_eq!(status, 200, "{closed}");
+    let closure = &closed[0]["closure"];
+    assert_eq!(closure["reason"], "cancelled", "{closed}");
+    assert!(
+        closure.get("superseded_by").is_none() && closure.get("comment").is_none(),
+        "{closed}"
+    );
+    for body in [
+        json!({"id": "v4", "schema": {}, "follows": "v0"}),
+        json!({"id": "v4", "schema": {}, "supersedes": [1]}),
+    ] {
+        let (status, e) = post("/questions", body.clone()).await;
+        assert_eq!(status, 400, "{body}: {e}");
+    }
+
+    // An answer to a closed question is kept, late.
+    let res = srv
+        .http
+        .post(url("/questions/v1/answers"))
+        .body(r#"{"comment":"too late"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201);
+    let late: Value = res.json().await.unwrap();
+    assert_eq!(late["late"], true);
+    let answers = get("v1").await["answers"].clone();
+    assert!(answers[0].get("late").is_none(), "{answers}");
+    assert_eq!(answers[1]["late"], true);
+
+    // A link after the fact: a link only, nothing closes.
+    let (status, q) = post("/questions/v2/links", json!({"follows": ["other", "v0"]})).await;
+    assert_eq!(status, 200, "{q}");
+    assert_eq!(
+        q["links"],
+        json!([
+            {"id": "v1", "relation": "supersedes", "state": "superseded"},
+            {"id": "v0", "relation": "follows", "state": "open"},
+            {"id": "other", "relation": "follows", "state": "cancelled"},
+        ])
+    );
+    let (status, e) = post("/questions/v2/links", json!({"follows": ["nope"]})).await;
+    assert_eq!(
+        (status, &e["error"]["code"]),
+        (404, &json!("question_not_found"))
+    );
+    let (status, _) = post("/questions/nope/links", json!({"follows": ["v0"]})).await;
+    assert_eq!(status, 404);
+    for body in [
+        json!({}),
+        json!({"follows": ["v2"]}),
+        json!({"follows": []}),
+        json!({"x": 1}),
+        json!({"follows": ["v0"], "x": 1}),
+    ] {
+        let (status, e) = post("/questions/v2/links", body.clone()).await;
+        assert_eq!(status, 400, "{body}: {e}");
+    }
+    // A member sent twice is refused, not the last one kept.
+    let res = srv
+        .http
+        .post(url("/questions/v2/links"))
+        .header("content-type", "application/json")
+        .body(r#"{"follows":["v0"],"follows":["other"]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let e: Value = res.json().await.unwrap();
+    assert_eq!(e["error"]["details"][0]["path"], "/follows", "{e}");
+
+    // The same over MCP.
+    let client = srv.mcp(Some(&srv.token)).await;
+    let call = async |name: &'static str, a: Value| {
+        let res = client
+            .call_tool(CallToolRequestParams::new(name).with_arguments(args(a)))
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_str(text(&res)).unwrap();
+        (res.is_error == Some(true), body)
+    };
+    let (failed, m2) = call(
+        "create_question",
+        json!({"id": "m2", "schema": {}, "supersedes": ["v0"], "follows": ["v2"]}),
+    )
+    .await;
+    assert!(!failed, "{m2}");
+    assert_eq!(
+        m2["links"][0],
+        json!({"id": "v0", "relation": "supersedes", "state": "superseded"})
+    );
+    assert_eq!(get("v0").await["closure"]["superseded_by"], "m2");
+    let (failed, closed) = call(
+        "close_question",
+        json!({"id": "m2", "reason": "superseded", "superseded_by": "v2", "comment": "fusion"}),
+    )
+    .await;
+    assert!(!failed, "{closed}");
+    assert_eq!(closed["id"], "m2");
+    assert_eq!(
+        (
+            &closed["closure"]["superseded_by"],
+            &closed["closure"]["comment"]
+        ),
+        (&json!("v2"), &json!("fusion"))
+    );
+    let (failed, e) = call(
+        "close_question",
+        json!({"id": "m2", "reason": "cancelled", "superseded_by": null, "comment": null}),
+    )
+    .await;
+    assert!(failed);
+    assert_eq!(e["error"]["code"], "question_closed");
+    for (a, path) in [
+        (json!({"id": "v2"}), "/reason"),
+        (
+            json!({"id": "v2", "reason": "superseded"}),
+            "/superseded_by",
+        ),
+        (json!({"id": "v2", "reason": "cancelled", "x": 1}), "/x"),
+        (
+            json!({"id": "v2", "reason": "cancelled", "comment": 1}),
+            "/comment",
+        ),
+    ] {
+        let (failed, e) = call("close_question", a.clone()).await;
+        assert!(failed, "{a}");
+        assert_eq!(e["error"]["details"][0]["path"], path, "{a}: {e}");
+    }
+    let (failed, q) = call("link_question", json!({"id": "kept", "follows": ["v2"]})).await;
+    assert!(!failed, "{q}");
+    assert_eq!(
+        q["links"],
+        json!([{"id": "v2", "relation": "follows", "state": "open"}])
+    );
+    let (failed, e) = call("link_question", json!({"id": "kept", "follows": "v2"})).await;
+    assert!(failed);
+    assert_eq!(e["error"]["details"][0]["path"], "/follows");
+    let (failed, q) = call("get_question", json!({"id": "v1"})).await;
+    assert!(!failed);
+    assert_eq!(q["closure"], v1["closure"]);
+    assert_eq!(q["answers"][1]["late"], true);
+    client.cancel().await.unwrap();
+}
+
+/// The dashboard key closes questions, one or several, and does nothing
+/// else it did not already do.
+#[tokio::test]
+async fn the_dashboard_key_closes_questions() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let url = |path: &str| format!("{}{path}", srv.url);
+    for id in ["a", "b", "c", "v2"] {
+        create(&srv, id).await;
+    }
+    let dashboard = serfa::token::dashboard_key(&srv.token);
+    let close = |body: Value| {
+        srv.anon
+            .post(url("/closures"))
+            .bearer_auth(&dashboard)
+            .json(&body)
+    };
+    let res = close(json!({"ids": ["a", "b"], "reason": "superseded", "superseded_by": "v2"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let closed: Value = res.json().await.unwrap();
+    for c in closed.as_array().unwrap() {
+        assert_eq!(c["closure"]["provenance"], "dashboard_key", "{c}");
+    }
+    // Both sent: the token comes first, as for answers.
+    let res = srv
+        .anon
+        .post(url("/closures"))
+        .header(AUTHORIZATION, format!("Bearer {dashboard}"))
+        .header(AUTHORIZATION, format!("Bearer {}", srv.token))
+        .json(&json!({"ids": ["c"], "reason": "cancelled"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let closed: Value = res.json().await.unwrap();
+    assert_eq!(closed[0]["closure"]["provenance"], "account_token");
+    // A write from another site is refused, the key or not.
+    let res = close(json!({"ids": ["v2"], "reason": "cancelled"}))
+        .header("Origin", "http://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    // Nothing else opens to it: the other writes, a question.
+    for (method, path, body) in [
+        (Method::POST, "/questions", r#"{"id":"d","schema":{}}"#),
+        (Method::POST, "/questions/v2/links", r#"{"follows":["a"]}"#),
+        (Method::POST, "/questions/v2/answers", r#"{"comment":"x"}"#),
+        (Method::GET, "/questions/v2", ""),
+        (Method::GET, "/admin/dump", ""),
+    ] {
+        let res = srv
+            .anon
+            .request(method, url(path))
+            .bearer_auth(&dashboard)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 401, "{path}");
+    }
+    // Neither nothing nor a question key closes.
+    let key = serfa::token::question_key(&srv.token, "v2");
+    for res in [
+        srv.anon.post(url("/closures")),
+        srv.anon
+            .post(url("/closures"))
+            .header("Cookie", format!("serfa_key={key}")),
+    ] {
+        let res = res
+            .json(&json!({"ids": ["v2"], "reason": "cancelled"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 401);
+    }
+    let q: Value = srv
+        .http
+        .get(url("/questions/v2"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(q.get("closure").is_none(), "{q}");
+}
+
+/// The closure ends the `events` stream with a `closed` event; a late
+/// answer wakes nobody, and a stream opened later never shows it.
+#[tokio::test]
+async fn a_closure_ends_the_events_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    assert_eq!(srv.post("q", r#"{"answer":1}"#).await, 201);
+    let mut stream = Events::open(&srv, "").await;
+    let (id, a) = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+        .await
+        .expect("an event");
+    assert_eq!((id.as_str(), &a["answer"]), ("1", &json!(1)));
+    let res = srv
+        .anon
+        .post(format!("{}/closures", srv.url))
+        .bearer_auth(serfa::token::dashboard_key(&srv.token))
+        .json(&json!({"ids": ["q"], "reason": "cancelled", "comment": "doublon"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let rest = tokio::time::timeout(std::time::Duration::from_secs(5), stream.res.text())
+        .await
+        .expect("the stream ends")
+        .unwrap();
+    let rest = stream.buf + &rest;
+    let closed = |text: &str| -> Value {
+        let at = text.find("event: closed\n").expect(text);
+        let data = text[at..].lines().nth(1).unwrap();
+        serde_json::from_str(data.strip_prefix("data: ").unwrap()).unwrap()
+    };
+    let event = closed(&rest);
+    assert_eq!(
+        (
+            &event["closure"]["reason"],
+            &event["closure"]["comment"],
+            &event["closure"]["provenance"]
+        ),
+        (
+            &json!("cancelled"),
+            &json!("doublon"),
+            &json!("dashboard_key")
+        )
+    );
+    assert!(
+        !rest.contains("id: "),
+        "the closed event carries no position: {rest}"
+    );
+
+    // A late answer: kept, never streamed. A stream opened now gets the
+    // answers before the closure, then the closure, and ends.
+    assert_eq!(srv.post("q", r#"{"answer":2}"#).await, 201);
+    for (query, answers) in [("", 1), ("?after=1", 0), ("?after=2", 0)] {
+        let stream = Events::open(&srv, query).await;
+        let text = tokio::time::timeout(std::time::Duration::from_secs(5), stream.res.text())
+            .await
+            .expect("a stream of a closed question ends")
+            .unwrap();
+        assert_eq!(
+            text.matches("data: {\"answer\"").count(),
+            answers,
+            "{query}: {text}"
+        );
+        assert_eq!(closed(&text), event, "{query}");
+    }
+}
+
+/// The page link of a closed question: a banner, its cookie set, and the
+/// choice between the question that replaces it and a late answer.
+#[tokio::test]
+async fn the_page_link_of_a_closed_question_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let url = |path: &str| format!("{}{path}", srv.url);
+    for (id, schema) in [
+        ("old", json!({"title": "Rétention <b>"})),
+        ("new", json!({})),
+        ("gone", json!({})),
+        ("bare", json!({})),
+        ("open", json!({})),
+    ] {
+        let res = srv
+            .http
+            .post(url("/questions"))
+            .json(&json!({"id": id, "schema": schema}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+        if id != "bare" {
+            assert_eq!(srv.put_page(id, format!("<p>{id}</p>")).await, 200);
+        }
+    }
+    let close = async |body: Value| {
+        let res = srv
+            .http
+            .post(url("/closures"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+    };
+    close(
+        json!({"ids": ["old"], "reason": "superseded", "superseded_by": "new",
+                 "comment": "<script>alert(1)</script> voir la v2"}),
+    )
+    .await;
+    close(json!({"ids": ["gone"], "reason": "superseded", "superseded_by": "bare"})).await;
+    let link = |id: &str| {
+        url(&format!(
+            "/questions/{id}/page?key={}",
+            serfa::token::question_key(&srv.token, id)
+        ))
+    };
+    let open = async |id: &str| {
+        let res = srv.anon.get(link(id)).send().await.unwrap();
+        assert_eq!(res.status(), 200, "{id}");
+        let headers = res.headers().clone();
+        (headers, res.text().await.unwrap())
+    };
+
+    let (headers, html) = open("old").await;
+    let cookie = headers["set-cookie"].to_str().unwrap();
+    assert!(
+        cookie.starts_with("serfa_key=") && cookie.contains("Path=/questions/old"),
+        "{cookie}"
+    );
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(
+        headers["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .starts_with("default-src 'none'")
+    );
+    assert!(
+        !html.contains("http-equiv"),
+        "a closed question does not move on by itself: {html}"
+    );
+    assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
+    assert!(html.contains("Remplacée par <b>new</b>"), "{html}");
+    let to_new = format!(
+        r#"href="/questions/new/page?key={}">Ouvrir new</a>"#,
+        serfa::token::question_key(&srv.token, "new")
+    );
+    assert!(html.contains(&to_new), "{html}");
+    assert!(
+        html.contains(r#"href="/questions/old/page">Répondre quand même</a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("&lt;script&gt;alert(1)&lt;/script&gt; voir la v2"),
+        "{html}"
+    );
+    assert!(!html.contains("<script>"), "{html}");
+    // Answer anyway: the cookie opens the page.
+    let page = srv
+        .anon
+        .get(url("/questions/old/page"))
+        .header("Cookie", cookie.split(';').next().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.text().await.unwrap(), "<p>old</p>");
+
+    // Cancelled; superseded by a question without a page: nothing to open.
+    let res = srv
+        .http
+        .post(url("/closures"))
+        .json(&json!({"ids": ["new"], "reason": "cancelled"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let (_, html) = open("new").await;
+    assert!(
+        html.contains("Annulée") && !html.contains("Ouvrir"),
+        "{html}"
+    );
+    assert!(html.contains("Répondre quand même"), "{html}");
+    let (_, html) = open("gone").await;
+    assert!(
+        html.contains("Remplacée par <b>bare</b>") && !html.contains("Ouvrir"),
+        "{html}"
+    );
+
+    // An open question: the transition page of v2, as it was.
+    let (headers, html) = open("open").await;
+    assert!(
+        html.contains(r#"<meta http-equiv="refresh" content="0; url=/questions/open/page">"#),
+        "{html}"
+    );
+    assert!(headers.get("content-security-policy").is_none());
+    // A wrong key opens nothing, closed or not.
+    let res = srv
+        .anon
+        .get(url("/questions/old/page?key=00"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 401);
+}
+
+/// Schema 4: a base of schema 3 opens, migrated, then closures, links and
+/// late answers go through `dump` and `restore` as they are; a copy whose
+/// closures break the schema is refused.
+#[tokio::test]
+async fn closures_survive_migration_dump_and_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(&dir.path().join("first").join("serfa.db")).await;
+    for id in ["a", "b", "c"] {
+        create(&first, id).await;
+    }
+    assert_eq!(first.post("a", r#"{"comment":"on time"}"#).await, 201);
+    let dump = async |srv: &Server| -> Vec<u8> {
+        let res = srv
+            .http
+            .get(format!("{}/admin/dump", srv.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        res.bytes().await.unwrap().to_vec()
+    };
+    // The base as serfa of schema 3 left it.
+    let v3 = dir.path().join("v3").join("serfa.db");
+    std::fs::create_dir_all(v3.parent().unwrap()).unwrap();
+    std::fs::write(&v3, dump(&first).await).unwrap();
+    rusqlite::Connection::open(&v3)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE closures; DROP TABLE follows; ALTER TABLE answers DROP COLUMN late;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    let v3_copy = std::fs::read(&v3).unwrap();
+
+    let srv = start(&v3).await;
+    let version: i64 = rusqlite::Connection::open(&v3)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 4, "migrated at its opening");
+    let res = srv
+        .http
+        .post(format!("{}/closures", srv.url))
+        .json(&json!({"ids": ["a"], "reason": "superseded", "superseded_by": "b", "comment": "v2"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let res = srv
+        .http
+        .post(format!("{}/questions/b/links", srv.url))
+        .json(&json!({"follows": ["c"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(srv.post("a", r#"{"comment":"late"}"#).await, 201);
+    let read = async |srv: &Server| -> String {
+        srv.http
+            .get(format!("{}/questions", srv.url))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let before = read(&srv).await;
+    assert!(
+        before.contains(r#""late":true"#) && before.contains(r#""follows""#),
+        "{before}"
+    );
+
+    // dump, then restore into another serfa: byte for byte.
+    let copy = dump(&srv).await;
+    let other = start(&dir.path().join("other").join("serfa.db")).await;
+    let restore = async |body: Vec<u8>| {
+        other
+            .http
+            .post(format!("{}/admin/restore", other.url))
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(restore(copy.clone()).await.status(), 200);
+    assert_eq!(read(&other).await, before);
+    // A copy of schema 3 restores as it was, nothing closed; then the
+    // copy of schema 4 again.
+    assert_eq!(restore(v3_copy).await.status(), 200);
+    let older = read(&other).await;
+    assert!(
+        !older.contains("closure") && !older.contains("late"),
+        "{older}"
+    );
+    assert_eq!(restore(copy.clone()).await.status(), 200);
+    assert_eq!(read(&other).await, before);
+
+    // Closures and links a serfa could not have written are refused.
+    for (name, sql, why) in [
+        (
+            "provenance",
+            "UPDATE closures SET provenance = 'question_key'",
+            "CHECK",
+        ),
+        (
+            "reason",
+            "UPDATE closures SET superseded_by = NULL",
+            "CHECK",
+        ),
+        (
+            "instant",
+            "UPDATE closures SET closed_at = 'yesterday'",
+            "RFC 3339",
+        ),
+        (
+            "orphan",
+            "INSERT INTO follows VALUES ('b', 'gone')",
+            "FOREIGN KEY",
+        ),
+        ("self", "INSERT INTO follows VALUES ('c', 'c')", "CHECK"),
+        ("late", "UPDATE answers SET late = 2", "CHECK"),
+    ] {
+        let path = dir.path().join(format!("{name}.db"));
+        std::fs::write(&path, &copy).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON; {sql}"
+            ))
+            .unwrap();
+        let res = restore(std::fs::read(&path).unwrap()).await;
+        assert_eq!(res.status(), 400, "{name}");
+        let e: Value = res.json().await.unwrap();
+        assert!(
+            e["error"]["message"].as_str().unwrap().contains(why),
+            "{name}: {e}"
+        );
+    }
+    assert_eq!(read(&other).await, before, "the base is untouched");
+}
+
+/// The bounded check explains a rejected large entry point and preserves
+/// the previously published bundle. Early body content still permits a
+/// larger entry point, served in full.
+#[tokio::test]
+async fn standalone_page_requires_content_in_the_first_mib() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = start(&dir.path().join("serfa.db")).await;
+        let kept = b"<p>kept</p>";
+        let url = page_link(publish(&srv, "report", page_tar(&[("index.html", kept)])).await).await;
+
+        let late = format!("<!--{}--><p>too late</p>", " ".repeat(1 << 20));
+        let res = publish(&srv, "report", page_tar(&[("index.html", late.as_bytes())])).await;
+        assert_eq!(res.status(), 400);
+        let error: Value = res.json().await.unwrap();
+        assert_eq!(error["error"]["code"], "request_invalid");
+        assert_eq!(error["error"]["details"][0]["path"], "index.html");
+        let detail = error["error"]["details"][0]["message"].as_str().unwrap();
+        assert!(detail.contains("first 1 MiB"), "{detail}");
+        assert!(detail.contains("separate files"), "{detail}");
+        // Exactly 1 MiB is still checked in full and keeps the ordinary
+        // blank-page explanation, not the oversized-prefix explanation.
+        let blank = format!("<!--{}-->", " ".repeat((1 << 20) - 7));
+        assert_eq!(blank.len(), 1 << 20);
+        let res = publish(
+            &srv,
+            "report",
+            page_tar(&[("index.html", blank.as_bytes())]),
+        )
+        .await;
+        assert_eq!(res.status(), 400);
+        let error: Value = res.json().await.unwrap();
+        let detail = error["error"]["details"][0]["message"].as_str().unwrap();
+        assert!(detail.contains("page shows nothing"), "{detail}");
+        assert_eq!(
+            srv.anon
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+            &kept[..]
+        );
+
+        let early = format!("<p>shown</p><!--{}-->", " ".repeat(1 << 20));
+        let res = publish(
+            &srv,
+            "report",
+            page_tar(&[("index.html", early.as_bytes())]),
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(
+            srv.anon
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            early
+        );
+    })
+    .await
+    .expect("bounded publication and reads");
 }

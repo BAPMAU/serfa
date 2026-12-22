@@ -43,14 +43,34 @@ cargo build --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
+The `macos` job runs the commands below on macOS arm64, the only runner
+that compiles the code under `cfg(target_os = "macos")`. The rest of CI
+runs on Ubuntu.
+
+```sh
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
 The Rust integration tests open local ports. A clone, the tools listed
 above, and access to the dependency registries are enough to run the checks.
+
+## Commit identities
+
+The `commit-identities` job ([workflow](.github/workflows/commit-identities.yml))
+fails a pull request when one of its commits carries an author, committer or
+`Co-authored-by` address missing from
+[`.github/commit-identities`](.github/commit-identities). That file is public: to
+contribute under another address, add it in your pull request, or commit under
+your GitHub `noreply` address.
 
 ## Platforms and installation
 
 - **Ubuntu 24.04 x64.** CI builds from source and runs the Rust, Node.js,
   and browser tests, formatting checks, and Clippy. The runner image
   provides Google Chrome.
+- **macOS 15 arm64.** CI runs the Rust tests and Clippy, including the
+  macOS-only code.
 - **macOS with Homebrew.** The
   [release procedure](docs/release.md#test-the-installation-before-publishing)
   describes how to test the formula on a clean Mac. To verify the

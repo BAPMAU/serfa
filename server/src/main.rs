@@ -198,15 +198,27 @@ mod tests {
         let file = std::fs::File::create(&log).unwrap();
         file.set_permissions(std::fs::Permissions::from_mode(0o644))
             .unwrap();
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--nocapture"])
             .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(file)
-            .output()
+            .spawn()
             .unwrap();
+        // A bounded wait (CODING_STANDARDS.md); libtest's report fits in the pipe.
+        let started = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if started.elapsed().as_secs() > 60 {
+                let _ = child.kill();
+                panic!("{name}: still running after 60 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut ran = String::new();
+        std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut ran).unwrap();
         let text = std::fs::read_to_string(&log).unwrap();
         // A renamed test: the child runs none, and says so here.
-        let ran = String::from_utf8_lossy(&out.stdout);
         assert!(ran.contains("test result: ok. 1 passed"), "{ran}: {text}");
         let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
         (mode, text)

@@ -33,7 +33,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::value::RawValue;
-use serfa_core::{Answer, AnswerSignal, Clock, Json, Question, Serfa, Timestamp};
+use serfa_core::{
+    Answer, AnswerSignal, Clock, Closure, Json, Link, Links, Question, Reason, Serfa, Timestamp,
+};
 use tokio::sync::broadcast;
 
 /// `serfa -version`: `SERFA_VERSION` at build time (the brew formula sets it),
@@ -177,10 +179,16 @@ pub async fn blocking<T: Send + 'static>(
 struct Unavailable(serfa_core::Error);
 
 impl serfa_core::Store for Unavailable {
-    fn insert_question(&self, _: &Question) -> serfa_core::Result<()> {
+    fn insert_question(&self, _: &Question, _: &Links, _: &Closure) -> serfa_core::Result<()> {
         Err(self.0.clone())
     }
-    fn append_answer(&self, _: &str, _: &Answer) -> serfa_core::Result<()> {
+    fn append_answer(&self, _: &str, _: &Answer) -> serfa_core::Result<bool> {
+        Err(self.0.clone())
+    }
+    fn close(&self, _: &[String], _: &Closure) -> serfa_core::Result<()> {
+        Err(self.0.clone())
+    }
+    fn follow(&self, _: &str, _: &[String]) -> serfa_core::Result<()> {
         Err(self.0.clone())
     }
     fn question(&self, _: &str) -> serfa_core::Result<Option<Question>> {
@@ -205,7 +213,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// Publishes the id of each question that just got an answer.
+/// Publishes the id of each question that just got an answer or closed:
+/// its `events` streams read it again.
 struct Broadcast(broadcast::Sender<String>);
 
 impl AnswerSignal for Broadcast {
@@ -214,6 +223,10 @@ impl AnswerSignal for Broadcast {
             // Its only error: no subscriber, nobody is watching.
             Ok(_) | Err(broadcast::error::SendError(_)) => {}
         }
+    }
+
+    fn question_closed(&self, question_id: &str) {
+        self.answer_added(question_id);
     }
 }
 
@@ -225,6 +238,12 @@ pub struct QuestionView {
     schema: Box<RawValue>,
     created_at: String,
     answers: Vec<AnswerView>,
+    /// Absent while the question is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closure: Option<ClosureView>,
+    /// Absent when the question has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    links: Vec<LinkView>,
     /// Only `GET /questions` sets it: the page link, `null` without a page.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_url: Option<Option<String>>,
@@ -241,6 +260,31 @@ pub struct AnswerView {
     errors: Vec<ErrorView>,
     created_at: String,
     provenance: &'static str,
+    /// Present, and `true`, only for an answer stored after the closure.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    late: bool,
+}
+
+/// How a question was closed: in its view, and in the `closed` event of
+/// its stream.
+#[derive(Serialize)]
+pub struct ClosureView {
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    superseded_by: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    comment: String,
+    closed_at: String,
+    provenance: &'static str,
+}
+
+/// A linked question: its id, what it is to this one, and its state;
+/// nothing of its content.
+#[derive(Serialize)]
+struct LinkView {
+    id: String,
+    relation: &'static str,
+    state: &'static str,
 }
 
 #[derive(Serialize)]
@@ -256,7 +300,35 @@ impl From<Question> for QuestionView {
             schema: raw(q.schema),
             created_at: q.created_at.0,
             answers: q.answers.into_iter().map(AnswerView::from).collect(),
+            closure: q.closure.map(ClosureView::from),
+            links: q.links.into_iter().map(LinkView::from).collect(),
             page_url: None,
+        }
+    }
+}
+
+impl From<Closure> for ClosureView {
+    fn from(c: Closure) -> Self {
+        let reason = c.reason.as_str();
+        Self {
+            reason,
+            superseded_by: match c.reason {
+                Reason::SupersededBy(by) => Some(by),
+                Reason::Cancelled => None,
+            },
+            comment: c.comment,
+            closed_at: c.closed_at.0,
+            provenance: c.provenance.as_str(),
+        }
+    }
+}
+
+impl From<Link> for LinkView {
+    fn from(l: Link) -> Self {
+        Self {
+            id: l.id,
+            relation: l.relation.as_str(),
+            state: l.state.as_str(),
         }
     }
 }
@@ -277,6 +349,7 @@ impl From<Answer> for AnswerView {
                 .collect(),
             created_at: a.created_at.0,
             provenance: a.provenance.as_str(),
+            late: a.late,
         }
     }
 }

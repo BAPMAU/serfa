@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# As in ci.yml: a new push to a PR cancels its running audit; main and the weekly run never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   cargo-audit:
     runs-on: ubuntu-24.04

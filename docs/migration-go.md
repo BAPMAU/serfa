@@ -1,12 +1,18 @@
 # Migrate from the Go prototype to Serfa in Rust
 
-If you installed the prototype with Homebrew, reinstall from `main` and
-restart the service.
+If you installed the prototype with Homebrew, replace the installed package
+with the stable release. These commands preserve the data in `~/.serfa`.
 
 ```sh
-brew reinstall --HEAD serfa
-brew services restart serfa
+brew update
+brew services stop serfa
+brew uninstall serfa
+brew install serfa
+brew services start serfa
 ```
+
+For installation with Cargo, see the
+[tagged source instructions](release.md#install-from-the-tag-with-cargo).
 
 The Rust server uses a SQLite database at `~/.serfa/serfa.db`. It leaves
 `~/.serfa/store.json` untouched and does not import its questions or answers.

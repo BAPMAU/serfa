@@ -7,8 +7,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use super::client::{Client, Failure, parse_body};
 use super::{out, text};
 
+/// A closure is the last line on stdout, not an error.
+pub const CLOSED: i32 = 8;
+
 /// Each invocation waits once. The caller carries the cycle number across
-/// agent turns, independently of the cursor into the stored answers.
+/// calls, independently of the cursor into the stored answers.
 #[derive(Debug, PartialEq)]
 pub struct Cycle {
     number: u64,
@@ -43,19 +46,32 @@ impl Cycle {
         std::time::Duration::from_secs(self.remaining.min(self.interval))
     }
 
-    fn checkpoint(&self, id: &str, after: usize) -> serde_json::Value {
+    fn checkpoint(
+        &self,
+        id: &str,
+        after: usize,
+        waiting: bool,
+    ) -> Result<serde_json::Value, Failure> {
+        // Never report silence during a status check or partial replay.
+        if !waiting {
+            return Err(Failure::unreachable(format!(
+                "timed out checking the closure of {}",
+                text::visible(id, false)
+            )));
+        }
         let more = self.remaining > self.interval;
-        serde_json::json!({
+        Ok(serde_json::json!({
             "watch": if more { "waiting" } else { "expired" },
             "id": id, "after": after, "cycle": self.number,
             "interval_seconds": self.interval,
             "next_cycle": more.then(|| self.number.saturating_add(1))
-        })
+        }))
     }
 }
 
-/// A cycle ends on the first answer or its deadline. Either mode stops
-/// on `SIGTERM` or a closed pipe (0), `Ctrl-C` (130) or disconnect (6).
+/// A cycle ends on the first answer to an open question or its deadline.
+/// Both modes stop on closure ([`CLOSED`]), `SIGTERM` or a closed pipe (0),
+/// `Ctrl-C` (130) or disconnect (6).
 pub async fn run(
     client: &Client,
     id: &str,
@@ -63,14 +79,17 @@ pub async fn run(
     json: bool,
     cycle: Option<Cycle>,
 ) -> Result<(), Failure> {
-    let follow = follow(client, id, after, json, cycle.is_some());
+    let mut waiting = cycle.is_some();
+    let follow = follow(client, id, after, json, &mut waiting);
     let Some(cycle) = cycle else {
         return follow.await;
     };
     // One deadline for the entire stream, including SSE keep-alive comments.
     match tokio::time::timeout(cycle.duration(), follow).await {
         Ok(result) => result,
-        Err(_) => out(&text::json_safe(&cycle.checkpoint(id, after).to_string())),
+        Err(_) => out(&text::json_safe(
+            &cycle.checkpoint(id, after, waiting)?.to_string(),
+        )),
     }
 }
 
@@ -79,7 +98,7 @@ async fn follow(
     id: &str,
     after: usize,
     json: bool,
-    once: bool,
+    waiting: &mut bool,
 ) -> Result<(), Failure> {
     let mut stream = client.events(id, after).await?;
     leave_when_nobody_reads();
@@ -105,10 +124,21 @@ async fn follow(
                 // Valid JSON holds no raw newline but between its tokens:
                 // a data on several lines goes out on one.
                 let data = super::client::check_body(data)?.replace('\n', " ");
-                out(&text::json_safe(&data))?;
-                if once {
-                    return Ok(());
+                if *waiting {
+                    *waiting = false;
+                    // A closed question replays answers before its final
+                    // event, which can be several chunks away. Check once
+                    // before deciding whether to drain the stream.
+                    #[derive(serde::Deserialize)]
+                    struct State {
+                        closure: Option<serde::de::IgnoredAny>,
+                    }
+                    let body = client.get(&super::client::question_path(id, "")).await?;
+                    if parse_body::<State>(&body)?.closure.is_none() {
+                        return out(&text::json_safe(&data));
+                    }
                 }
+                out(&text::json_safe(&data))?;
             } else {
                 out(&text::watched(
                     &position,
@@ -116,6 +146,17 @@ async fn follow(
                     &tz,
                 ))?;
             }
+        }
+        // The last event of a stream: its answers came before it.
+        if let Some(data) = events.closed.take() {
+            if json {
+                let data = super::client::check_body(data)?.replace('\n', " ");
+                out(&text::json_safe(&data))?;
+            } else {
+                let closed = parse_body::<text::Closed>(&data)?;
+                out(&text::closed(&closed.closure, &tz))?;
+            }
+            std::process::exit(CLOSED);
         }
     }
 }
@@ -175,9 +216,13 @@ fn leave_when_nobody_reads() {
 const MAX_EVENT: usize = 4 << 20;
 
 /// Server-Sent Events, cut into events as the bytes come. Lines may end in
-/// `\n`, `\r\n` or `\r`, as SSE allows: all become `\n`.
+/// `\n`, `\r\n` or `\r`, as SSE allows: all become `\n`. An answer is an
+/// event without a name; the `closed` event is kept aside, and an event of
+/// another name is skipped, as `EventSource.onmessage` does.
 #[derive(Default)]
 struct Events {
+    /// The data of the `closed` event, once it came.
+    closed: Option<String>,
     pending: Vec<u8>,
     /// How far `pending` was searched for the end of an event already.
     searched: usize,
@@ -210,18 +255,22 @@ impl Events {
             let block: Vec<u8> = self.pending.drain(..end).collect();
             self.searched = 0;
             let block = String::from_utf8_lossy(&block);
-            let (mut id, mut data) = (String::new(), Vec::new());
+            let (mut id, mut name, mut data) = (String::new(), "", Vec::new());
             for line in block.lines() {
                 let (field, value) = line.split_once(':').unwrap_or((line, ""));
                 let value = value.strip_prefix(' ').unwrap_or(value);
                 match field {
                     "id" => id = value.to_owned(),
+                    "event" => name = value,
                     "data" => data.push(value),
                     _ => {}
                 }
             }
-            if !data.is_empty() {
-                events.push((id, data.join("\n")));
+            match name {
+                _ if data.is_empty() => {}
+                "" | "message" => events.push((id, data.join("\n"))),
+                "closed" => self.closed = Some(data.join("\n")),
+                _ => {}
             }
         }
         if self.pending.len() > MAX_EVENT {
@@ -242,11 +291,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interval_and_cycle_limits_are_inclusive() {
+        for (interval, last) in [("60", 720), ("3300", 14), ("43200", 1)] {
+            let first = Cycle::parse("1", Some(interval)).unwrap();
+            assert_eq!(first.duration().as_secs(), interval.parse::<u64>().unwrap());
+            assert!(Cycle::parse("0", Some(interval)).is_err());
+            assert!(Cycle::parse(&last.to_string(), Some(interval)).is_ok());
+            assert!(Cycle::parse(&(last + 1).to_string(), Some(interval)).is_err());
+        }
+        for interval in ["59", "43201"] {
+            assert!(Cycle::parse("1", Some(interval)).is_err());
+        }
+    }
+
+    #[test]
     fn silence_preserves_the_cursor_and_stops_after_twelve_hours() {
         let first = Cycle::parse("1", None).unwrap();
         assert_eq!(first.duration().as_secs(), 55 * 60);
+        assert_eq!(first.checkpoint("logo", 3, false).unwrap_err().exit(), 6);
         assert_eq!(
-            first.checkpoint("logo", 3),
+            first.checkpoint("logo", 3, true).unwrap(),
             serde_json::json!({
                 "watch": "waiting", "id": "logo", "after": 3, "cycle": 1,
                 "interval_seconds": 3300, "next_cycle": 2
@@ -254,11 +318,14 @@ mod tests {
         );
         let last = Cycle::parse("14", None).unwrap();
         assert_eq!(last.duration().as_secs(), 5 * 60);
-        assert_eq!(last.checkpoint("logo", 3)["watch"], "expired");
+        assert_eq!(
+            last.checkpoint("logo", 3, true).unwrap()["watch"],
+            "expired"
+        );
         assert!(Cycle::parse("15", None).is_err());
         let exact = Cycle::parse("24", Some("1800")).unwrap();
         assert_eq!(
-            exact.checkpoint("q", 0)["next_cycle"],
+            exact.checkpoint("q", 0, true).unwrap()["next_cycle"],
             serde_json::Value::Null
         );
         assert!(Cycle::parse("25", Some("1800")).is_err());
@@ -328,6 +395,14 @@ mod tests {
             }
             assert_eq!(events, expected);
         }
+    }
+
+    #[test]
+    fn the_closed_event_is_kept_aside() {
+        let mut events = Events::default();
+        let wire = b"id: 1\ndata: {}\n\nevent: other\ndata: x\n\nevent: closed\ndata: {\"closure\":\r\ndata: {}}\n\n";
+        assert_eq!(events.push(wire).unwrap(), [("1".into(), "{}".into())]);
+        assert_eq!(events.closed.as_deref(), Some("{\"closure\":\n{}}"));
     }
 
     #[test]
