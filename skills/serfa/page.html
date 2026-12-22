@@ -6,7 +6,7 @@
 <title>serfa</title>
 <!-- Generic serfa answer page: builds a form from the question schema. Copied as is; never edited per question. -->
 <style>
-  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #1e8449; }
+  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #1e8449; --wait: #b7791f; --wait-bg: #fdf3e1; }
   * { box-sizing: border-box; }
   body { font: 15px/1.5 -apple-system, system-ui, sans-serif; color: var(--fg); max-width: 680px; margin: 40px auto; padding: 0 20px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
@@ -24,6 +24,11 @@
   .msg { margin-top: 14px; padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; }
   .msg.bad { background: #fdecea; color: var(--bad); }
   .msg.ok { background: #e9f7ef; color: var(--ok); }
+  .msg.wait { background: var(--wait-bg); color: var(--wait); }
+  .closed { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 0 0 24px; }
+  .closed .state { display: inline-block; color: var(--wait); background: var(--wait-bg); border-radius: 999px; padding: 2px 10px; font-weight: 600; }
+  .closed blockquote { margin: 10px 0 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; }
+  .closed p { margin: 10px 0 0; }
   hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
   .answer { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
   .answer pre { margin: 6px 0 0; font-size: 13px; white-space: pre-wrap; }
@@ -138,10 +143,14 @@ async function showForm(id, confirmation) {
       send.disabled = false;
       return;
     }
-    msg.className = out.valid ? 'msg ok' : 'msg bad';
-    msg.textContent = out.valid ? 'Réponse enregistrée.' : 'Réponse enregistrée, mais non conforme au schéma :\n'
-      + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n');
-    if (out.valid === true && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
+    // An answer to a closed question is kept, late: nobody is told (contract v5).
+    const late = out.late === true;
+    msg.className = !out.valid ? 'msg bad' : late ? 'msg wait' : 'msg ok';
+    msg.textContent = out.valid
+      ? (late ? 'Réponse enregistrée, mais tardive : personne n’est prévenu.' : 'Réponse enregistrée.')
+      : `Réponse enregistrée, mais ${late ? 'tardive et ' : ''}non conforme au schéma :\n`
+        + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n');
+    if (out.valid === true && !late && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
     form.replaceWith(msg);
     const retry = el('button', { type: 'button', textContent: 'Actualiser l’historique' });
     async function refreshHistory() {
@@ -158,13 +167,25 @@ async function showForm(id, confirmation) {
     el('h1', { textContent: s.title || q.id }),
     el('div', { className: 'muted', textContent: `${q.id} · créée le ${fmt(q.created_at)}` }),
     s.description ? el('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
+    ...(q.closure ? [closedBanner(q.closure)] : []),
     ...(action ? [el('p', { textContent: 'Action à autoriser dans le chat : ' + action })] : []),
     ...(confirmation ? [confirmation] : []), form, el('hr'),
     el('h2', { textContent: `Réponses (${q.answers.length})` }),
     ...q.answers.slice().reverse().map(a => el('div', { className: 'answer' },
-      el('div', { className: 'muted', textContent: fmt(a.created_at) + (a.valid === false ? ' · non conforme' : '') }),
+      el('div', { className: 'muted', textContent: fmt(a.created_at) + (a.valid === false ? ' · non conforme' : '') + (a.late ? ' · tardive' : '') }),
       a.answer !== undefined ? el('pre', { textContent: JSON.stringify(a.answer, null, 2) }) : null,
       a.comment ? el('div', { textContent: a.comment }) : null)));
+}
+
+// A closed question (contract v5): cancelled, or superseded by another one, linked to its page.
+// The person can still answer here; the answer is kept, late.
+function closedBanner(c) {
+  const by = c.reason === 'superseded' && c.superseded_by;
+  return el('div', { className: 'closed', role: 'alert' },
+    el('span', { className: 'state' }, ...(by ? ['Remplacée par ', el('b', { textContent: by })] : ['Annulée'])),
+    c.comment ? el('blockquote', { textContent: c.comment }) : null,
+    by ? el('p', {}, el('a', { href: `/questions/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` })) : null,
+    el('p', { className: 'muted', textContent: 'Une réponse envoyée maintenant est gardée, marquée en retard ; personne n’est prévenu.' }));
 }
 
 // Each reader returns the field's value, or undefined when left empty.
