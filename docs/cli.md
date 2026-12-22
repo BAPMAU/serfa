@@ -108,6 +108,7 @@ serfa --help | --version
 | `show <id>` | Show a question, its schema, and its answers | `GET /questions/{id}` | `0` |
 | `answer <id> [<json> \| -] [--comment TEXT]` | Submit an answer | `POST /questions/{id}/answers` | `0`, even when stored with `valid: false` |
 | `ask <id> --schema <file \| -> [--page <file>]` | Create a question and optionally upload its page | `POST /questions`, then `PUT /questions/{id}/page` | `0` |
+| `watch <id> [--after N] --cycle C [--interval-seconds S] --json` | Wait for one answer or a checkpoint | `GET /questions/{id}/events` | `0` on either outcome |
 | `watch <id> [--after N]` | Follow answers until interrupted | `GET /questions/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C` |
 | `publish <id> <page.html> [<asset>…]` | Publish or replace a standalone page | `PUT /pages/{id}` | `0` |
 | `pages [<prefix>]` | List standalone pages | `GET /pages` | `0` |
@@ -247,12 +248,40 @@ breaks in comments are shown as `\u{a}` to keep each answer on one line.
 ```
 
 With `--json`, prints one answer object per line, equivalent to the SSE
-`data`. Multiple data lines are folded into one line of JSON. The skill
-uses `serfa watch <id> --after <N> --json` in a `Monitor` with or without
-MCP. To wait for one answer only, use
+`data`. Multiple data lines are folded into one line of JSON. To wait for one answer only, use
 `serfa watch <id> --after <N> --json | head -n 1`. The command monitors
 standard output and exits silently with `0` as soon as the reader
 disconnects, even before the next answer arrives.
+
+### Bounded waits for agents
+
+```sh
+serfa watch q1 --after 0 --cycle 1 --json
+```
+
+With `--cycle`, the first unread answer ends the command immediately.
+It has the same shape as in the continuous stream. Read `serfa show q1 --json`
+to catch up if several answers arrived together. Silence produces one
+local checkpoint and ends the command. No answer is stored.
+
+```json
+{"watch":"waiting","id":"q1","after":0,"cycle":1,"interval_seconds":3300,"next_cycle":2}
+```
+
+The host must deliver this line to the agent. If still waiting, run the
+command again with `--cycle 2`, keeping the cursor and interval unchanged.
+Only advance `--after` for answers actually read. A shell loop that hides
+checkpoints from the agent cannot refresh model context.
+
+The default leaves five minutes before an assumed one-hour cache expiry.
+Set `--interval-seconds` (60 to 43200) below the shorter of the cache
+lifetime and host timeout. Cache reuse depends on the provider. Each
+wake-up can cost a model turn. Cycles start at 1 and cover 12 hours of
+silence (13 × 55 minutes and a final 5 minutes by default). The last
+timeout emits `"watch":"expired"` and `"next_cycle":null`. Check for a
+late answer once, then stop. The question stays open. The CLI derives
+the budget from the arguments. Time between calls and repeated cycles
+do not count toward it. Invalid cycles or missing `--json` give exit `2`.
 
 ### Standalone pages (#75)
 
@@ -498,7 +527,8 @@ send? [Y/n]
 
 - **Text** is the default for people. Colors are used only on a terminal
   when `NO_COLOR` is unset.
-- **`--json`** writes only the contract objects to standard output.
+- **`--json`** writes JSON objects or arrays to standard output, including
+  local checkpoints when `watch --cycle` times out.
   Scripts should use this mode, since the text format may change.
 - **Errors** go to standard error. With `--json`, they follow the
   [error contract](errors.md) (#11):

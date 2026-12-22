@@ -716,6 +716,40 @@ async fn watch() {
         all
     };
 
+    // A cycle replays just the first unread answer, then releases the agent.
+    let cycle = Running::start(
+        srv.dir.path(),
+        args(&["watch", "logo", "--after", "1", "--cycle", "2", "--json"]),
+    );
+    let answer: Value = serde_json::from_str(&cycle.line()).unwrap();
+    assert_eq!(answer["answer"]["color"], "pink");
+    assert_eq!(cycle.end(), (0, String::new()));
+
+    // 13 x 3323 s leaves one second in the half-day budget.
+    let last = Running::start(
+        srv.dir.path(),
+        args(&[
+            "watch",
+            "logo",
+            "--after",
+            "2",
+            "--cycle",
+            "14",
+            "--interval-seconds",
+            "3323",
+            "--json",
+        ]),
+    );
+    let event: Value = serde_json::from_str(&last.line()).unwrap();
+    assert_eq!(
+        event,
+        serde_json::json!({
+            "watch": "expired", "id": "logo", "after": 2, "cycle": 14,
+            "interval_seconds": 3323, "next_cycle": null
+        })
+    );
+    assert_eq!(last.end(), (0, String::new()));
+
     // The answers already there after the first N, then each new one.
     let watch = Running::start(srv.dir.path(), args(&["watch", "logo", "--after", "1"]));
     let line = watch.line();
