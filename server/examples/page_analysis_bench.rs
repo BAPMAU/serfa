@@ -53,4 +53,21 @@ fn main() {
         reopened.push_str("<div>x</div>");
     }
     time("reopened formatting", &reopened);
+    // Each <p>x reopens all k formatting elements, about 1,000 times k
+    // nodes per 4 KiB: the node cap must hold after each tag.
+    let names = [
+        "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u",
+    ];
+    let mut reopening = String::from("<template><div>");
+    for (i, name) in names.iter().cycle().take(8000).enumerate() {
+        reopening.push_str(&format!("<{name} a={i}>"));
+    }
+    reopening.push_str("</div>");
+    while reopening.len() <= mib - 4 {
+        reopening.push_str("<p>x");
+    }
+    time(
+        "8,000 formatting elements reopened by each <p>x",
+        &reopening,
+    );
 }

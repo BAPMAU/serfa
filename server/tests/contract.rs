@@ -5283,16 +5283,19 @@ async fn standalone_page_requires_content_in_the_first_mib() {
 }
 
 /// A page over the limit is too large whatever it holds: the size check
-/// comes before the blank-page analysis, which reads only the first MiB.
-/// A blank page of exactly 1 MiB is still analyzed.
+/// comes before the UTF-8 check and the blank-page analysis, which reads
+/// only the first MiB. A blank page of exactly 1 MiB is still analyzed.
 #[tokio::test]
 async fn a_page_over_the_limit_is_too_large_even_if_blank() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
     create(&srv, "q").await;
+    let mut invalid = vec![0xff];
+    invalid.resize((1 << 20) + 1, b' ');
     for html in [
-        " ".repeat((1 << 20) + 1),
-        format!("<!--{}", " ".repeat(1 << 20)),
+        " ".repeat((1 << 20) + 1).into_bytes(),
+        format!("<!--{}", " ".repeat(1 << 20)).into_bytes(),
+        invalid,
     ] {
         let res = srv
             .http

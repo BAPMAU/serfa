@@ -280,15 +280,17 @@ async fn set_page(
         Ok(b) => b,
         Err(e) => return body_error(e),
     };
+    // A page over the limit is refused for its size, whatever it holds.
+    if body.len() > serfa_core::MAX_PAGE_BYTES {
+        return ApiError::from(serfa_core::Error::PageTooLarge).into_response();
+    }
     let Ok(html) = std::str::from_utf8(&body) else {
         return ApiError::new(Code::RequestInvalid, "page is not UTF-8").into_response();
     };
     let html = html.to_owned();
     let url = page_link(host(&headers), &app.token, &id);
-    // A page over the limit is refused for its size, whatever it holds.
-    let checked = !html.is_empty() && html.len() <= serfa_core::MAX_PAGE_BYTES;
     match blocking(&app.serfa, move |s| {
-        if checked && shows_nothing(&html) {
+        if !html.is_empty() && shows_nothing(&html) {
             return Ok(false);
         }
         s.set_page(&id, &html).map(|()| true)
@@ -313,35 +315,89 @@ pub const BLANK_PAGE: &str = "page shows nothing: its body is empty once parsed;
 /// content. Past [`ANALYSIS_BUDGET`] or [`ANALYSIS_NODES`] without it, the
 /// page is let through: it could not be shown blank.
 pub fn shows_nothing(html: &str) -> bool {
-    use html5ever::tendril::TendrilSink;
+    analyze(html).0
+}
+
+/// The verdict of [`shows_nothing`], and how many nodes the analysis built.
+fn analyze(html: &str) -> (bool, usize) {
+    use html5ever::TokenizerResult;
+    use html5ever::tokenizer::{BufferQueue, Tokenizer};
 
     let started = std::time::Instant::now();
     let end = html.floor_char_boundary(serfa_core::MAX_PAGE_BYTES);
     let mut rest = html.get(..end).unwrap_or_default();
-    let mut parser = html5ever::parse_document(
-        scraper::HtmlTreeSink::new(scraper::Html::new_document()),
-        Default::default(),
-    );
+    let sink = scraper::HtmlTreeSink::new(scraper::Html::new_document());
+    let builder = html5ever::tree_builder::TreeBuilder::new(sink, Default::default());
+    let tokenizer = Tokenizer::new(Capped(builder), Default::default());
+    let document = || tokenizer.sink.0.sink.0.borrow();
+    let input = BufferQueue::default();
     let mut seen = 0;
     while !rest.is_empty() {
         let cut = rest.floor_char_boundary(ANALYSIS_CHUNK);
         let (chunk, tail) = rest.split_at_checked(cut).unwrap_or((rest, ""));
-        parser.process(chunk.into());
+        input.push_back(chunk.into());
+        // A script end tag suspends the tokenizer too: it goes on, as in
+        // html5ever's own driver, unless the node cap stopped it.
+        while let TokenizerResult::Script(_) = tokenizer.feed(&input) {
+            if document().tree.nodes().len() > ANALYSIS_NODES {
+                break;
+            }
+        }
         rest = tail;
-        let document = parser.tokenizer.sink.sink.0.borrow();
+        let document = document();
         let nodes = document.tree.nodes().len();
         if has_page_content(&document, seen)
             || nodes > ANALYSIS_NODES
             || started.elapsed() > ANALYSIS_BUDGET
         {
-            return false;
+            return (false, nodes);
         }
         seen = nodes;
     }
-    if html.len() > serfa_core::MAX_PAGE_BYTES {
-        return !has_page_content(&parser.tokenizer.sink.sink.0.borrow(), 0);
+    // Up to 1 MiB the prefix is the whole file: finish it at its real end.
+    if html.len() <= serfa_core::MAX_PAGE_BYTES {
+        tokenizer.end();
     }
-    !has_page_content(&parser.finish(), 0)
+    let document = document();
+    (!has_page_content(&document, 0), document.tree.nodes().len())
+}
+
+/// html5ever's tree builder, whose tokenizer stops after a tag once the
+/// document holds more than [`ANALYSIS_NODES`] nodes: a tag, or the text
+/// before it, can reopen every formatting element still listed. Only a
+/// tag may stop the tokenizer; html5ever asserts that text never does,
+/// and no tag is emitted at the end of input.
+struct Capped<H>(html5ever::tree_builder::TreeBuilder<H, scraper::HtmlTreeSink>);
+
+impl<H: Clone> html5ever::tokenizer::TokenSink for Capped<H>
+where
+    scraper::HtmlTreeSink: html5ever::tree_builder::TreeSink<Handle = H>,
+{
+    type Handle = H;
+
+    fn process_token(
+        &self,
+        token: html5ever::tokenizer::Token,
+        line_number: u64,
+    ) -> html5ever::tokenizer::TokenSinkResult<H> {
+        use html5ever::tree_builder::TreeSink;
+
+        let tag = matches!(token, html5ever::tokenizer::Token::TagToken(_));
+        let result = self.0.process_token(token, line_number);
+        if tag && self.0.sink.0.borrow().tree.nodes().len() > ANALYSIS_NODES {
+            return html5ever::tokenizer::TokenSinkResult::Script(self.0.sink.get_document());
+        }
+        result
+    }
+
+    fn end(&self) {
+        self.0.end();
+    }
+
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        self.0
+            .adjusted_current_node_present_but_not_in_html_namespace()
+    }
 }
 
 /// How long the blank-page analysis may run. html5ever takes more than
@@ -1416,6 +1472,23 @@ mod tests {
         received.recv_timeout(limit).ok()
     }
 
+    /// A template page whose `k` formatting elements each `<p>x` reopens,
+    /// up to 1 MiB. Twelve names in turn, distinct attributes.
+    fn reopening(k: usize) -> String {
+        let names = [
+            "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u",
+        ];
+        let mut html = String::from("<template><div>");
+        for (i, name) in names.iter().cycle().take(k).enumerate() {
+            html.push_str(&format!("<{name} a={i}>"));
+        }
+        html.push_str("</div>");
+        while html.len() <= serfa_core::MAX_PAGE_BYTES - 4 {
+            html.push_str("<p>x");
+        }
+        html
+    }
+
     /// One start tag per nesting level: html5ever scans the stack of open
     /// elements on each, about six minutes for 1 MiB in release. Body
     /// content shows in the first element: the analysis stops there, long
@@ -1491,6 +1564,20 @@ mod tests {
             "<template><svg><frameset></frameset></svg></template>"
         ));
         assert!(!shows_nothing("<frameset></frameset>"));
+    }
+
+    /// Formatting elements with distinct names and attributes, closed by
+    /// `</div>`, are all reopened by the text of each `<p>x`: about 1,000
+    /// times their number per 4 KiB chunk. The node cap applies after
+    /// each tag, not each chunk: the analysis stops just past it.
+    #[test]
+    fn page_analysis_caps_nodes_after_each_tag() {
+        let k = 2000;
+        let html = reopening(k);
+        let (blank, nodes) = analyze(&html);
+        assert!(!blank);
+        assert!(nodes > ANALYSIS_NODES, "stopped by its node cap: {nodes}");
+        assert!(nodes <= ANALYSIS_NODES + 2 * k, "{nodes}");
     }
 
     /// The analysis reads its input in chunks: a cut never splits a
