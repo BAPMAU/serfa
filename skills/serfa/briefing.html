@@ -120,7 +120,11 @@
   button { font: 600 15px var(--sans); background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 10px 20px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   #status { font-size: 14px; white-space: pre-wrap; }
-  #status.ok { color: var(--ok); } #status.bad { color: var(--risk); }
+  #status.ok { color: var(--ok); } #status.bad { color: var(--risk); } #status.wait { color: var(--warn); }
+  .closed { background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 8px; padding: 12px 16px; margin: 0 0 18px; }
+  .closed .state { display: inline-block; color: var(--warn); background: var(--warn-soft); border-radius: 999px; padding: 2px 10px; font-weight: 600; }
+  .closed blockquote { margin: 10px 0 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; }
+  .closed p { margin: 10px 0 0; } .closed a { color: var(--accent); } .closed .note { color: var(--muted); font-size: 14px; }
   #fallback { display: none; margin-top: 20px; }
   @media (max-width: 700px) { main { padding-top: 24px; } h1 { font-size: 25px; } }
 </style>
@@ -323,7 +327,29 @@ if (id) fetch(base).then(r => r.json()).then(q => {
     form.before(context);
   }
   document.getElementById('qid').textContent = q.id + (n ? ` · ${n} réponse${n > 1 ? 's' : ''} déjà postée${n > 1 ? 's' : ''} (la dernière compte)` : '');
+  if (q.closure) document.querySelector('h1').after(closedBanner(q.closure));
 }).catch(() => {});
+
+// A closed question (contract v5): cancelled, or superseded by another one, linked to its page.
+// The person can still answer here; the answer is kept, late.
+function closedBanner(c) {
+  const box = Object.assign(document.createElement('div'), { className: 'closed' });
+  box.setAttribute('role', 'alert');
+  const by = c.reason === 'superseded' && c.superseded_by;
+  const state = Object.assign(document.createElement('span'), { className: 'state' });
+  if (by) state.append('Remplacée par ', Object.assign(document.createElement('b'), { textContent: by }));
+  else state.textContent = 'Annulée';
+  box.append(state);
+  if (c.comment) box.append(Object.assign(document.createElement('blockquote'), { textContent: c.comment }));
+  if (by) {
+    const p = document.createElement('p');
+    p.append(Object.assign(document.createElement('a'), { href: `/questions/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` }));
+    box.append(p);
+  }
+  box.append(Object.assign(document.createElement('p'), { className: 'note',
+    textContent: 'Une réponse envoyée maintenant est gardée, marquée en retard ; personne n’est prévenu.' }));
+  return box;
+}
 
 // Rank: ↑ ↓ buttons; the order counts once the human has moved an item.
 form.querySelectorAll('ol.rank').forEach(ol => ol.querySelectorAll('li').forEach(li => {
@@ -451,7 +477,10 @@ async function submit() {
       body: JSON.stringify({ answer: c.answer, comment: c.comment }) }).catch(() => null); // null: serfa unreachable
     if (r) {
       const out = await r.json().catch(() => ({}));
-      if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n'));
+      // An answer to a closed question is kept, late: nobody is told (contract v5).
+      const late = out.late === true;
+      if (r.ok && out.valid === false) return say('bad', `Réponse enregistrée, mais ${late ? 'tardive et ' : ''}non conforme au schéma :\n` + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n'));
+      if (r.ok && late) return say('wait', 'Réponse enregistrée, mais tardive : la question est fermée, personne n’est prévenu.');
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
         authorizationPanel = authorization(submittedAction, questionId, { answer: c.answer, comment: c.comment });
         form.after(authorizationPanel);
