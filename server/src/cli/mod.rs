@@ -26,6 +26,7 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
        serfa link <id> --follows <id,…> [--json]
        serfa watch <id> [--after N] [--json]
+       serfa watch <id> [--after N] --cycle C [--interval-seconds S] --json
        serfa publish <id> <page.html> [<file or directory>…] [--json]
        serfa pages [<prefix>] [--json]
        serfa unpublish <id> [--json]
@@ -93,6 +94,7 @@ pub enum Name {
     Watch {
         id: String,
         after: usize,
+        cycle: Option<watch::Cycle>,
     },
     Publish {
         id: String,
@@ -109,11 +111,13 @@ pub enum Name {
 }
 
 /// The options that go with one command only.
-const COMMAND_OPTIONS: [&str; 7] = [
+const COMMAND_OPTIONS: [&str; 9] = [
     "comment",
     "schema",
     "page",
     "after",
+    "cycle",
+    "interval-seconds",
     "supersedes",
     "follows",
     "superseded-by",
@@ -327,7 +331,15 @@ pub fn parse(
                 Some(Ok(n)) => n,
                 Some(Err(_)) => return usage("--after needs a whole number".into()),
             };
-            Name::Watch { id, after }
+            let cycle = match own.remove("cycle") {
+                None => None,
+                Some(_) if !json => return usage("--cycle requires --json".into()),
+                Some(n) => Some(
+                    watch::Cycle::parse(&n, own.remove("interval-seconds").as_deref())
+                        .map_err(|message| Failure::usage(message).json(json))?,
+                ),
+            };
+            Name::Watch { id, after, cycle }
         }
         Some("ask") => {
             let Some(id) = words.next() else {
@@ -545,7 +557,9 @@ impl Command {
                     &tz,
                 ))
             }
-            Name::Watch { id, after } => watch::run(&client, &id, after, self.json).await,
+            Name::Watch { id, after, cycle } => {
+                watch::run(&client, &id, after, self.json, cycle).await
+            }
             // Printed, never passed to `open`: `ps` shows arguments to every account.
             Name::Dashboard => out(&client.dashboard_link()),
             Name::McpHeaders => out(&client.mcp_headers()),
@@ -1082,6 +1096,7 @@ mod tests {
                 Name::Watch {
                     id: "q".into(),
                     after,
+                    cycle: None,
                 },
                 "127.0.0.1:7777",
                 "/home/me/.serfa/serfa.db",
@@ -1095,6 +1110,12 @@ mod tests {
             "watch q --after -1",
             "watch q --after x",
             "list --after 1",
+            "watch q --cycle 1",
+            "watch q --cycle 0 --json",
+            "watch q --cycle 15 --json",
+            "watch q --interval-seconds 60 --json",
+            "watch q --cycle 1 --interval-seconds 0 --json",
+            "watch q --cycle 1 --interval-seconds x --json",
         ] {
             assert_eq!(parse(args, None), Err(2), "{args}");
         }

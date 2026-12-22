@@ -2161,3 +2161,84 @@ async fn watch_ends_with_the_closure() {
     assert_eq!(closed["closure"]["comment"], "fini");
     assert_eq!(watch.end(), (8, String::new()));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watch_cycle() {
+    let (srv, app) = start_app(|_, app| logo(app)).await;
+    let args = |extra: &[&str]| {
+        let mut all = vec!["--addr".into(), srv.addr.clone(), "--data".into()];
+        all.push(srv.db.display().to_string());
+        all.extend(extra.iter().map(|a| a.to_string()));
+        all
+    };
+    // Two unread answers. Only the first may pass before the pipe closes.
+    let cycle = Running::start(
+        srv.dir.path(),
+        args(&["watch", "logo", "--cycle", "2", "--json"]),
+    );
+    let answer: Value = serde_json::from_str(&cycle.line()).unwrap();
+    assert_eq!(answer["answer"]["color"], "blue");
+    assert_eq!(
+        cycle.lines.recv_timeout(std::time::Duration::from_secs(10)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(cycle.end(), (0, String::new()));
+
+    // 13 x 3323 s leaves one second in the half-day budget.
+    let last = Running::start(
+        srv.dir.path(),
+        args(&[
+            "watch",
+            "logo",
+            "--after",
+            "2",
+            "--cycle",
+            "14",
+            "--interval-seconds",
+            "3323",
+            "--json",
+        ]),
+    );
+    let event: Value = serde_json::from_str(&last.line()).unwrap();
+    assert_eq!(
+        event,
+        serde_json::json!({
+            "watch": "expired", "id": "logo", "after": 2, "cycle": 14,
+            "interval_seconds": 3323, "next_cycle": null
+        })
+    );
+    assert_eq!(last.end(), (0, String::new()));
+
+    // Closed before the cycle starts. Replay all unread answers before
+    // the closure, even when the first one spans several HTTP chunks.
+    app.serfa
+        .add_answer("logo", None, "z".repeat(60000))
+        .unwrap();
+    app.serfa.add_answer("logo", None, "last".into()).unwrap();
+    assert_eq!(
+        exit(
+            &srv.cli(&["close", "logo", "--superseded-by", "older"])
+                .await
+        ),
+        0
+    );
+    app.serfa.add_answer("logo", None, "late".into()).unwrap();
+    let closed = srv
+        .cli(&["watch", "logo", "--after", "2", "--cycle", "3", "--json"])
+        .await;
+    assert_eq!((exit(&closed), stderr(&closed)), (8, String::new()));
+    let lines: Vec<Value> = stdout(&closed)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["comment"], "z".repeat(60000));
+    assert_eq!(lines[1]["comment"], "last");
+    assert_eq!(lines[2]["closure"]["superseded_by"], "older");
+
+    assert_eq!(exit(&srv.cli(&["close", "older"]).await), 0);
+    let cancelled = srv.cli(&["watch", "older", "--cycle", "1", "--json"]).await;
+    assert_eq!((exit(&cancelled), stderr(&cancelled)), (8, String::new()));
+    let line: Value = serde_json::from_str(&stdout(&cancelled)).unwrap();
+    assert_eq!(line["closure"]["reason"], "cancelled");
+}
