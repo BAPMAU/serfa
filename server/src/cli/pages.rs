@@ -263,8 +263,15 @@ fn local_error(path: &Path, why: impl std::fmt::Display) -> Failure {
 fn warn_missing(html: &[u8], paths: &BTreeSet<String>) -> Result<(), Failure> {
     let base = Url::parse("http://127.0.0.1/bundle/index.html")
         .map_err(|e| client::unexpected(&e.to_string()))?;
-    let html = scraper::Html::parse_document(&String::from_utf8_lossy(html));
+    let (html, read) = crate::http::parse_bounded(&String::from_utf8_lossy(html), true, |_| false);
     let mut stderr = std::io::stderr().lock();
+    if !read {
+        return writeln!(
+            stderr,
+            "warning: references not checked: the HTML file is too complex to analyze"
+        )
+        .map_err(Failure::output);
+    }
     for element in html.root_element().descendent_elements() {
         for attribute in ["src", "href"] {
             let Some(reference) = element.attr(attribute).map(str::trim) else {

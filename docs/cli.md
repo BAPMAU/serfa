@@ -373,7 +373,10 @@ into separate files so the body starts within that prefix. The 64 MiB
 bundle limit is unchanged. Missing relative `src` or `href`
 references are reported on standard error. Absolute URLs, paths
 starting with `/` (including `//host/…`), fragment-only references,
-and empty references are excluded from this check.
+and empty references are excluded from this check. The check has the
+time and node bounds of the server's page analysis: past them, `publish`
+reports no reference, says `warning: references not checked: the HTML
+file is too complex to analyze`, and uploads the page anyway.
 
 The link uses the numeric address that provided server proof.
 With `--json`, `publish` returns `url`. Publishing an existing ID
