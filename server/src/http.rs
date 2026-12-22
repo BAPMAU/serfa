@@ -320,18 +320,46 @@ pub fn shows_nothing(html: &str) -> bool {
 
 /// The verdict of [`shows_nothing`], and how many nodes the analysis built.
 fn analyze(html: &str) -> (bool, usize) {
+    let end = html.floor_char_boundary(serfa_core::MAX_PAGE_BYTES);
+    let prefix = html.get(..end).unwrap_or_default();
+    let mut seen = 0;
+    // Up to 1 MiB the prefix is the whole file: finish it at its real end.
+    let (document, read) = parse_bounded(
+        prefix,
+        html.len() <= serfa_core::MAX_PAGE_BYTES,
+        |document| {
+            let shown = has_page_content(document, seen);
+            seen = document.tree.nodes().len();
+            shown
+        },
+    );
+    let nodes = document.tree.nodes().len();
+    (read && !has_page_content(&document, 0), nodes)
+}
+
+/// The document `html` builds, and whether it was read to the end. The
+/// parser reads `html` in chunks of [`ANALYSIS_CHUNK`]: after each, it
+/// stops early, with a partial document, past [`ANALYSIS_BUDGET`] or
+/// [`ANALYSIS_NODES`] (html5ever takes more than linear time on some
+/// pages), or when `stop` says so. `at_end`: `html` ends where the file
+/// does, so a token still open there is finished; otherwise it stays
+/// incomplete.
+pub(crate) fn parse_bounded(
+    html: &str,
+    at_end: bool,
+    mut stop: impl FnMut(&scraper::Html) -> bool,
+) -> (scraper::Html, bool) {
     use html5ever::TokenizerResult;
     use html5ever::tokenizer::{BufferQueue, Tokenizer};
+    use html5ever::tree_builder::TreeSink;
 
     let started = std::time::Instant::now();
-    let end = html.floor_char_boundary(serfa_core::MAX_PAGE_BYTES);
-    let mut rest = html.get(..end).unwrap_or_default();
+    let mut rest = html;
     let sink = scraper::HtmlTreeSink::new(scraper::Html::new_document());
     let builder = html5ever::tree_builder::TreeBuilder::new(sink, Default::default());
     let tokenizer = Tokenizer::new(Capped(builder), Default::default());
     let document = || tokenizer.sink.0.sink.0.borrow();
     let input = BufferQueue::default();
-    let mut seen = 0;
     while !rest.is_empty() {
         let cut = rest.floor_char_boundary(ANALYSIS_CHUNK);
         let (chunk, tail) = rest.split_at_checked(cut).unwrap_or((rest, ""));
@@ -350,21 +378,18 @@ fn analyze(html: &str) -> (bool, usize) {
         }
         rest = tail;
         let document = document();
-        let nodes = document.tree.nodes().len();
-        if has_page_content(&document, seen)
-            || nodes > ANALYSIS_NODES
+        if document.tree.nodes().len() > ANALYSIS_NODES
             || started.elapsed() > ANALYSIS_BUDGET
+            || stop(&document)
         {
-            return (false, nodes);
+            drop(document);
+            return (tokenizer.sink.0.sink.finish(), false);
         }
-        seen = nodes;
     }
-    // Up to 1 MiB the prefix is the whole file: finish it at its real end.
-    if html.len() <= serfa_core::MAX_PAGE_BYTES {
+    if at_end {
         tokenizer.end();
     }
-    let document = document();
-    (!has_page_content(&document, 0), document.tree.nodes().len())
+    (tokenizer.sink.0.sink.finish(), true)
 }
 
 /// html5ever's tree builder, whose tokenizer stops after a tag once the
@@ -405,7 +430,8 @@ where
     }
 }
 
-/// How long the blank-page analysis may run. html5ever takes more than
+/// How long a page analysis may run: the blank-page check of the server,
+/// the reference check of `serfa publish`. html5ever takes more than
 /// linear time on some pages: nested elements, the attributes of one tag,
 /// end tags under deep nesting. About 80 ms for a blank 1 MiB in release.
 const ANALYSIS_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);

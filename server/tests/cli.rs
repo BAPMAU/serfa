@@ -2056,7 +2056,12 @@ async fn publish_does_not_wait_on_a_page_too_costly_to_check() {
         "warning: references not checked: the HTML file is too complex to analyze\n"
     );
     let url = stdout(&published);
-    let served = reqwest::get(url.trim()).await.unwrap().text().await.unwrap();
+    let served = reqwest::get(url.trim())
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert_eq!(served, html);
 }
 
