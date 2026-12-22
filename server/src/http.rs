@@ -283,13 +283,20 @@ async fn set_page(
     let Ok(html) = std::str::from_utf8(&body) else {
         return ApiError::new(Code::RequestInvalid, "page is not UTF-8").into_response();
     };
-    if !html.is_empty() && shows_nothing(html) {
-        return ApiError::new(Code::RequestInvalid, BLANK_PAGE).into_response();
-    }
     let html = html.to_owned();
     let url = page_link(host(&headers), &app.token, &id);
-    match blocking(&app.serfa, move |s| s.set_page(&id, &html)).await {
-        Ok(()) => json(StatusCode::OK, serde_json::json!({ "url": url })),
+    // A page over the limit is refused for its size, whatever it holds.
+    let checked = !html.is_empty() && html.len() <= serfa_core::MAX_PAGE_BYTES;
+    match blocking(&app.serfa, move |s| {
+        if checked && shows_nothing(&html) {
+            return Ok(false);
+        }
+        s.set_page(&id, &html).map(|()| true)
+    })
+    .await
+    {
+        Ok(true) => json(StatusCode::OK, serde_json::json!({ "url": url })),
+        Ok(false) => ApiError::new(Code::RequestInvalid, BLANK_PAGE).into_response(),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -301,38 +308,82 @@ pub const BLANK_PAGE: &str = "page shows nothing: its body is empty once parsed;
 /// holds no element and no text. A frameset has no body and shows its frames.
 /// Above 1 MiB, require confirmed content in that prefix, without finishing
 /// an incomplete token at the cutoff. The remainder is not parsed.
+///
+/// The parser reads the page in chunks and stops at the first confirmed
+/// content. Past [`ANALYSIS_BUDGET`] or [`ANALYSIS_NODES`] without it, the
+/// page is let through: it could not be shown blank.
 pub fn shows_nothing(html: &str) -> bool {
     use html5ever::tendril::TendrilSink;
 
-    if html.len() <= serfa_core::MAX_PAGE_BYTES {
-        return !has_page_content(&scraper::Html::parse_document(html));
-    }
+    let started = std::time::Instant::now();
     let end = html.floor_char_boundary(serfa_core::MAX_PAGE_BYTES);
+    let mut rest = html.get(..end).unwrap_or_default();
     let mut parser = html5ever::parse_document(
         scraper::HtmlTreeSink::new(scraper::Html::new_document()),
         Default::default(),
     );
-    parser.process(html.get(..end).unwrap_or_default().into());
-    !has_page_content(&parser.tokenizer.sink.sink.0.borrow())
+    let mut seen = 0;
+    while !rest.is_empty() {
+        let cut = rest.floor_char_boundary(ANALYSIS_CHUNK);
+        let (chunk, tail) = rest.split_at_checked(cut).unwrap_or((rest, ""));
+        parser.process(chunk.into());
+        rest = tail;
+        let document = parser.tokenizer.sink.sink.0.borrow();
+        let nodes = document.tree.nodes().len();
+        if has_page_content(&document, seen)
+            || nodes > ANALYSIS_NODES
+            || started.elapsed() > ANALYSIS_BUDGET
+        {
+            return false;
+        }
+        seen = nodes;
+    }
+    if html.len() > serfa_core::MAX_PAGE_BYTES {
+        return !has_page_content(&parser.tokenizer.sink.sink.0.borrow(), 0);
+    }
+    !has_page_content(&parser.finish(), 0)
 }
 
-fn has_page_content(html: &scraper::Html) -> bool {
-    // An unfinished document can still have no <html> element (for example,
-    // a long leading comment). Html::root_element would panic in that case.
-    html.tree
-        .root()
-        .children()
-        .filter_map(scraper::ElementRef::wrap)
-        .flat_map(|root| root.child_elements())
-        .any(|element| match element.value().name() {
-            "frameset" => true,
-            "body" => element.children().any(|node| match node.value() {
-                scraper::Node::Element(_) => true,
-                scraper::Node::Text(text) => !text.trim().is_empty(),
-                _ => false,
-            }),
+/// How long the blank-page analysis may run. html5ever takes more than
+/// linear time on some pages: nested elements, the attributes of one tag,
+/// end tags under deep nesting. About 80 ms for a blank 1 MiB in release.
+const ANALYSIS_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How many nodes the analysis may build: reopened formatting elements
+/// multiply them. A blank 1 MiB of comments and spaces builds about
+/// 260,000.
+const ANALYSIS_NODES: usize = 1 << 19;
+
+/// What the analysis parses between two looks at the document.
+const ANALYSIS_CHUNK: usize = 4 << 10;
+
+/// Whether a node built after the first `skip` shows something: an element
+/// or text in the body, or a frameset. A page only adds nodes, so a later
+/// look skips those already seen; text appended to a seen node waits for
+/// the final look, which skips none.
+fn has_page_content(html: &scraper::Html, skip: usize) -> bool {
+    use scraper::{ElementRef, Node};
+
+    // The root element: an element right under the document. An unfinished
+    // document can still have none (for example, a long leading comment).
+    let root = |element: ElementRef| element.parent().is_some_and(|d| d.parent().is_none());
+    let nodes = html.tree.nodes();
+    let new = nodes.len().saturating_sub(skip);
+    nodes.rev().take(new).any(|node| {
+        let Some(parent) = node.parent().and_then(ElementRef::wrap) else {
+            return false;
+        };
+        let in_body = || {
+            parent.value().name() == "body"
+                && parent.parent().and_then(ElementRef::wrap).is_some_and(root)
+        };
+        match node.value() {
+            Node::Element(e) if e.name() == "frameset" => root(parent),
+            Node::Element(_) => in_body(),
+            Node::Text(text) => in_body() && !text.trim().is_empty(),
             _ => false,
-        })
+        }
+    })
 }
 
 /// What an id path segment keeps as is: RFC 3986 unreserved characters.
@@ -1367,11 +1418,12 @@ mod tests {
 
     /// One start tag per nesting level: html5ever scans the stack of open
     /// elements on each, about six minutes for 1 MiB in release. Body
-    /// content shows in the first element: the analysis stops there.
+    /// content shows in the first element: the analysis stops there, long
+    /// before its budget.
     #[test]
     fn nested_elements_are_analyzed_in_bounded_time() {
         let html = "<div>".repeat(serfa_core::MAX_PAGE_BYTES / 5);
-        let verdict = analyzed_within(Duration::from_secs(10), html);
+        let verdict = analyzed_within(ANALYSIS_BUDGET / 2, html);
         assert_eq!(verdict, Some(false));
     }
 
@@ -1389,17 +1441,56 @@ mod tests {
             attributes.push_str(&format!(" a{i}"));
         }
         for (name, html) in [
-            ("template nesting", format!("<template>{}", "<div>".repeat(mib / 5 - 2))),
+            (
+                "template nesting",
+                format!("<template>{}", "<div>".repeat(mib / 5 - 2)),
+            ),
             ("attributes", attributes),
             (
                 "end tags",
-                format!("<template>{}{}", "<span>".repeat(500), "</x>".repeat((mib - 3010) / 4)),
+                format!(
+                    "<template>{}{}",
+                    "<span>".repeat(500),
+                    "</x>".repeat((mib - 3010) / 4)
+                ),
             ),
         ] {
             assert!(html.len() <= mib, "{name}");
             let verdict = analyzed_within(Duration::from_secs(10), html);
             assert_eq!(verdict, Some(false), "{name}");
         }
+    }
+
+    /// Formatting elements a template reopens in each new block: nodes
+    /// multiply (2 GB in 2 s in release). The analysis stops at its node
+    /// cap, well before its time budget. A blank body of comments and
+    /// spaces stays below that cap.
+    #[test]
+    fn page_analysis_caps_the_nodes_it_builds() {
+        let mib = serfa_core::MAX_PAGE_BYTES;
+        let mut reopened = String::from("<template><div>");
+        for i in 0..200 {
+            reopened.push_str(&format!("<b a={i}>"));
+        }
+        reopened.push_str("</div>");
+        while reopened.len() < mib - 16 {
+            reopened.push_str("<div>x</div>");
+        }
+        let started = std::time::Instant::now();
+        assert!(!shows_nothing(&reopened));
+        assert!(started.elapsed() < ANALYSIS_BUDGET);
+        let comments = format!("<body>{}", " <!---->".repeat(mib / 8 - 1));
+        assert!(shows_nothing(&comments));
+    }
+
+    /// A frameset shows only as a child of the root element: one an SVG
+    /// builds inside a template shows nothing.
+    #[test]
+    fn page_analysis_counts_only_the_root_frameset() {
+        assert!(shows_nothing(
+            "<template><svg><frameset></frameset></svg></template>"
+        ));
+        assert!(!shows_nothing("<frameset></frameset>"));
     }
 
     /// The analysis reads its input in chunks: a cut never splits a

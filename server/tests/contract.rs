@@ -5284,6 +5284,7 @@ async fn standalone_page_requires_content_in_the_first_mib() {
 
 /// A page over the limit is too large whatever it holds: the size check
 /// comes before the blank-page analysis, which reads only the first MiB.
+/// A blank page of exactly 1 MiB is still analyzed.
 #[tokio::test]
 async fn a_page_over_the_limit_is_too_large_even_if_blank() {
     let dir = tempfile::tempdir().unwrap();
@@ -5304,6 +5305,16 @@ async fn a_page_over_the_limit_is_too_large_even_if_blank() {
         let body: Value = res.json().await.unwrap();
         assert_eq!(body["error"]["code"], "payload_too_large");
     }
+    let res = srv
+        .http
+        .put(format!("{}/questions/q/page", srv.url))
+        .body(" ".repeat(1 << 20))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "request_invalid");
 }
 
 /// The blank-page analysis of `PUT …/page` runs off the async workers:
