@@ -1208,7 +1208,7 @@ fn closure_in(body: &[u8]) -> Result<(Vec<String>, Reason, String), ApiError> {
             }
         }
     }
-    if ids.is_none() && !seen.contains("ids") {
+    if !seen.contains("ids") {
         error = error.detail("/ids", "required");
     }
     let reason = reason_in(reason.as_deref(), by, error.clone());

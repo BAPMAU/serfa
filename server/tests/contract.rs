@@ -4600,6 +4600,21 @@ async fn closing_a_question() {
         );
     }
     assert!(get("v0").await.get("closure").is_none());
+    // Null counts as absent for the optional fields, as over MCP.
+    let (status, q) = post("/questions", json!({"id": "nulls", "schema": {}})).await;
+    assert_eq!(status, 201, "{q}");
+    let (status, closed) = post(
+        "/closures",
+        json!({"ids": ["nulls"], "reason": "cancelled", "superseded_by": null, "comment": null}),
+    )
+    .await;
+    assert_eq!(status, 200, "{closed}");
+    let closure = &closed[0]["closure"];
+    assert_eq!(closure["reason"], "cancelled", "{closed}");
+    assert!(
+        closure.get("superseded_by").is_none() && closure.get("comment").is_none(),
+        "{closed}"
+    );
     for body in [
         json!({"id": "v4", "schema": {}, "follows": "v0"}),
         json!({"id": "v4", "schema": {}, "supersedes": [1]}),
@@ -4646,10 +4661,23 @@ async fn closing_a_question() {
         json!({"follows": ["v2"]}),
         json!({"follows": []}),
         json!({"x": 1}),
+        json!({"follows": ["v0"], "x": 1}),
     ] {
         let (status, e) = post("/questions/v2/links", body.clone()).await;
         assert_eq!(status, 400, "{body}: {e}");
     }
+    // A member sent twice is refused, not the last one kept.
+    let res = srv
+        .http
+        .post(url("/questions/v2/links"))
+        .header("content-type", "application/json")
+        .body(r#"{"follows":["v0"],"follows":["other"]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 400);
+    let e: Value = res.json().await.unwrap();
+    assert_eq!(e["error"]["details"][0]["path"], "/follows", "{e}");
 
     // The same over MCP.
     let client = srv.mcp(Some(&srv.token)).await;
