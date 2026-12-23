@@ -188,10 +188,13 @@ impl serfa_core::Store for Unavailable {
     fn insert_question(&self, _: &Question, _: &Links, _: &Closure) -> serfa_core::Result<()> {
         Err(self.0.clone())
     }
-    fn append_answer(&self, _: &str, _: &Answer) -> serfa_core::Result<bool> {
+    fn append_answer(&self, _: &str, _: &Answer) -> serfa_core::Result<()> {
         Err(self.0.clone())
     }
     fn close(&self, _: &[String], _: &Closure) -> serfa_core::Result<()> {
+        Err(self.0.clone())
+    }
+    fn reopen(&self, _: &[String], _: &Timestamp) -> serfa_core::Result<()> {
         Err(self.0.clone())
     }
     fn follow(&self, _: &str, _: &[String]) -> serfa_core::Result<()> {
@@ -250,6 +253,9 @@ pub struct QuestionView {
     /// Absent when the question has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     links: Vec<LinkView>,
+    /// Absent when the question never reopened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reopened_at: Option<String>,
     /// Only `GET /questions` sets it: the page link, `null` without a page.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_url: Option<Option<String>>,
@@ -266,9 +272,6 @@ pub struct AnswerView {
     errors: Vec<ErrorView>,
     created_at: String,
     provenance: &'static str,
-    /// Present, and `true`, only for an answer stored after the closure.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    late: bool,
 }
 
 /// How a question was closed: in its view, and in the `closed` event of
@@ -308,6 +311,7 @@ impl From<Question> for QuestionView {
             answers: q.answers.into_iter().map(AnswerView::from).collect(),
             closure: q.closure.map(ClosureView::from),
             links: q.links.into_iter().map(LinkView::from).collect(),
+            reopened_at: q.reopened_at.map(|at| at.0),
             page_url: None,
         }
     }
@@ -355,7 +359,6 @@ impl From<Answer> for AnswerView {
                 .collect(),
             created_at: a.created_at.0,
             provenance: a.provenance.as_str(),
-            late: a.late,
         }
     }
 }
@@ -375,5 +378,16 @@ mod tests {
         let r: serfa_core::Result<()> = super::blocking(&app.serfa, |_| panic!("boom")).await;
         assert!(matches!(r, Err(serfa_core::Error::Store(_))), "{r:?}");
         assert!(super::blocking(&app.serfa, |s| s.list()).await.is_ok());
+    }
+
+    /// The store of a degraded serfa reopens nothing and says so. Over HTTP
+    /// `refuse_all` answers first, and would hide a store that says yes.
+    #[test]
+    fn a_degraded_serfa_reopens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("serfa.db");
+        std::fs::write(&base, "not a database").unwrap();
+        let r = super::App::open(&base).serfa.reopen(&["x".into()]);
+        assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
     }
 }

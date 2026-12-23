@@ -2074,10 +2074,10 @@ async fn publish_does_not_wait_on_a_page_too_costly_to_check() {
     assert_eq!(served, html);
 }
 
-/// `ask --supersedes --follows`, `close` and `link` (contract v5), and an
-/// answer to a closed question, kept late.
+/// `ask --supersedes --follows`, `close`, `link` and `reopen` (contract
+/// v5), and an answer to a closed question.
 #[tokio::test]
-async fn close_link_and_a_late_answer() {
+async fn close_link_and_reopen() {
     let srv = start(|_, app| logo(app)).await;
     let o = srv
         .cli_with(
@@ -2106,7 +2106,7 @@ async fn close_link_and_a_late_answer() {
         "{shown}"
     );
 
-    // Several at once; once closed, closed for good (5).
+    // Several at once; closed already (5).
     let o = srv
         .cli(&["close", "older", "--comment", "plus\nutile"])
         .await;
@@ -2146,13 +2146,34 @@ async fn close_link_and_a_late_answer() {
     let o = srv.cli(&["link", "v2", "--follows", "nope"]).await;
     assert_eq!(exit(&o), 3);
 
-    // A late answer: stored, said on the standard error, 0.
-    let o = srv.cli(&["answer", "logo", "--comment", "too late"]).await;
-    assert_eq!(exit(&o), 0, "{}", stderr(&o));
-    assert!(stdout(&o).contains("  valid  late\n"), "{}", stdout(&o));
-    assert!(stderr(&o).contains("logo is closed"), "{}", stderr(&o));
-    let o = srv.cli(&["answer", "v2", "--comment", "on time"]).await;
+    // An answer to a closed question is one more answer.
+    let o = srv.cli(&["answer", "logo", "--comment", "after"]).await;
     assert_eq!((exit(&o), stderr(&o)), (0, String::new()));
+    assert!(stdout(&o).contains("  valid\n"), "{}", stdout(&o));
+
+    // Reopened, all or none: its link stays, its closure goes.
+    let o = srv.cli(&["reopen", "logo", "v2"]).await;
+    assert_eq!(exit(&o), 5, "{}", stderr(&o));
+    assert!(stderr(&o).contains("open already"), "{}", stderr(&o));
+    let o = srv.cli(&["reopen", "logo", "older"]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "reopened logo\nreopened older\n");
+    let o = srv.cli(&["show", "logo"]).await;
+    let shown = stdout(&o);
+    assert!(
+        shown.contains("\nReopened ") && !shown.contains("Closed "),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\n\nLinks\n  superseded_by   v2   open"),
+        "{shown}"
+    );
+    assert_eq!(exit(&srv.cli(&["reopen", "nope"]).await), 3);
+    assert_eq!(exit(&srv.cli(&["close", "older"]).await), 0);
+    let o = srv.cli(&["reopen", "older", "--json"]).await;
+    let reopened: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(reopened[0]["id"], "older");
+    assert!(reopened[0]["reopened_at"].is_string(), "{reopened}");
 
     let o = srv
         .cli(&["close", "v2", "--superseded-by", "logo", "--json"])
@@ -2161,8 +2182,7 @@ async fn close_link_and_a_late_answer() {
     assert_eq!(closed[0]["closure"]["superseded_by"], "logo");
 }
 
-/// The closure ends `serfa watch` with 8, its line last; a late answer
-/// never shows.
+/// The closure ends `serfa watch` with 8, its line last.
 #[tokio::test(flavor = "multi_thread")]
 async fn watch_ends_with_the_closure() {
     let (srv, app) = start_app(|_, app| logo(app)).await;
@@ -2190,10 +2210,10 @@ async fn watch_ends_with_the_closure() {
     );
     assert_eq!(watch.end(), (8, String::new()));
 
-    // Closed already: the answers before the closure, then its line.
-    app.serfa.add_answer("logo", None, "late".into()).unwrap();
+    // Closed already: every answer, then the closure's line.
+    app.serfa.add_answer("logo", None, "after".into()).unwrap();
     let watch = Running::start(srv.dir.path(), args(&["watch", "logo", "--json"]));
-    for _ in 0..2 {
+    for _ in 0..3 {
         let answer: Value = serde_json::from_str(&watch.line()).unwrap();
         assert!(answer.get("valid").is_some(), "{answer}");
     }
@@ -2262,7 +2282,7 @@ async fn watch_cycle() {
         ),
         0
     );
-    app.serfa.add_answer("logo", None, "late".into()).unwrap();
+    app.serfa.add_answer("logo", None, "after".into()).unwrap();
     let closed = srv
         .cli(&["watch", "logo", "--after", "2", "--cycle", "3", "--json"])
         .await;
@@ -2271,10 +2291,11 @@ async fn watch_cycle() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 4);
     assert_eq!(lines[0]["comment"], "z".repeat(60000));
     assert_eq!(lines[1]["comment"], "last");
-    assert_eq!(lines[2]["closure"]["superseded_by"], "older");
+    assert_eq!(lines[2]["comment"], "after");
+    assert_eq!(lines[3]["closure"]["superseded_by"], "older");
 
     assert_eq!(exit(&srv.cli(&["close", "older"]).await), 0);
     let cancelled = srv.cli(&["watch", "older", "--cycle", "1", "--json"]).await;

@@ -215,10 +215,10 @@ to read the JSON from standard input. Add `--comment` to explain it.
 To change a question's schema, create a question with a new ID. With
 `serfa ask <new-id> --schema <file> --supersedes <id>`, it also closes the
 old one. Use `serfa close <id>` to cancel a question nobody needs answered, and
-`serfa link <id> --follows <id>` to connect related questions. A closure is
-final: the question stays readable, and an answer sent afterwards is kept
-with `late: true` but wakes no waiting workflow. See
-[contract v5](docs/contract-v5.md).
+`serfa link <id> --follows <id>` to connect related questions. A closed
+question stays readable and still takes answers, but no workflow waits for
+them. `serfa reopen <id>` reopens it: start `serfa watch` again to receive
+its answers. See [contract v5](docs/contract-v5.md).
 
 ### Read an answer
 
@@ -231,8 +231,6 @@ Check these fields before using an answer in a workflow.
   client with your token, such as the CLI, or `unknown` for an answer that
   predates the field. It identifies neither the author nor whether a person
   answered. See [answer provenance](docs/contract-v4.md#answer-provenance-17).
-- **`late`** is present, and `true`, only on an answer sent after the
-  question closed.
 
 See the [CLI reference](docs/cli.md) for commands, formats, and exit codes.
 
@@ -298,7 +296,7 @@ If you installed the Go prototype, see the
 - [CLI reference](docs/cli.md)
 - [Question, dashboard, HTTP, and MCP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
-- [Closing and linking questions contract](docs/contract-v5.md)
+- [Closing, reopening, and linking questions contract](docs/contract-v5.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

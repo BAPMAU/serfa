@@ -59,6 +59,10 @@ pub fn router(app: App) -> Router {
             "/closures",
             post(close).layer(DefaultBodyLimit::max(MAX_ANSWER_BODY)),
         )
+        .route(
+            "/reopenings",
+            post(reopen).layer(DefaultBodyLimit::max(MAX_ANSWER_BODY)),
+        )
         .route("/questions/{id}/page", get(page).put(set_page))
         .route("/questions/{id}/events", get(events))
         .route("/pages", get(crate::pages::list))
@@ -220,13 +224,37 @@ async fn close(
     }
 }
 
+/// `{"ids": [...]}`: reopens every question of `ids`, or none. The token or
+/// the dashboard key, as to close.
+async fn reopen(State(app): State<App>, body: Result<Bytes, BytesRejection>) -> Response {
+    let body = match body {
+        Ok(b) => b,
+        Err(e) => return body_error(e),
+    };
+    let ids = match only_ids(&body, "ids", "invalid reopening") {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let reopening = ids.clone();
+    match blocking(&app.serfa, move |s| s.reopen(&reopening)).await {
+        Ok(at) => {
+            let reopened: Vec<_> = ids
+                .into_iter()
+                .map(|id| serde_json::json!({"id": id, "reopened_at": at.0}))
+                .collect();
+            json(StatusCode::OK, reopened)
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
 /// `{"follows": [...]}`: the question follows each of them. Bearer only.
 async fn link(State(app): State<App>, Id(id): Id, body: Result<Bytes, BytesRejection>) -> Response {
     let body = match body {
         Ok(b) => b,
         Err(e) => return body_error(e),
     };
-    let follows = match follows_in(&body) {
+    let follows = match only_ids(&body, "follows", "invalid links") {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -589,8 +617,7 @@ enum Phase {
 /// Subscribe before reading history. A wake (including receiver lag) means
 /// read again from the last emitted position; it never carries the answer.
 /// Ends when a restore replaced the base: positions would no longer match.
-/// Ends too once the question is closed, after a `closed` event: its late
-/// answers wake nobody.
+/// Ends too once the question is closed, after a `closed` event.
 fn answer_stream(
     subscription: Subscription,
     history: Vec<Answer>,
@@ -812,8 +839,8 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 ///
 /// The dashboard page at `/` opens without anything: it holds no data. It
 /// sends the dashboard key as `Authorization: Bearer`, which opens
-/// `GET /questions` and `POST /closures` only. `GET /proof` opens without
-/// anything too: a client calls it before it sends the token.
+/// `GET /questions`, `POST /closures` and `POST /reopenings` only.
+/// `GET /proof` opens without anything too: a client calls it before it sends the token.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method(), req.uri().path());
     if method == Method::GET && (path == "/" || path == "/proof")
@@ -822,7 +849,7 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
         return next.run(req).await;
     }
     let dashboard_route = method == Method::GET && path == "/questions"
-        || method == Method::POST && path == "/closures";
+        || method == Method::POST && matches!(path, "/closures" | "/reopenings");
     let dashboard = crate::token::dashboard_key(&token);
     let bearers: Vec<&str> = header_values(req.headers(), header::AUTHORIZATION)
         .filter_map(|v| v.split_once(' '))
@@ -916,7 +943,7 @@ pub struct Relayed {
 
 /// The transition page of a page link: for an open question, [`relay`];
 /// for a closed one, a banner that says so and lets the human choose:
-/// open the question that replaces it, or answer anyway (a late answer).
+/// open the question that replaces it, or answer anyway.
 /// The cookie is set either way.
 async fn transition(app: &App, id: String, path: &str, relayed: Relayed) -> Response {
     let Relayed { raw_id, key } = relayed;
@@ -973,7 +1000,7 @@ fn banner(
 ) -> String {
     let (state, open) = match &successor {
         Some((by, link)) => (
-            format!("Remplacée par <b>{}</b>", escape(by)),
+            format!("Archivée, remplacée par <b>{}</b>", escape(by)),
             link.as_ref().map(|link| {
                 format!(
                     r#"<a class="go primary" href="{}">Ouvrir {}</a>"#,
@@ -982,7 +1009,7 @@ fn banner(
                 )
             }),
         ),
-        None => ("Annulée".to_owned(), None),
+        None => ("Archivée".to_owned(), None),
     };
     let comment = match closure.comment.as_str() {
         "" => String::new(),
@@ -1006,7 +1033,7 @@ a.go.primary {{ background: var(--accent); color: #fff; border-color: var(--acce
 </style>
 <main><div class="card" role="alert"><h1>{title}</h1><span class="state">{state}</span>{comment}
 <nav>{open}<a class="go" href="{page}">Répondre quand même</a></nav>
-<p class="note">Une réponse envoyée maintenant est gardée, marquée en retard ; personne n’est prévenu.</p></div></main>"#,
+<p class="note">Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.</p></div></main>"#,
         title = escape(title),
         open = open.unwrap_or_default(),
         page = escape(page),
@@ -1357,31 +1384,33 @@ fn closure_in(body: &[u8]) -> Result<(Vec<String>, Reason, String), ApiError> {
     }
 }
 
-/// `{"follows": [...]}`, required, nothing else.
-fn follows_in(body: &[u8]) -> Result<Vec<String>, ApiError> {
+/// `{"<field>": [...]}`, a list of question ids, required, nothing else.
+fn only_ids(body: &[u8], field: &str, invalid: &str) -> Result<Vec<String>, ApiError> {
     let Fields(fields) = serde_json::from_slice(body).map_err(|e| {
         ApiError::new(Code::RequestInvalid, "unreadable body: send a JSON object")
             .detail("", e.to_string())
     })?;
-    let mut error = ApiError::new(Code::RequestInvalid, "invalid links");
-    let mut follows = None;
+    let mut error = ApiError::new(Code::RequestInvalid, invalid);
+    let mut ids = None;
     for (name, value) in fields {
         let path = crate::json::pointer(&name);
-        match name.as_str() {
-            "follows" if follows.is_some() => error = error.detail(path, "field appears twice"),
-            "follows" => match id_list(value.get()) {
-                Ok(v) => follows = Some(v),
+        if name != field {
+            error = error.detail(path, format!("unknown field: send {field} only"));
+        } else if ids.is_some() {
+            error = error.detail(path, "field appears twice");
+        } else {
+            match id_list(value.get()) {
+                Ok(v) => ids = Some(v),
                 Err(why) => {
-                    follows = Some(Vec::new());
+                    ids = Some(Vec::new());
                     error = error.detail(path, why)
                 }
-            },
-            _ => error = error.detail(path, "unknown field: send follows only"),
+            }
         }
     }
-    match follows {
-        Some(follows) if error.details.is_empty() => Ok(follows),
-        None => Err(error.detail("/follows", "required")),
+    match ids {
+        Some(ids) if error.details.is_empty() => Ok(ids),
+        None => Err(error.detail(format!("/{field}"), "required")),
         Some(_) => Err(error),
     }
 }

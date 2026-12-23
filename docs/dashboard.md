@@ -1,12 +1,13 @@
 # Serfa dashboard
 
 Use the dashboard as an inbox: it opens on the questions still to answer,
-and empties to `Inbox zéro` once each has a valid answer or is closed.
+and empties to `Inbox zéro` once each has a valid answer or is archived.
 Serfa serves it at `/`. Four tabs split the questions: `À traiter` (no
 answer yet, or a last answer that does not match the schema),
-`Répondues`, `Fermées` (cancelled or superseded, see
-[Closing questions](#closing-questions)), and `Tout`, each with its
-count. A closed question leaves `À traiter` and `Répondues`. The browser tab title carries the count to answer,
+`Répondues`, `Archivées` (closed, cancelled or superseded, see
+[Archiving questions](#archiving-questions)), and `Tout`, each with its
+count. A closed question leaves `À traiter` and `Répondues`, and goes back
+to one of them when it reopens. The browser tab title carries the count to answer,
 for example `(3) serfa`. Rows are grouped by the date the question last
 moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
 first. The search box filters the current tab as you type. Open a row to
@@ -36,7 +37,7 @@ sequenceDiagram
 
 The dashboard reads every question, and its links open all question pages.
 Anyone with the dashboard key can read every question, answer those
-with a page, and close any of them for good
+with a page, and close or reopen any of them
 ([contract v5](contract-v5.md#dashboard-key)). Protect the dashboard key
 accordingly.
 
@@ -59,12 +60,11 @@ accordingly.
   by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
   persisted across browser sessions.
 - **Sending the key.** The dashboard sends it in
-  `Authorization: Bearer <dashboard key>` only on `GET /questions` and
-  `POST /closures`. The key alone grants no access to individual
-  questions, pages, `/mcp`, or other writes. Its one write closes
-  questions, one or several at once, with the provenance
-  `dashboard_key`: nothing is deleted, and answers sent afterwards are
-  kept as late. The browser does not send the key automatically, so it
+  `Authorization: Bearer <dashboard key>` only on `GET /questions`,
+  `POST /closures`, and `POST /reopenings`. The key alone grants no access
+  to individual questions, pages, `/mcp`, or other writes. It closes
+  questions, one or several at once, with the provenance `dashboard_key`,
+  and reopens them: no question or answer is deleted. The browser does not send the key automatically, so it
   adds no CSRF surface, and the origin guard refuses a write from
   another origin.
 - **A `401` response.** The page clears the stored key and asks
@@ -80,8 +80,9 @@ accordingly.
 | Route | Access | Behavior |
 |---|---|---|
 | `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no question data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
-| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure` and `links`. |
+| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure`, `links`, and `reopened_at`. |
 | `POST /closures` | Bearer or dashboard key | Closes one or several questions, all or none ([contract v5](contract-v5.md#http-routes)). |
+| `POST /reopenings` | Bearer or dashboard key | Reopens one or several questions, all or none ([contract v5](contract-v5.md#reopening)). |
 
 `GET /questions` still returns full questions, including schemas and
 answers, as in `serfa list --json`. The dashboard builds the rows from
@@ -111,40 +112,53 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 - **Other fields.** Each row shows the number of answers, the time since
   the question last moved (`posée` without an answer, then `réponse` or
   `répondue` with the time of the last answer, as in `il y a 2 h`,
-  meaning “2 hours ago”), and the question ID.
-- **Closed question.** The status reads `annulée`, or `remplacée par →`
-  followed by the successor's ID, linked to its page when the list has
-  one. The closure comment follows the ID, between `«` and `»`. The row
-  dates from its closure (`fermée il y a 2 h`), and its button reads
-  `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
-- **Late answer.** A `tardive` pill marks a closed question that received
-  an answer after its closure. That answer does not move the row.
+  meaning “2 hours ago”), and the question ID. A question that reopened
+  since its last answer shows `rouverte` and that time.
+- **Closed question.** The status reads `archivée`. The closure comment
+  follows the ID, between `«` and `»`. The row dates from its closure
+  (`archivée il y a 2 h`), whatever was answered since, and its button
+  reads `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
+- **Superseded question.** `remplacée par →` follows the status, with the
+  successor's ID, linked to its page when the list has one. The link shows
+  whether the question is closed or reopened.
 - **Untrusted content (#17).** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
   `<script>…` and a title containing `<img onerror>`.
 
-## Closing questions
+## Archiving questions
 
-Each open row has a checkbox and a `Plus d’actualité` button. Picking a
-question opens a bar above the list: the count picked, an optional
-comment, `Plus d’actualité` and `Annuler`. The row button picks its
-question alone. `Plus d’actualité`, or Enter in the comment, cancels
-every picked question at once with that one comment, through
-`POST /closures` with the dashboard key
-([contract v5](contract-v5.md#http-routes)). The closure is final: a
-closed row has neither checkbox nor button.
+The dashboard says `Archiver` where the CLI and the contract say `close`
+with `cancelled`: in an inbox, it also fits a question already answered.
+Each open row has a checkbox and an `Archiver` button. Picking a question
+opens a bar above the list: the count picked, an optional comment,
+`Archiver` and `Annuler`, and a reminder that an agent waiting for the
+answer stops. The row button picks its question alone. `Archiver`, or Enter
+in the comment, cancels every picked question at once with that one
+comment, through `POST /closures` with the dashboard key
+([contract v5](contract-v5.md#http-routes)).
 
 ```text
-[2 sélectionnées] [Plus utile après la réunion      ] [Plus d’actualité] [Annuler]
-☑ ● Langue de la doc publique                     [Plus d’actualité] [Répondre]
+[2 sélectionnées] [Plus utile après la réunion      ] [Archiver] [Annuler]
+☑ ● Langue de la doc publique                     [Archiver] [Répondre]
 ```
 
 The server closes all the picked questions or none. On a refusal, for
 example a question closed meanwhile in another tab, the bar shows
-`Rien n’a été fermé :` and the reason, keeps the selection, and the list
+`Rien n’a été archivé :` and the reason, keeps the selection, and the list
 reloads. The dashboard only cancels: superseding a question with another
 goes through `serfa close --superseded-by` or the `close_question` tool.
+
+An archived row has a `Rouvrir` button instead, which reopens that question
+through `POST /reopenings`. The agent that waited for the answer left at
+the closure, and serfa cannot call it back. A notice says so and gives a
+message to paste to it, with a `Copier` button. `--after` counts the
+answers sent before the closure, so the agent also gets those sent since.
+
+```text
+« Langue de la doc publique » est rouverte. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.
+[La question Serfa langue-doc est rouverte : reprends l’attente avec serfa watch langue-doc --after 1 --json] [Copier] [Fermer]
+```
 
 ## Search
 

@@ -24,6 +24,7 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa ask <id> --schema <file | -> [--page <file>]
                  [--supersedes <id,…>] [--follows <id,…>] [--json]
        serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
+       serfa reopen <id>… [--json]
        serfa link <id> --follows <id,…> [--json]
        serfa watch <id> [--after N] [--json]
        serfa watch <id> [--after N] --cycle C [--interval-seconds S] --json
@@ -86,6 +87,7 @@ pub enum Name {
         superseded_by: Option<String>,
         comment: Option<String>,
     },
+    Reopen(Vec<String>),
     Link {
         id: String,
         follows: Vec<String>,
@@ -377,6 +379,13 @@ pub fn parse(
                 comment: own.remove("comment"),
             }
         }
+        Some("reopen") => {
+            let ids: Vec<String> = words.by_ref().collect();
+            if ids.is_empty() {
+                return usage("reopen needs a question id".into());
+            }
+            Name::Reopen(ids)
+        }
         Some("link") => {
             let Some(id) = words.next() else {
                 return usage("link needs a question id".into());
@@ -490,9 +499,6 @@ impl Command {
                 if !stored.valid() {
                     eprintln!("{}", text::flagged(&stored));
                 }
-                if stored.late() {
-                    eprintln!("{}", text::late(&id));
-                }
                 Ok(())
             }
             Name::Close {
@@ -519,6 +525,17 @@ impl Command {
                 out(&text::closures(&client::parse_body::<Vec<text::ClosedId>>(
                     &closed,
                 )?))
+            }
+            Name::Reopen(ids) => {
+                let body = serde_json::json!({ "ids": ids }).to_string();
+                let lost = "the questions may have been reopened: check with serfa show";
+                let reopened = client.post("/reopenings", body.into_bytes(), lost).await?;
+                if self.json {
+                    return out(&text::json_safe(&client::check_body(reopened)?));
+                }
+                out(&text::reopenings(&client::parse_body::<
+                    Vec<text::ReopenedId>,
+                >(&reopened)?))
             }
             Name::Link { id, follows } => {
                 let body = serde_json::json!({ "follows": follows }).to_string();
@@ -1102,7 +1119,7 @@ mod tests {
     }
 
     #[test]
-    fn close_and_link_name_questions() {
+    fn close_reopen_and_link_name_questions() {
         let data = "/home/me/.serfa/serfa.db";
         let cmd = |name| Ok(command(name, "127.0.0.1:7777", data, false));
         let ids = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -1121,6 +1138,10 @@ mod tests {
                 superseded_by: None,
                 comment: None,
             })
+        );
+        assert_eq!(
+            parse("reopen a b", None),
+            cmd(Name::Reopen(ids(&["a", "b"])))
         );
         assert_eq!(
             parse("link v2 --follows v0,v1", None),
@@ -1142,6 +1163,8 @@ mod tests {
         for args in [
             "close",
             "close --superseded-by v2",
+            "reopen",
+            "reopen a --comment no",
             "link",
             "link v2",
             "link v2 v1 --follows v0",
