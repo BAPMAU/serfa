@@ -81,7 +81,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `usage` | — | — | 2 | CLI only. Invalid command, option, or argument. |
 | `server_unreachable` | — | — | 6 | CLI only. Serfa does not answer at the configured address. |
 | `server_unverified` | — | — | 7 | CLI only. The server failed `GET /proof` (#17), so the CLI kept the token private. Another account may hold the port, or Serfa may use a different database or an older version. |
-| `interrupted` | — | — | 130 | CLI only. The user interrupted the command or cancelled the `serfa answer` prompt before sending anything. |
+| `interrupted` | — | — | 130 | CLI only. The user interrupted `serfa dump`, which wrote no copy. |
 
 The MCP column shows whether the error is in the tool result or in the
 HTTP response from `/mcp`. A dash means it does not appear through MCP.

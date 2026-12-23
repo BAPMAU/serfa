@@ -1942,41 +1942,41 @@ fn pty() -> (std::fs::File, std::os::fd::OwnedFd) {
     }
 }
 
-/// `serfa answer <id>` at a terminal (#28): the prompt on the standard
-/// error, the lines from the terminal, and the answer sent with the
-/// comment typed.
+/// `serfa answer <id>` alone is a usage error that shows both ways to give
+/// the JSON: at a terminal it asks nothing, and a piped JSON is read only
+/// with `-`.
 #[tokio::test]
-async fn answer_at_a_terminal_is_guided() {
+async fn answer_without_a_value_shows_both_forms() {
     let (srv, app) = start_app(|_, app| logo(app)).await;
     let (addr, db, home) = (srv.addr.clone(), srv.db.clone(), srv.dir.path().to_owned());
-    let o = tokio::task::spawn_blocking(move || {
-        let (mut terminal, slave) = pty();
+    let at_a_terminal = tokio::task::spawn_blocking(move || {
+        let (_terminal, slave) = pty();
         let child = Command::new(env!("CARGO_BIN_EXE_serfa"))
             .args(["answer", "logo", "--addr", &addr, "--data"])
             .arg(&db)
             .env("HOME", home)
             .env_remove("SERFA_ADDR")
-            .env("TZ", "UTC")
             .stdin(Stdio::from(slave))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        terminal.write_all(b"1\nfine by me\ny\n").unwrap();
         bounded::output(child, std::time::Duration::from_secs(10))
     })
     .await
     .unwrap();
-    assert_eq!(exit(&o), 0, "{}", stderr(&o));
-    let asked = stderr(&o);
-    assert!(
-        asked.starts_with("Logo color\n\ncolor* — The main color\n  1) blue\n  2) red\n> "),
-        "{asked}"
-    );
-    assert!(asked.ends_with("send? [Y/n] "), "{asked}");
-    let stored = app.serfa.get("logo").unwrap().answers[2].clone();
-    assert_eq!(stored.answer.unwrap().0, r#"{"color":"blue"}"#);
-    assert_eq!(stored.comment, "fine by me");
+    let piped = srv
+        .cli_with(&["answer", "logo"], r#"{"color":"blue"}"#)
+        .await;
+    for o in [at_a_terminal, piped] {
+        assert_eq!(exit(&o), 2, "{}", stderr(&o));
+        assert!(stdout(&o).is_empty(), "{}", stdout(&o));
+        let why = stderr(&o);
+        for form in ["serfa answer <id> <json>", "serfa answer <id> -"] {
+            assert!(why.contains(form), "{form:?} missing from: {why}");
+        }
+    }
+    assert_eq!(app.serfa.get("logo").unwrap().answers.len(), 2);
 }
 
 /// What the server would refuse, the CLI refuses before sending the page:
