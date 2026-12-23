@@ -4683,7 +4683,7 @@ async fn closing_a_question() {
         json!({}),
         json!({"follows": ["v2"]}),
         json!({"follows": []}),
-        json!({"x": 1}),
+        json!({"x": ["v0"]}),
         json!({"follows": ["v0"], "x": 1}),
     ] {
         let (status, e) = post("/questions/v2/links", body.clone()).await;
@@ -4878,6 +4878,7 @@ async fn reopening_a_question() {
         (r#"{"ids":null}"#, "/ids"),
         (r#"{"ids":"v1"}"#, "/ids"),
         (r#"{"ids":["v1"],"x":1}"#, "/x"),
+        (r#"{"x":["v1"]}"#, "/x"),
         (r#"{"ids":["a"],"ids":["v1"]}"#, "/ids"),
         ("[]", ""),
     ] {
