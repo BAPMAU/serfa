@@ -88,7 +88,8 @@ test('a refused closure closes nothing, says why and keeps the selection', async
   assert.equal(await page.locator('li.q').count(), 3);
 });
 
-// Two answers read before the closure, one sent since: the agent resumes after the second.
+// Two answers before the closure, one since. The agent may have handled none, even of the first two:
+// the message gives no count, it has the agent read the question again.
 const at = s => new Date(Date.parse('2026-12-01T10:00:00Z') + s * 1000).toISOString();
 const archived = {
   answers: [0, 1, 5].map(s => ({ comment: 'x', valid: false, created_at: at(s), provenance: 'question_key' })),
@@ -103,7 +104,8 @@ test('« Rouvrir » reopens the question and gives the message for its agent', a
   await page.getByText(/« Question A » est rouverte/).waitFor();
   assert.deepEqual(posts, [{ body: { ids: ['a'] }, auth: `Bearer ${key}` }]);
   await page.getByRole('button', { name: /^Archivées\s*0$/ }).waitFor();
-  const message = 'La question Serfa a est rouverte : reprends l’attente avec serfa watch a --after 2 --json';
+  const message = 'La question Serfa a est rouverte. Relis-la avec serfa show a --json et traite les réponses que tu n’as pas encore traitées. '
+    + 'S’il te faut encore une réponse, reprends l’attente avec serfa watch a --after N --json, où N est le nombre de réponses relues.';
   assert.equal(await page.locator('#message').textContent(), message);
   await page.getByRole('button', { name: 'Copier' }).click();
   await page.getByRole('button', { name: 'Copié' }).waitFor();

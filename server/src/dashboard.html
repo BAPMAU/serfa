@@ -285,8 +285,8 @@ async function closePicked() {
 }
 
 // « Rouvrir »: reopens the question (contract v5, POST /reopenings). The agent that waited for it
-// left at the closure and serfa cannot call it back: the notice gives the message to paste to it,
-// with the count of the answers it read, those sent before the closure.
+// left at the closure and serfa cannot call it back: the notice gives the message to paste to it.
+// Only the agent knows what it handled, so the message has it read the question again, without a count.
 async function reopen(q, button) {
   const k = localStorage.getItem('serfa_dashboard_key');
   if (!k) return;
@@ -299,9 +299,8 @@ async function reopen(q, button) {
     const res = await fetch('/reopenings', { method: 'POST', body: JSON.stringify({ ids: [q.id] }),
       headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
     if (res.ok) {
-      const read = q.answers.filter(a => new Date(a.created_at) < new Date(q.closure.closed_at)).length;
       say(`« ${name(q)} » est rouverte. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.`, '',
-        `La question Serfa ${q.id} est rouverte : reprends l’attente avec serfa watch ${q.id} --after ${read} --json`);
+        `La question Serfa ${q.id} est rouverte. Relis-la avec serfa show ${q.id} --json et traite les réponses que tu n’as pas encore traitées. S’il te faut encore une réponse, reprends l’attente avec serfa watch ${q.id} --after N --json, où N est le nombre de réponses relues.`);
     } else {
       const e = (await res.json().catch(() => ({}))).error;
       say(`Rien n’a été rouvert : ${e?.message ?? `${res.status} ${res.statusText}`}`, 'bad');
