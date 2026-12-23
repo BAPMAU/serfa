@@ -642,6 +642,134 @@ async fn ask() {
     assert!(app.serfa.get("halfway").is_err(), "nothing created");
 }
 
+/// `set-page` puts a file as the page of a question, the first one or the
+/// next, and prints its link: a closed question takes one too, and stays
+/// closed.
+#[tokio::test]
+async fn set_page() {
+    let (srv, app) = start_app(|_, app| logo(app)).await;
+    let file = |name: &str, html: &[u8]| {
+        let path = srv.dir.path().join(name);
+        std::fs::write(&path, html).unwrap();
+        path.display().to_string()
+    };
+    let (one, two) = (
+        file("1.html", b"<p>one</p>"),
+        file("2.html", b"<p>two</p>"),
+    );
+    let link = |id: &str| {
+        let key = serfa::token::question_key(&srv.token, id);
+        format!("http://{}/questions/{id}/page?key={key}", srv.addr)
+    };
+
+    let o = srv.cli(&["set-page", "logo", &one]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), link("logo") + "\n");
+    assert_eq!(app.serfa.page("logo").unwrap(), "<p>one</p>");
+    let o = srv.cli(&["set-page", "logo", &two, "--json"]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    let body: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(body, json!({"url": link("logo")}));
+    assert_eq!(app.serfa.page("logo").unwrap(), "<p>two</p>");
+    assert_eq!(app.serfa.get("logo").unwrap().answers.len(), 2);
+
+    // Refused: what the file holds (4), or a file that cannot be read (2).
+    // The page stays.
+    let big = "x".repeat(serfa_core::MAX_PAGE_BYTES + 1);
+    let missing = srv.dir.path().join("none.html").display().to_string();
+    for (page, code, why) in [
+        (file("empty.html", b""), 4, "is empty"),
+        (file("blank.html", b"<!-- <p>x</p>"), 4, "shows nothing"),
+        (file("big.html", big.as_bytes()), 4, "is larger than"),
+        (file("latin1.html", b"caf\xe9"), 4, "not UTF-8"),
+        (missing, 2, "cannot read"),
+    ] {
+        let o = srv.cli(&["set-page", "logo", &page]).await;
+        assert_eq!(exit(&o), code, "{page}: {}", stderr(&o));
+        assert!(stderr(&o).contains(why), "{page}: {}", stderr(&o));
+        assert_eq!(stdout(&o), "", "{page}");
+        assert_eq!(app.serfa.page("logo").unwrap(), "<p>two</p>", "{page}");
+    }
+
+    // An unknown question: 3, and none is created.
+    let o = srv.cli(&["set-page", "nope", &one, "--json"]).await;
+    assert_eq!(exit(&o), 3, "{}", stderr(&o));
+    let e: Value = serde_json::from_str(&stderr(&o)).unwrap();
+    assert_eq!(e["error"]["code"], "question_not_found");
+    assert_eq!(stdout(&o), "");
+    assert!(app.serfa.get("nope").is_err());
+
+    // A closed question takes its page, and stays closed.
+    assert_eq!(exit(&srv.cli(&["close", "older"]).await), 0);
+    let o = srv.cli(&["set-page", "older", &one]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), link("older") + "\n");
+    assert_eq!(app.serfa.page("older").unwrap(), "<p>one</p>");
+    assert!(app.serfa.get("older").unwrap().closure.is_some());
+}
+
+/// A serfa that proves itself, then gives each reply in turn to the next
+/// request, and closes: an empty reply is a connection cut.
+fn scripted(token: &str, replies: Vec<&'static str>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let token = token.to_owned();
+    std::thread::spawn(move || {
+        prove(&listener, &token);
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    addr
+}
+
+/// `ask` creates the question, then its page does not go through: the exit
+/// code of the page's failure, and the command that puts it again. That
+/// one says what may have happened when the connection breaks.
+#[tokio::test]
+async fn a_page_that_fails_after_its_question_names_set_page() {
+    let srv = start(|_, _| {}).await;
+    let page = srv.dir.path().join("page.html");
+    std::fs::write(&page, "<p>x</p>").unwrap();
+    let page = page.display().to_string();
+    let created = "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{\"id\":\"q\"}";
+    for json in [false, true] {
+        let addr = scripted(&srv.token, vec![created, ""]);
+        let mut args = vec!["ask", "q", "--schema", "-", "--page", &page];
+        args.extend(["--addr", &addr]);
+        args.extend(json.then_some("--json"));
+        let o = srv.cli_with(&args, "{}").await;
+        assert_eq!(exit(&o), 6, "{}", stderr(&o));
+        let why = stderr(&o);
+        assert!(
+            why.contains("q is created, but not its page; put it with serfa set-page q <page.html>"),
+            "{why}"
+        );
+        let told = if json { "{\"id\":\"q\"}\n" } else { "created q\n" };
+        assert_eq!(stdout(&o), told);
+    }
+    let addr = scripted(&srv.token, vec![""]);
+    let o = srv.cli(&["set-page", "q", &page, "--addr", &addr]).await;
+    assert_eq!(exit(&o), 6, "{}", stderr(&o));
+    assert!(
+        stderr(&o).ends_with("broke: the page may have been put: check with serfa show q\n"),
+        "{}",
+        stderr(&o)
+    );
+    // An answer that is not the contract's gives no link: 1.
+    let odd = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+    for json in [false, true] {
+        let addr = scripted(&srv.token, vec![odd]);
+        let mut args = vec!["set-page", "q", &page, "--addr", &addr];
+        args.extend(json.then_some("--json"));
+        let o = srv.cli(&args).await;
+        assert_eq!(exit(&o), 1, "{}", stderr(&o));
+        assert_eq!(stdout(&o), "");
+    }
+}
+
 /// A command that runs until stopped, its lines read as they come.
 struct Running {
     child: std::process::Child,
@@ -1282,6 +1410,7 @@ async fn a_squatter_never_gets_the_token() {
         vec!["show", "logo"],
         vec!["answer", "logo", "{}"],
         vec!["dashboard"],
+        vec!["set-page", "logo", "page.html"],
         vec!["publish", "demo", "page.html"],
         vec!["pages"],
         vec!["unpublish", "demo"],
