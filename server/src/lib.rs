@@ -132,7 +132,8 @@ impl App {
     }
 
     /// The whole server: the dashboard at `/` and the HTTP API, all behind
-    /// the loopback guard, then the token; every error leaves in the format of `docs/errors.md`.
+    /// the loopback guard, then the token; every error leaves in the format
+    /// of `docs/errors.md`.
     pub fn router(&self) -> axum::Router {
         let mut router = http::router(self.clone()).layer(axum::middleware::from_fn_with_state(
             self.token.clone(),
