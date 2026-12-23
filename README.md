@@ -51,6 +51,13 @@ To install a released version with Cargo, follow the
 [tagged source instructions](docs/release.md#install-from-the-tag-with-cargo).
 Use `brew install --HEAD serfa` to build the development version from `main`.
 
+### Linux
+
+Releases after 0.1.1 include static archives for x86_64 and aarch64, with a
+systemd user service and the agent skill. The [Linux guide](docs/linux.md)
+covers installation, updates, removal, and access from another computer
+through an SSH tunnel.
+
 ### Build from source
 
 With [Rust and Cargo](https://rustup.rs/) installed, run these commands from
@@ -127,7 +134,8 @@ running and follow that example first.
 ## Run Serfa locally
 
 `serfa serve` runs in the foreground. With Homebrew, use
-`brew services start serfa` to run it in the background. Both default to
+`brew services start serfa` to run it in the background. On Linux, use the
+[systemd user service](docs/linux.md#install). They default to
 `http://127.0.0.1:7777` and `~/.serfa/serfa.db`.
 
 A question, dashboard, or standalone page link grants access to its content.
@@ -147,7 +155,8 @@ claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1
 ```
 
 If you built with Cargo, replace `$(brew --prefix)/opt/serfa/bin/serfa` with the
-absolute path to the binary.
+absolute path to the binary. The [Linux guide](docs/linux.md#install) gives the
+command for the archive installation.
 
 In Claude Code, use `/mcp` to check the connection. The available tools are
 `create_question {id, schema}`, `get_question {id}`, and `list_questions`.

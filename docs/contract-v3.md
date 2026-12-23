@@ -176,7 +176,8 @@ the token before sending it.
 - **Servers without a proof.** A version of Serfa older than the CLI
   returns `401` on `/proof`, like any unknown route without a token. The
   CLI cannot distinguish it from another process and suggests
-  `brew services restart serfa`. A degraded server returns `503` without
+  `brew services restart serfa`, or `systemctl --user restart serfa` on
+  Linux. A degraded server returns `503` without
   a proof. The CLI exits with `7` and points to the log for the cause.
 - **Use an explicit IP for connections that Serfa does not make itself.**
   In this version, Serfa binds `127.0.0.1` by default and another account
@@ -328,7 +329,8 @@ read, `details` points to the field with a JSON Pointer, such as `/id`,
   Every request that passes the loopback guard returns
   `503 storage_unavailable`, including `/mcp`. The log gives the path,
   cause, and remedy. Fix the cause and restart with
-  `brew services restart serfa` to exit degraded mode.
+  `brew services restart serfa`, or `systemctl --user restart serfa` on
+  Linux, to exit degraded mode.
 - **SQL schema version.** This contract uses version 1 in
   `PRAGMA user_version`. An older database is upgraded in one
   transaction. An interrupted migration leaves the database unchanged.

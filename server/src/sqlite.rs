@@ -12,6 +12,8 @@ use serfa_core::{
     Reason, Relation, Result, SchemaError, State, Store, Timestamp,
 };
 
+use crate::SERVICE;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS questions (
     id         TEXT PRIMARY KEY,
@@ -1324,7 +1326,7 @@ fn not_a_link(path: &Path, suffix: &str) -> Result<()> {
     };
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err(Error::Unavailable(format!(
-            "{}: is a symbolic link; {remedy}, then restart serfa (brew services restart serfa)",
+            "{}: is a symbolic link; {remedy}, then restart serfa ({SERVICE} restart serfa)",
             path.display()
         ))),
         _ => Ok(()),
@@ -1360,7 +1362,7 @@ fn restrict(path: &Path) -> std::io::Result<()> {
 /// stays so until it restarts.
 fn unavailable(path: &Path, why: &dyn std::fmt::Display, remedy: &str) -> Error {
     Error::Unavailable(format!(
-        "{}: {why}; {remedy}, then restart serfa (brew services restart serfa)",
+        "{}: {why}; {remedy}, then restart serfa ({SERVICE} restart serfa)",
         path.display()
     ))
 }

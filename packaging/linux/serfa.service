@@ -1,0 +1,14 @@
+# User unit: serfa runs under your account, so the CLI can read its token.
+# Installed in ~/.local/share/systemd/user, see docs/linux.md.
+[Unit]
+Description=Serfa question and answer server
+Documentation=https://github.com/bapmau/serfa
+
+[Service]
+ExecStart=%h/.local/bin/serfa serve
+Restart=always
+# Slow enough to stay under systemd's start limit: serfa retries until the port is free.
+RestartSec=10
+
+[Install]
+WantedBy=default.target

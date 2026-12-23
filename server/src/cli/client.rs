@@ -9,6 +9,7 @@ use percent_encoding::utf8_percent_encode;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
+use crate::SERVICE;
 use crate::error::Code;
 
 pub struct Client {
@@ -87,10 +88,12 @@ impl Client {
             }
         }
         let why = if status == StatusCode::SERVICE_UNAVAILABLE {
-            "if it is serfa, it cannot serve its base, and its log says why"
+            "if it is serfa, it cannot serve its base, and its log says why".to_owned()
         } else {
-            "another account may listen on this port while serfa is stopped, \
-             or serfa runs there with another --data, or is older than this command (brew services restart serfa)"
+            format!(
+                "another account may listen on this port while serfa is stopped, \
+                 or serfa runs there with another --data, or is older than this command ({SERVICE} restart serfa)"
+            )
         };
         Err(Failure::unverified(format!(
             "the server on {} did not prove it holds your token (HTTP {}), so the token was not sent: {why}",
@@ -226,7 +229,7 @@ impl Client {
     fn broken(&self, e: reqwest::Error, lost: Option<&str>) -> Failure {
         let message = match lost {
             _ if e.is_connect() => format!(
-                "serfa does not answer on {}: start it with brew services start serfa",
+                "serfa does not answer on {}: start it with {SERVICE} start serfa",
                 self.addr
             ),
             Some(lost) => format!("the connection to serfa on {} broke: {lost}", self.addr),
