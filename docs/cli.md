@@ -106,7 +106,7 @@ serfa --help | --version
 | `serve [--addr] [--data]` | Start the MCP and HTTP server | | Runs until `SIGTERM` |
 | `list` | List questions | `GET /questions` (all pages) | `0` |
 | `show <id>` | Show a question, its schema, and its answers | `GET /questions/{id}` | `0` |
-| `answer <id> [<json> \| -] [--comment TEXT]` | Submit an answer | `POST /questions/{id}/answers` | `0`, even when stored with `valid: false` |
+| `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /questions/{id}/answers` | `0`, even when stored with `valid: false` |
 | `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a question and optionally upload its page | `POST /questions`, then `PUT /questions/{id}/page` | `0` |
 | `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions for good | `POST /closures` | `0` |
 | `link <id> --follows <id,…>` | Record that a question follows others | `POST /questions/{id}/links` | `0` |
@@ -174,7 +174,7 @@ Page: http://127.0.0.1:7777/questions/logo-color-20261103-2215/page?key=…
 
 With `--json`, returns the full question object.
 
-### `answer <id> [<json> | -] [--comment TEXT]`
+### `answer <id> <json | -> [--comment TEXT]`
 
 See [Enter an answer](#enter-an-answer) for input formats.
 
@@ -545,9 +545,8 @@ space equal to the current database size during transfer.
 | JSON argument | `serfa answer q1 '{"color": "blue"}'` | An agent, a script, or a short answer |
 | Standard input | `serfa answer q1 - < answer.json`, `jq … \| serfa answer q1 -` | A file, a pipe, or a long answer |
 | Comment only | `serfa answer q1 --comment "I don't know"` | Replying without a value |
-| Interactive prompt | `serfa answer q1` in a terminal | A person |
 
-- You can add `--comment` to any form. Provide at least a value or comment.
+- You can add `--comment` to a value.
 - The CLI sends a value from an argument or standard input byte for byte.
   The server validates it in `flag` mode. The CLI checks only JSON syntax
   before sending (exit code `4`), so the value cannot add a field
@@ -558,53 +557,9 @@ space equal to the current database size during transfer.
   CLI sends anything.
 - Write negative numbers directly. `serfa answer q1 -3` treats `-3` as
   a value.
-- With neither a value nor `--comment`, the CLI requires a terminal on
-  standard input. Otherwise, it exits with `2` immediately.
-
-### Interactive prompt
-
-When standard input is a terminal and the command has neither a value
-nor `--comment`, the CLI builds a prompt from the schema using the
-example form rules in `page.html`.
-
-```text
-Logo color
-The color the logo will use everywhere.
-
-color* — The main color
-  1) blue
-  2) red
-  3) green
-> 1
-note — Anything to add (Enter to skip)
->
-comment (Enter to skip)
-> fine by me
-
-{"color": "blue"}
-send? [Y/n]
-```
-
-- Fields appear in schema order. `*` marks a required field, which you
-  cannot skip by pressing Enter.
-- `enum` gives a numbered choice, `boolean` a `y/n` prompt, and
-  `integer` and `number` ask again until the value is valid. For
-  `string`, the CLI keeps the line as entered, including spaces, as in
-  `page.html`. Only an empty line is treated as absent.
-- Enter JSON for other field types, such as arrays and nested objects,
-  or when the schema is not an object with properties.
-- Before submitting, the CLI shows the value and asks for confirmation.
-- `Ctrl-C`, `Ctrl-D`, or `n` at `send?` cancels and gives exit code
-  `130`. `Ctrl-D` reports `interrupted` (`nothing sent`). `Ctrl-C` stops
-  the process and the shell reports `130`.
-- If every value is absent, a comment is required. The prompt never
-  offers to send an empty answer. It asks again after a line with
-  invalid UTF-8, as from a Latin-1 terminal.
-- The prompt uses standard error. Standard output contains only the
-  stored answer, as with other forms.
-- As in `skills/serfa/page.html`, an object schema with `properties`
-  produces a form. An empty field is omitted. If every field is
-  absent, the request sends only the comment.
+- With neither a value nor `--comment`, the CLI exits with `2` before any
+  request, and its message shows both ways to give the JSON. It reads
+  standard input only with `-`.
 
 ## Output
 
@@ -666,14 +621,14 @@ the mapping to HTTP, MCP, and CLI. This table groups it by exit code.
 |---|---|---|
 | `0` | Success, including an answer with `valid: false` | |
 | `1` | Internal error, unexpected server response, or failed write to standard output. A closed pipe exits with `0`. | `internal`, `route_not_found`, `method_not_allowed`, `session_not_found` |
-| `2` | Invalid command, option, argument, or non-loopback address, or missing input outside a terminal | `usage` (CLI only) |
+| `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
 | `3` | Question or page not found | `question_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
 | `5` | Conflict because the ID is already in use, or the question to close is closed already | `question_exists`, `question_closed` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
 | `8` | `watch` only: the question closed, its closure printed last. Not an error. | |
-| `130` | Interrupted with `Ctrl-C`, abandoned prompt, or interrupted dump | `interrupted` (CLI only) |
+| `130` | Interrupted with `Ctrl-C`, or interrupted dump | `interrupted` (CLI only) |
 
 Codes `1` to `8` stay below the ranges reserved for `sysexits.h` (64 and
 above) and the shell (126 and above). An unknown code from a newer
@@ -702,7 +657,7 @@ exit code before the code compiles.
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | HTTP or direct access | All client commands use the running server's HTTP API with the Bearer token. | Direct database access would hit the server's instance lock (#11), bypass server rules, and leave agents waiting for notifications. A hybrid that used direct access with the server stopped would add a second path for a rare case under `keep_alive`. |
-| Answer input | JSON through arguments or standard input, and a guided terminal prompt from the schema. Implemented in two issues. | JSON only forces people to type JSON. A prefilled `$EDITOR` still needs JSON and can only describe an `enum` in a comment. |
+| Answer input | JSON through arguments or standard input. A person answers on the question page. | A guided terminal prompt from the schema existed and was removed: it repeated the form of the page. |
 | Creating questions through the CLI | `POST /questions` with `{id, schema}`, matching the MCP tool's input. | An MCP-speaking CLI would add another protocol and an MCP client to the binary. Without `ask`, an agent without MCP could not create questions. |
 | Dump format (#23) | Exact SQLite copy for quick iteration. | JSON Lines is easier to edit by hand but would need stable serialization. Revisit it if editing the copy with `sqlite3` becomes a problem. |
 | Partial restore (#23) | `restore` replaces the whole database after creating a `.bak` copy. | Filters such as `--id`, `--since`, and `--until`. |

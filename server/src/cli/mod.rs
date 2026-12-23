@@ -5,7 +5,6 @@
 mod admin;
 mod client;
 mod pages;
-mod prompt;
 mod text;
 mod watch;
 
@@ -20,7 +19,8 @@ pub const USAGE: &str = "\
 usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa list [--json]
        serfa show <id> [--json]
-       serfa answer <id> [<json> | -] [--comment TEXT] [--json]
+       serfa answer <id> <json | -> [--comment TEXT] [--json]
+       serfa answer <id> --comment TEXT [--json]
        serfa ask <id> --schema <file | -> [--page <file>]
                  [--supersedes <id,…>] [--follows <id,…>] [--json]
        serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
@@ -292,6 +292,13 @@ pub fn parse(
                 return usage("answer needs a question id".into());
             };
             let (value, comment) = (words.next(), own.remove("comment"));
+            if value.is_none() && comment.is_none() {
+                return usage(
+                    "answer needs a JSON value: serfa answer <id> <json>, or serfa answer <id> - \
+                     to read it from the standard input; or --comment TEXT alone"
+                        .into(),
+                );
+            }
             Name::Answer { id, value, comment }
         }
         Some("publish") => {
@@ -413,22 +420,6 @@ impl Command {
     }
 
     async fn execute(self) -> Result<(), Failure> {
-        use std::io::IsTerminal;
-        // Nothing to send and nobody to ask: never wait for input that
-        // will not come.
-        let guided = matches!(
-            &self.name,
-            Name::Answer {
-                value: None,
-                comment: None,
-                ..
-            }
-        );
-        if guided && !std::io::stdin().is_terminal() {
-            return Err(Failure::usage(
-                "answer needs a value (JSON, or - to read it from the standard input) or --comment",
-            ));
-        }
         let addr = match (&self.name, std::env::var_os("CLAUDE_CODE_MCP_SERVER_URL")) {
             // The server Claude Code is about to connect to, whatever --addr says.
             (Name::McpHeaders, Some(url)) => mcp_addr(&url)?,
@@ -485,17 +476,6 @@ impl Command {
                 ))
             }
             Name::Answer { id, value, comment } => {
-                let (value, comment) = match (value, comment) {
-                    (None, None) => {
-                        let q = client.get(&client::question_path(&id, "")).await?;
-                        let schema = client::parse_body::<text::Question>(&q)?.schema();
-                        let built = prompt::guided(&schema, &mut prompt::Terminal)
-                            .map_err(|prompt::Abandoned| Failure::interrupted("nothing sent"))?;
-                        let comment = Some(built.comment).filter(|c| !c.is_empty());
-                        (built.value, comment)
-                    }
-                    given => given,
-                };
                 let body = answer_body(value, comment)?;
                 let lost = format!("the answer may have been stored: check with serfa show {id}");
                 let path = client::question_path(&id, "/answers");
@@ -1187,7 +1167,7 @@ mod tests {
     #[test]
     fn a_wrong_invocation_is_a_usage_error() {
         // Nothing to send: never wait for input that will not come.
-        for args in ["answer", "answer q 1 2", "list --comment x"] {
+        for args in ["answer", "answer q", "answer q 1 2", "list --comment x"] {
             assert_eq!(parse(args, None), Err(2), "{args}");
         }
         for args in [

@@ -117,7 +117,7 @@ struct Flaw {
 
 impl Question {
     /// The schema, `Null` when it is too deep to read: shown raw then.
-    pub fn schema(&self) -> Value {
+    fn schema(&self) -> Value {
         serde_json::from_str(self.schema.get()).unwrap_or(Value::Null)
     }
 }
@@ -405,7 +405,7 @@ fn answer(position: Option<usize>, a: &Answer, tz: &TimeZone) -> String {
 /// `{"color": "blue"}`: JSON text on one line, spaced for reading. A walk
 /// over the characters, so that no depth is too deep; strings keep their
 /// bytes.
-pub fn one_line(json: &str) -> String {
+fn one_line(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     let (mut in_string, mut escaped) = (false, false);
     for c in json.chars() {
