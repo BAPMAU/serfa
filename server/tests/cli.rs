@@ -653,10 +653,7 @@ async fn set_page() {
         std::fs::write(&path, html).unwrap();
         path.display().to_string()
     };
-    let (one, two) = (
-        file("1.html", b"<p>one</p>"),
-        file("2.html", b"<p>two</p>"),
-    );
+    let (one, two) = (file("1.html", b"<p>one</p>"), file("2.html", b"<p>two</p>"));
     let link = |id: &str| {
         let key = serfa::token::question_key(&srv.token, id);
         format!("http://{}/questions/{id}/page?key={key}", srv.addr)
@@ -744,10 +741,16 @@ async fn a_page_that_fails_after_its_question_names_set_page() {
         assert_eq!(exit(&o), 6, "{}", stderr(&o));
         let why = stderr(&o);
         assert!(
-            why.contains("q is created, but not its page; put it with serfa set-page q <page.html>"),
+            why.contains(
+                "q is created, but not its page; put it with serfa set-page q <page.html>"
+            ),
             "{why}"
         );
-        let told = if json { "{\"id\":\"q\"}\n" } else { "created q\n" };
+        let told = if json {
+            "{\"id\":\"q\"}\n"
+        } else {
+            "created q\n"
+        };
         assert_eq!(stdout(&o), told);
     }
     let addr = scripted(&srv.token, vec![""]);

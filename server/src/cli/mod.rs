@@ -23,6 +23,7 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa answer <id> --comment TEXT [--json]
        serfa ask <id> --schema <file | -> [--page <file>]
                  [--supersedes <id,…>] [--follows <id,…>] [--json]
+       serfa set-page <id> <page.html> [--json]
        serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
        serfa reopen <id>… [--json]
        serfa link <id> --follows <id,…> [--json]
@@ -80,6 +81,11 @@ pub enum Name {
         page: Option<PathBuf>,
         supersedes: Vec<String>,
         follows: Vec<String>,
+    },
+    /// The page of a question that exists, its first one or the next.
+    SetPage {
+        id: String,
+        page: PathBuf,
     },
     /// Cancelled without `superseded_by`.
     Close {
@@ -368,6 +374,15 @@ pub fn parse(
                 follows,
             }
         }
+        Some("set-page") => {
+            let (Some(id), Some(page)) = (words.next(), words.next()) else {
+                return usage("set-page needs a question id and an HTML file".into());
+            };
+            Name::SetPage {
+                id,
+                page: page.into(),
+            }
+        }
         Some("close") => {
             let ids: Vec<String> = words.by_ref().collect();
             if ids.is_empty() {
@@ -626,23 +641,10 @@ impl Command {
                 let url = match html {
                     None => None,
                     Some(html) => {
-                        let path = client::question_path(&id, "/page");
-                        let lost =
-                            format!("the page may have been put: check with serfa show {id}");
-                        let put = async {
-                            let put = client.put_page(&path, html.into_bytes(), &lost).await?;
-                            let url = client::parse_body::<serde_json::Value>(&put)?
-                                .get("url")
-                                .cloned()
-                                .unwrap_or_default();
-                            url.as_str()
-                                .map(String::from)
-                                .ok_or_else(|| client::unexpected("PUT …/page gave no url"))
-                        };
                         let context = format!(
-                            "{id} is created, but not its page; put it again with PUT /questions/{id}/page"
+                            "{id} is created, but not its page; put it with serfa set-page {id} <page.html>"
                         );
-                        match put.await {
+                        match put_page(&client, &id, html).await {
                             Ok(url) => Some(url),
                             Err(f) => {
                                 if self.json {
@@ -672,8 +674,28 @@ impl Command {
                     None => Ok(()),
                 }
             }
+            Name::SetPage { id, page } => {
+                let url = put_page(&client, &id, read_page(&page)?).await?;
+                if self.json {
+                    let json = serde_json::json!({ "url": url });
+                    return out(&text::json_safe(&json.to_string()));
+                }
+                out(&text::visible(&url, false))
+            }
         }
     }
+}
+
+/// Puts `html` as the page of the question; its link.
+async fn put_page(client: &Client, id: &str, html: String) -> Result<String, Failure> {
+    #[derive(serde::Deserialize)]
+    struct Put {
+        url: String,
+    }
+    let path = client::question_path(id, "/page");
+    let lost = format!("the page may have been put: check with serfa show {id}");
+    let put = client.put_page(&path, html.into_bytes(), &lost).await?;
+    Ok(client::parse_body::<Put>(&put)?.url)
 }
 
 /// `{"answer": <value>, "comment": "…"}`. The value goes as it was written,
@@ -815,8 +837,9 @@ fn read_base(path: &std::path::Path, max: usize) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
-/// The page of `ask`, checked as the server would before the question is
-/// created: a page refused afterwards would leave the question without it.
+/// The page of `ask` and `set-page`, checked as the server would before
+/// anything is sent: for `ask`, a page refused afterwards would leave the
+/// question without it.
 fn read_page(path: &std::path::Path) -> Result<String, Failure> {
     let html = read(path, "the page", serfa_core::MAX_PAGE_BYTES)?;
     if html.is_empty() {
@@ -1081,6 +1104,30 @@ mod tests {
             "ask q --schema",
             "list --page p",
             "answer q 1 --schema s",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn set_page_takes_a_question_and_a_file() {
+        assert_eq!(
+            parse("set-page q p.html --json", None),
+            Ok(command(
+                Name::SetPage {
+                    id: "q".into(),
+                    page: "p.html".into(),
+                },
+                "127.0.0.1:7777",
+                "/home/me/.serfa/serfa.db",
+                true,
+            ))
+        );
+        for args in [
+            "set-page",
+            "set-page q",
+            "set-page q p.html more",
+            "set-page q --page p.html",
         ] {
             assert_eq!(parse(args, None), Err(2), "{args}");
         }
