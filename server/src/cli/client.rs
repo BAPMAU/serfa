@@ -427,7 +427,7 @@ impl Failure {
         Self::cli_only("usage", 2, message)
     }
 
-    /// Stopped by the human (`Ctrl-C`, `Ctrl-D`, `SIGTERM`): 130.
+    /// Stopped by the human (`Ctrl-C`, `SIGTERM`): 130.
     pub fn interrupted(message: &str) -> Self {
         Self::cli_only("interrupted", 130, message.into())
     }
