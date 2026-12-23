@@ -1712,6 +1712,61 @@ async fn storage() {
     assert_eq!(srv.post("old", r#"{"comment":"x"}"#).await, 201);
 }
 
+/// What restarts serfa here: the systemd user unit on Linux
+/// (`packaging/linux/serfa.service`), the formula's service elsewhere.
+const RESTART: &str = if cfg!(target_os = "linux") {
+    "systemctl --user restart serfa"
+} else {
+    "brew services restart serfa"
+};
+
+/// Why serfa starts degraded on `db`.
+fn cause(db: &Path) -> String {
+    serfa::App::open(db).degraded.unwrap().to_string()
+}
+
+#[test]
+fn a_base_already_in_use_says_how_to_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let _first = serfa::App::open(&db);
+    assert_eq!(
+        cause(&db),
+        format!(
+            "storage unavailable: {}: another serfa uses this base; stop it, or give this one another -data, then restart serfa ({RESTART})",
+            db.display()
+        )
+    );
+}
+
+#[test]
+fn a_linked_base_says_how_to_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere.db"), &db).unwrap();
+    assert_eq!(
+        cause(&db),
+        format!(
+            "storage unavailable: {}: is a symbolic link; serfa does not follow symbolic links: point -data at the real file, then restart serfa ({RESTART})",
+            db.display()
+        )
+    );
+}
+
+#[test]
+fn a_bad_token_says_how_to_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("token");
+    std::fs::write(&token, "not a token").unwrap();
+    assert_eq!(
+        cause(&dir.path().join("serfa.db")),
+        format!(
+            "{}: not a serfa token (64 hex digits); delete it to get a new one, then restart serfa ({RESTART})",
+            token.display()
+        )
+    );
+}
+
 /// A degraded serfa answers every request 503 storage_unavailable, over
 /// HTTP and on /mcp, without the base's path.
 async fn degraded(srv: &Server) {

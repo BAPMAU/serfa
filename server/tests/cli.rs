@@ -12,6 +12,14 @@ use serfa_core::Json;
 
 mod bounded;
 
+/// What starts and restarts serfa here: the systemd user unit on Linux
+/// (`packaging/linux/serfa.service`), the formula's service elsewhere.
+const SERVICE: &str = if cfg!(target_os = "linux") {
+    "systemctl --user"
+} else {
+    "brew services"
+};
+
 struct Server {
     addr: String,
     db: PathBuf,
@@ -234,9 +242,8 @@ async fn exit_codes() {
     drop(free);
     let o = srv.cli(&["list", "--addr", &addr]).await;
     assert_eq!(exit(&o), 6);
-    let expected = format!(
-        "serfa: serfa does not answer on {addr}: start it with brew services start serfa\n"
-    );
+    let expected =
+        format!("serfa: serfa does not answer on {addr}: start it with {SERVICE} start serfa\n");
     assert_eq!(stderr(&o), expected);
 
     // The token: missing, owned by another account, open to others, refused.
@@ -298,6 +305,8 @@ async fn exit_codes() {
         "{}",
         stderr(&o)
     );
+    let remedy = format!("is older than this command ({SERVICE} restart serfa)\n");
+    assert!(stderr(&o).ends_with(&remedy), "{}", stderr(&o));
 }
 
 /// `\x1b]52;…` writes the clipboard, `\x9b` is an 8-bit CSI, U+202E turns
