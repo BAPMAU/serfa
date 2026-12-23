@@ -43,6 +43,8 @@ questions. MCP has no tool for it.
   included, the page, and the [links](#links).
 - **`reopened_at`.** The RFC 3339 instant of the last reopening. It stays
   when the question closes again.
+  Unlike a closure, a reopening does not record its
+  provenance: it leaves an instant, and nothing else.
 - **Whoever watched is not called back.** The closure ended their stream,
   and serfa does not know them. Start the watch again, after the answers
   already read: `serfa watch <id> --after <N>` prints the answers posted
@@ -68,6 +70,9 @@ questions. MCP has no tool for it.
 - A creation, with what it supersedes and follows, happens whole or not
   at all. So does a closure of several questions.
 - A link declared twice stays one link.
+- A question superseded, reopened, then superseded by another one has
+  several `superseded_by` links. `closure.superseded_by` names the one
+  that closed it last.
 - One request names at most 1,000 questions in each list (`ids`,
   `supersedes`, `follows`): otherwise `400 request_invalid`, before any
   lookup.

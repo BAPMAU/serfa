@@ -379,4 +379,15 @@ mod tests {
         assert!(matches!(r, Err(serfa_core::Error::Store(_))), "{r:?}");
         assert!(super::blocking(&app.serfa, |s| s.list()).await.is_ok());
     }
+
+    /// The store of a degraded serfa reopens nothing and says so. Over HTTP
+    /// `refuse_all` answers first, and would hide a store that says yes.
+    #[test]
+    fn a_degraded_serfa_reopens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("serfa.db");
+        std::fs::write(&base, "not a database").unwrap();
+        let r = super::App::open(&base).serfa.reopen(&["x".into()]);
+        assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
+    }
 }
