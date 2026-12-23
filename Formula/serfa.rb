@@ -15,8 +15,7 @@ class Serfa < Formula
 
     # Preserve the relative links between the skill, contracts and references.
     pkgshare.install "skills"
-    (pkgshare/"docs").install "docs/contract-v4.md", "docs/contract-v3.md", "docs/contract-v2.md",
-                             "docs/contract-v1.md", "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
+    (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
 
@@ -55,14 +54,15 @@ class Serfa < Formula
       assert_equal version.to_s, installed_version
     end
 
-    assert_path_exists pkgshare/"skills/serfa/SKILL.md"
+    skill = pkgshare/"skills/serfa/SKILL.md"
+    assert_path_exists skill
+    # The contract to read is the one the installed skill links to.
+    contracts = skill.read.scan(%r{\((\.\./\.\./docs/contract-v\d+\.md)\)}).flatten
+    refute_empty contracts
+    contracts.each { |contract| assert_path_exists skill.dirname/contract }
     assert_path_exists pkgshare/"skills/serfa/page.html"
     assert_path_exists pkgshare/"skills/serfa/briefing.html"
     assert_path_exists pkgshare/"skills/serfa/briefing.json"
-    assert_path_exists pkgshare/"docs/contract-v4.md"
-    assert_path_exists pkgshare/"docs/contract-v3.md"
-    assert_path_exists pkgshare/"docs/contract-v2.md"
-    assert_path_exists pkgshare/"docs/contract-v1.md"
     assert_path_exists pkgshare/"docs/cli.md"
     assert_path_exists pkgshare/"docs/dashboard.md"
     assert_path_exists pkgshare/"docs/errors.md"
