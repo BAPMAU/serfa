@@ -149,8 +149,18 @@ claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1
 If you built with Cargo, replace `$(brew --prefix)/opt/serfa/bin/serfa` with the
 absolute path to the binary.
 
-In Claude Code, use `/mcp` to check the connection. The available tools are
-`create_question {id, schema}`, `get_question {id}`, and `list_questions`.
+In Claude Code, use `/mcp` to check the connection. Serfa exposes five tools.
+A `?` marks an optional argument.
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `create_question` | `id`, `schema`, `supersedes?`, `follows?` | Create a question, and optionally replace or follow others |
+| `get_question` | `id` | Read a question with its answers, closure, and links |
+| `list_questions` | | List the questions |
+| `close_question` | `id`, `reason`, `superseded_by?`, `comment?` | Close a question as `cancelled` or `superseded` |
+| `link_question` | `id`, `follows` | Record that a question follows others |
+
+See [contract v5](docs/contract-v5.md#mcp-tools) for the results and errors.
 
 The helper verifies the server at connection time and provides the
 authentication header. Keep `127.0.0.1` in the URL. If you previously
@@ -178,7 +188,7 @@ page from the test instance, run the following command.
 serfa unpublish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
 ```
 
-See [contract v4](docs/contract-v4.md).
+See the [standalone page contract](docs/contract-v4.md).
 
 When you finish the example, stop the server with `kill "$serfa_demo_pid"`.
 
@@ -189,11 +199,33 @@ Use `serfa list` to find questions, `serfa show <id>` to read one, and
 For [bounded agent waits](docs/cli.md#bounded-waits-for-agents), add
 `--cycle 1` to return on the first answer, on closure (exit `8`), or after
 55 minutes of silence.
-To change a question's schema, create a question with a new ID.
 
-Answers that fail validation are saved with `valid: false` and their errors.
-Check the validation result before using an answer in a workflow. See the
-[CLI reference](docs/cli.md) for commands, formats, and exit codes.
+Use `serfa answer <id> <json>` to submit an answer, or `serfa answer <id> -`
+to read the JSON from standard input. Add `--comment` to explain it.
+
+To change a question's schema, create a question with a new ID. With
+`serfa ask <new-id> --schema <file> --supersedes <id>`, it also closes the
+old one. Use `serfa close <id>` to cancel a question nobody needs answered, and
+`serfa link <id> --follows <id>` to connect related questions. A closure is
+final: the question stays readable, and an answer sent afterwards is kept
+with `late: true` but wakes no waiting workflow. See
+[contract v5](docs/contract-v5.md).
+
+### Read an answer
+
+Check these fields before using an answer in a workflow.
+
+- **`valid`** is the validation result. An answer that breaks the schema is
+  saved with `valid: false` and its `errors`.
+- **`provenance`** is the credential Serfa verified when it stored the
+  answer: `question_key` for the question page link, `account_token` for a
+  client with your token, such as the CLI, or `unknown` for an answer that
+  predates the field. It identifies neither the author nor whether a person
+  answered. See [answer provenance](docs/contract-v4.md#answer-provenance-17).
+- **`late`** is present, and `true`, only on an answer sent after the
+  question closed.
+
+See the [CLI reference](docs/cli.md) for commands, formats, and exit codes.
 
 ## Agent skill
 
