@@ -494,7 +494,8 @@ dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
   - **Integrity and version.** The same checks as startup apply
     (#53, #60). The backup must pass `quick_check` and use a known SQL
     schema. A schema newer than the running server's gives
-    `request_invalid` and exit code `4`.
+    `request_invalid` and exit code `4`. The message says that a newer
+    Serfa made the backup, whatever tables or columns it adds.
   - **Every row.** Serfa copies rows one at a time into a new database
     created from its schema with foreign keys enabled. This also migrates
     older backups. It rejects rows that no version of Serfa could have

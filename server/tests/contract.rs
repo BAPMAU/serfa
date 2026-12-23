@@ -2550,6 +2550,65 @@ fn restore_never_writes_the_copy() {
     }
 }
 
+/// A copy of a newer serfa is refused as such, whatever its schema adds or
+/// drops. Any SQLite file can carry a high `user_version`: without serfa's
+/// tables, it is not a newer serfa's. A copy of this version whose schema
+/// was changed keeps its own message.
+#[test]
+fn a_restore_names_a_newer_serfa() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = serfa::App::open(&dir.path().join("serfa.db"));
+    let store = app.store.clone().expect("a base");
+    let mut dump = Vec::new();
+    std::io::Read::read_to_end(&mut store.dump().unwrap(), &mut dump).unwrap();
+    let refused = |base: &[u8], sql: &str| {
+        let copy = dir.path().join("copy.db");
+        std::fs::write(&copy, base).unwrap();
+        rusqlite::Connection::open(&copy)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        match store.restore(&copy, || {}) {
+            Err(serfa::sqlite::Refused::Invalid(why)) => why,
+            Err(other) => panic!("{sql}: {other:?}"),
+            Ok(_) => panic!("{sql}: restored"),
+        }
+    };
+    let newer = "made by a newer serfa (schema 6, this one knows 5); upgrade serfa";
+    for sql in [
+        "PRAGMA user_version = 6;",
+        "CREATE TABLE tags (x TEXT); PRAGMA user_version = 6;",
+        "ALTER TABLE questions ADD COLUMN tag TEXT; PRAGMA user_version = 6;",
+        "DROP TABLE supersedes; PRAGMA user_version = 6;",
+    ] {
+        assert_eq!(refused(&dump, sql), newer, "{sql}");
+    }
+    for (base, sql, why) in [
+        (
+            &dump[..],
+            "CREATE TABLE tags (x TEXT);",
+            "this copy defines what serfa does not: table \"tags\"",
+        ),
+        (
+            &[],
+            "CREATE TABLE places (x TEXT); PRAGMA user_version = 80;",
+            "this copy defines what serfa does not: table \"places\"",
+        ),
+        (
+            &[],
+            "CREATE TABLE questions (x TEXT); PRAGMA user_version = 80;",
+            "this copy defines what serfa does not: table \"questions\"",
+        ),
+        (
+            &[],
+            "CREATE TABLE answers (x TEXT); PRAGMA user_version = 80;",
+            "this copy defines what serfa does not: table \"answers\"",
+        ),
+    ] {
+        assert_eq!(refused(base, sql), why, "{sql}");
+    }
+}
+
 /// A restore checks each row of the copy up to its bound, neither one
 /// short of it nor one past. Restored: a page of `MAX_PAGE_BYTES`, the
 /// answer number 2^32 - 1, a schema past the cost bound (kept, never

@@ -152,12 +152,16 @@ goes through `serfa close --superseded-by` or the `close_question` tool.
 An archived row has a `Rouvrir` button instead, which reopens that question
 through `POST /reopenings`. The agent that waited for the answer left at
 the closure, and serfa cannot call it back. A notice says so and gives a
-message to paste to it, with a `Copier` button. `--after` counts the
-answers sent before the closure, so the agent also gets those sent since.
+message to paste to it, with a `Copier` button. An answer sent just before
+the closure may not have been handled, and serfa cannot tell: the message
+has the agent read the question again, handle the answers it has not
+handled, then watch after the answers it read, if it still needs one.
 
 ```text
 « Langue de la doc publique » est rouverte. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.
-[La question Serfa langue-doc est rouverte : reprends l’attente avec serfa watch langue-doc --after 1 --json] [Copier] [Fermer]
+[La question Serfa langue-doc est rouverte. Relis-la avec serfa show langue-doc --json et traite les
+ réponses que tu n’as pas encore traitées. S’il te faut encore une réponse, reprends l’attente avec
+ serfa watch langue-doc --after N --json, où N est le nombre de réponses relues.] [Copier] [Fermer]
 ```
 
 ## Search
