@@ -1,5 +1,5 @@
-//! serfa: a tiny server where an MCP client asks questions (id + JSON Schema)
-//! and anyone answers them over plain HTTP. `serfa` alone runs it; the other
+//! serfa: a tiny server where an agent asks questions (id + JSON Schema) and
+//! a person answers them on a page. `serfa` alone runs it; the other
 //! commands are its command line (`docs/cli.md`).
 
 // #11: no panic outside tests. An exception is written where it is, with
@@ -89,7 +89,7 @@ async fn serve(
     };
     let app = serfa::App::open(data);
     serfa::log!(
-        "serfa {} listening on http://{addr} (MCP at /mcp, data in {})",
+        "serfa {} listening on http://{addr} (data in {})",
         serfa::VERSION,
         data.display()
     );
@@ -99,8 +99,8 @@ async fn serve(
         serfa::log!("serfa stopping: no new connection; events streams end");
         stopping.cancel();
     });
-    // The requests still running get a few seconds, an MCP stream held
-    // open by a client included; then serfa goes, its last writes done or
+    // The requests still running get a few seconds, one held open by a
+    // client included; then serfa goes, its last writes done or
     // rolled back by SQLite.
     let grace = async {
         app.stopping.cancelled().await;

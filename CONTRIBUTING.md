@@ -104,20 +104,6 @@ launch. The audit workflows remain active. GitHub Actions updates keep
 a full SHA from the official repository. Verify the upstream tag and
 commit during review.
 
-The `mcp_responses_match_the_reference` test in `server/tests/contract.rs`
-compares MCP responses with
-[`server/tests/mcp-responses.json`](server/tests/mcp-responses.json).
-It covers `initialize` for each protocol version, `notifications/initialized`,
-`tools/list`, and successful and failed `tools/call` requests. The reference
-replaces request IDs, dates, session IDs, and the Serfa version with
-placeholders. The test catches response changes from Serfa or `rmcp` and
-protocol versions added or removed by the SDK. When the change is intended,
-regenerate the reference and review the diff in the pull request.
-
-```sh
-SERFA_MCP_REFERENCE=write cargo test --locked --test contract mcp_responses_match_the_reference
-```
-
 The [audit workflow](.github/workflows/dependency-audit.yml) checks the
 lockfiles on pull requests into `main`, pushes to `main`, and every week.
 `cargo audit` uses the current RustSec database and fails on known

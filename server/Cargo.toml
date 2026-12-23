@@ -1,6 +1,6 @@
 [package]
 name = "serfa"
-description = "Question/answer server: ask over MCP (id + JSON Schema), answer over HTTP"
+description = "Question/answer server: an agent asks (id + JSON Schema), a person answers on a page"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,13 +24,12 @@ libc = "0.2"
 percent-encoding = "2.3"
 # The CLI is a client of the HTTP API: plain HTTP on loopback, no TLS.
 reqwest = { version = "0.13", default-features = false }
-rmcp = { version = "3.8", features = ["server", "transport-streamable-http-server"] }
 # backup: restore loads a copy into the base while the service runs.
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: a schema keeps its properties in the order the client sent them.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
-# Stopping: the token that ends the events streams (already in the tree, by rmcp).
+# Stopping: the token that ends the events streams.
 tokio-util = "0.7"
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
@@ -39,5 +38,6 @@ rustix = { version = "1.1.6", features = ["fs"] }
 
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
-rmcp = { version = "3.8", features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"
+# io-util: the tests read and write sockets themselves.
+tokio = { version = "1", features = ["io-util"] }

@@ -1,5 +1,5 @@
 //! JSON read member by member: what serde_json's maps would merge in
-//! silence. Shared by the HTTP and MCP adapters.
+//! silence. Shared by the bodies of the HTTP API.
 
 use std::collections::BTreeSet;
 

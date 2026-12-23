@@ -2,7 +2,7 @@
 
 Use the `serfa` command to create questions, read and stream answers, publish
 HTML pages, and back up the local database. The CLI works with the running
-Serfa server and can be used without MCP. For a first walkthrough, see the
+Serfa server and is the way in for scripts and agents. For a first walkthrough, see the
 [quick start](https://github.com/BAPMAU/serfa/blob/main/README.md#quick-start).
 
 ## HTTP API client
@@ -12,8 +12,7 @@ live SQLite database.
 
 ```mermaid
 flowchart LR
-  T["serfa list · show · answer · ask · close · reopen · link · watch · publish · pages · unpublish · dump · restore"] -->|"HTTP + Bearer (loopback only)"| S["serfa serve (brew services)"]
-  A["Agent · MCP"] -->|/mcp| S
+  T["serfa list · show · answer · ask · upload · close · reopen · link · watch · publish · pages · unpublish · dump · restore"] -->|"HTTP + Bearer (loopback only)"| S["serfa serve (brew services)"]
   P["Page · browser"] -->|"/questions…"| S
   S --> DB[("~/.serfa/serfa.db")]
   S -.->|"Answer events for serfa watch"| T
@@ -54,9 +53,8 @@ On Linux, the messages name the
   `127.0.0.1:7777`. It accepts only `127.0.0.1`, `localhost`, or `[::1]`,
   optionally followed by a port from 1 to 65535 with no leading zero.
   Other addresses give exit code `2`. After verification, the CLI pins
-  `localhost` to the address that proved it holds the token. Claude Code
-  and browsers resolve it again, so `mcp-headers` and `dashboard` reject
-  `localhost`.
+  `localhost` to the address that proved it holds the token. A browser
+  resolves it again, so `dashboard` rejects `localhost`.
 - **Client identification.** The CLI sends `User-Agent: serfa-cli/<version>`.
   The server ignores it because any client can set it. The
   [provenance](contract-v4.md#answer-provenance-17) of a CLI answer is
@@ -106,11 +104,12 @@ serfa --help | --version
 
 | Command | Purpose | Route | Success |
 |---|---|---|---|
-| `serve [--addr] [--data]` | Start the MCP and HTTP server | | Runs until `SIGTERM` |
+| `serve [--addr] [--data]` | Start the server | | Runs until `SIGTERM` |
 | `list` | List questions | `GET /questions` (all pages) | `0` |
 | `show <id>` | Show a question, its schema, and its answers | `GET /questions/{id}` | `0` |
 | `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /questions/{id}/answers` | `0`, even when stored with `valid: false` |
 | `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a question and optionally upload its page | `POST /questions`, then `PUT /questions/{id}/page` | `0` |
+| `upload <id> <page.html>` | Set or replace the page of a question | `PUT /questions/{id}/page` | `0` |
 | `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions | `POST /closures` | `0` |
 | `reopen <id>…` | Reopen closed questions | `POST /reopenings` | `0` |
 | `link <id> --follows <id,…>` | Record that a question follows others | `POST /questions/{id}/links` | `0` |
@@ -122,7 +121,6 @@ serfa --help | --version
 | `dump <file>` | Copy the database to a SQLite file | `GET /admin/dump` | `0` |
 | `restore <file>` | Replace the database with a backup | `POST /admin/restore` | `0` |
 | `dashboard` | Print the dashboard link | `GET /proof` only | `0` |
-| `mcp-headers` | Write the MCP header for Claude Code | `GET /proof` only | `0` |
 
 Each client command calls `GET /proof` before sending the token (#17).
 The CLI leaves retries to the caller because a second attempt could
@@ -223,7 +221,7 @@ created. Whitespace outside the JSON specification invalidates a schema.
 
 With `--page`, the CLI then uploads raw HTML up to 1 MiB. An agent can
 start from `skills/serfa/page.html` for values or `briefing.html` for a
-decision, as in the MCP workflow.
+decision.
 
 ```text
 created logo-color-20261103-2215
@@ -233,14 +231,13 @@ page: http://127.0.0.1:7777/questions/logo-color-20261103-2215/page?key=…
 The page link is returned by `PUT /questions/{id}/page` under contract v2
 and includes the question key. If the question is created but the page
 upload fails, the CLI reports the failure and returns its exit code.
-The question already exists. Retry just the page upload with `curl`
-(`PUT /questions/{id}/page`) immediately after a successful `serfa list`
-has verified the server. Recreating the question returns `question_exists`.
+The question already exists: send just its page with
+[`serfa upload`](#upload-id-pagehtml), as the message says. Recreating the
+question returns `question_exists`.
 
 `ask` uses `POST /questions` under [contract v3](contract-v3.md#http-routes).
-It accepts `{id, schema}` like the MCP tool `create_question` and returns
-`201` with the question. Both use the same operation and report invalid
-IDs, IDs in use (`409`), and invalid schemas. Like `GET /questions`,
+It accepts `{id, schema}` and returns `201` with the question. It reports
+invalid IDs, IDs in use (`409`), and invalid schemas. Like `GET /questions`,
 creating a question requires the Bearer token. A page key grants access
 only to its question's routes, including submitting answers.
 
@@ -254,6 +251,32 @@ supersede that is closed already gives `question_closed` and exit code
 With `--json`, returns the new question. A successful `--page` upload
 adds `page_url`, like `GET /questions`. If the upload fails, standard
 output still contains the question and standard error contains the error.
+
+### `upload <id> <page.html>`
+
+Sends an HTML file as the page of a question that exists: its first page, or
+the one that replaces it. Use it to correct a page, or when `ask` created
+the question but not its page. Prints the page link, which stays the same
+from one page to the next.
+
+```text
+serfa upload logo-color-20261103-2215 page.html
+http://127.0.0.1:7777/questions/logo-color-20261103-2215/page?key=…
+```
+
+| Case | Result |
+|---|---|
+| Unknown question | `question_not_found`, exit code `3`. Nothing is created. |
+| Empty file, page that displays nothing, invalid UTF-8, or more than 1 MiB | Exit code `4` before the page is sent, as with `ask --page`. The question keeps the page it had. |
+| Missing file, or not a regular file | Exit code `2` |
+| Closed question | The page is replaced, exit code `0`. The question stays closed. |
+| Connection lost after the page left | Exit code `6`: `the page may have been uploaded: check with serfa show <id>`. Sending it again is safe. |
+
+The answers stay. A page already open in a browser shows the new one once
+reloaded. To publish a page without a question, use
+[`publish`](#standalone-pages-75).
+
+With `--json`, returns `{"url": "…"}`.
 
 ### `close <id>… [--superseded-by <id>] [--comment TEXT]`
 
@@ -287,8 +310,11 @@ reopened retention-draft
 ```
 
 The closure ended every `watch` on the question, and nothing starts them
-again. Run `serfa watch <id> --after <N>` with the number of answers
-already read: it also prints those sent while the question was closed.
+again. An answer read together with the closure was read, not acted on:
+`--after` would skip it. Read the question again with
+`serfa show <id> --json` and act on every answer not handled yet, including
+those sent while the question was closed. To wait for another, run
+`serfa watch <id> --after <N>` with the number of answers just read.
 
 With `--json`, returns the array of `POST /reopenings`, one `{"id",
 "reopened_at"}` per question.
@@ -426,26 +452,6 @@ listen while Serfa uses `127.0.0.1`. The command prints the link for manual
 opening because passing it to `open` would expose the key in `ps`.
 Use the command from a human terminal to keep the link out of agent
 conversations. It accepts no `--json` option.
-
-### `mcp-headers` (#17)
-
-Claude Code runs this `headersHelper` at every MCP connection and again
-after a `401` to get its headers. The command verifies server proof, then
-writes `{"Authorization":"Bearer <token>"}` on standard output. On
-failure, standard output stays empty and the command returns an exit code
-from the table. The helper verifies the URL in
-`CLAUDE_CODE_MCP_SERVER_URL` when set, or uses `--addr` otherwise. Use
-the absolute binary path to register the MCP server so Claude Code
-launched from the Dock can find it without Homebrew in its `PATH`.
-
-```sh
-claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$(brew --prefix)/opt/serfa/bin/serfa mcp-headers\"}"
-```
-
-This keeps the token out of `claude mcp add` arguments visible through
-`ps` and out of `~/.claude.json`. The command already writes JSON and
-accepts no `--json` option. Let Claude Code invoke the helper so its
-output stays out of agent conversations.
 
 ### `dump <file>` and `restore <file>` (#23)
 
@@ -638,12 +644,12 @@ The exit codes follow the categories from #11: usage, not found, invalid
 request, conflict, unavailable server, and internal error. Code `7`
 covers authentication (#12). Code `8` ends `watch` when the question
 closes ([contract v5](contract-v5.md#serfa-watch)). The [error contract](errors.md) defines
-the mapping to HTTP, MCP, and CLI. This table groups it by exit code.
+the mapping to HTTP and CLI. This table groups it by exit code.
 
 | Exit code | Meaning | Contract `code` |
 |---|---|---|
 | `0` | Success, including an answer with `valid: false` | |
-| `1` | Internal error, unexpected server response, or failed write to standard output. A closed pipe exits with `0`. | `internal`, `route_not_found`, `method_not_allowed`, `session_not_found` |
+| `1` | Internal error, unexpected server response, or failed write to standard output. A closed pipe exits with `0`. | `internal`, `route_not_found`, `method_not_allowed` |
 | `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
 | `3` | Question or page not found | `question_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
@@ -668,7 +674,7 @@ exit code before the code compiles.
 - **Formula.** Starts `serfa serve` (#13).
 - **Documentation.** The [README](https://github.com/BAPMAU/serfa/blob/main/README.md) shows the quick start. The
   [Serfa skill](../skills/serfa/SKILL.md) describes the CLI workflow for
-  agents without MCP.
+  agents.
 - **Dependencies.** The HTTP client is `reqwest` with its default
   features disabled. It was already a development dependency, and
   the binary already uses `hyper` and `tokio`. Measure binary size
@@ -681,7 +687,7 @@ exit code before the code compiles.
 |---|---|---|
 | HTTP or direct access | All client commands use the running server's HTTP API with the Bearer token. | Direct database access would hit the server's instance lock (#11), bypass server rules, and leave agents waiting for notifications. A hybrid that used direct access with the server stopped would add a second path for a rare case under `keep_alive`. |
 | Answer input | JSON through arguments or standard input. A person answers on the question page. | A guided terminal prompt from the schema existed and was removed: it repeated the form of the page. |
-| Creating questions through the CLI | `POST /questions` with `{id, schema}`, matching the MCP tool's input. | An MCP-speaking CLI would add another protocol and an MCP client to the binary. Without `ask`, an agent without MCP could not create questions. |
+| Creating questions through the CLI | `POST /questions` with `{id, schema}`. | Without `ask`, an agent would have to call the HTTP API and handle the token itself. |
 | Dump format (#23) | Exact SQLite copy for quick iteration. | JSON Lines is easier to edit by hand but would need stable serialization. Revisit it if editing the copy with `sqlite3` becomes a problem. |
 | Partial restore (#23) | `restore` replaces the whole database after creating a `.bak` copy. | Filters such as `--id`, `--since`, and `--until`. |
 | Restored rows (#54, 15 November 2026) | Accept rows a version of Serfa could have written. Preserve older rows under the rules they were written with. | Current ID and comment rules (#46) and strict schemas would make older databases and their `.bak` copies unrestorable without cleanup. Trusting the backup without checks could let a non-compiling schema fail every answer. |

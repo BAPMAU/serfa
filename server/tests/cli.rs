@@ -642,6 +642,135 @@ async fn ask() {
     assert!(app.serfa.get("halfway").is_err(), "nothing created");
 }
 
+/// `upload` puts a file as the page of a question, the first one or the
+/// next, and prints its link: a closed question takes one too, and stays
+/// closed.
+#[tokio::test]
+async fn upload() {
+    let (srv, app) = start_app(|_, app| logo(app)).await;
+    let file = |name: &str, html: &[u8]| {
+        let path = srv.dir.path().join(name);
+        std::fs::write(&path, html).unwrap();
+        path.display().to_string()
+    };
+    let (one, two) = (file("1.html", b"<p>one</p>"), file("2.html", b"<p>two</p>"));
+    let link = |id: &str| {
+        let key = serfa::token::question_key(&srv.token, id);
+        format!("http://{}/questions/{id}/page?key={key}", srv.addr)
+    };
+
+    let o = srv.cli(&["upload", "logo", &one]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), link("logo") + "\n");
+    assert_eq!(app.serfa.page("logo").unwrap(), "<p>one</p>");
+    let o = srv.cli(&["upload", "logo", &two, "--json"]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    let body: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(body, json!({"url": link("logo")}));
+    assert_eq!(app.serfa.page("logo").unwrap(), "<p>two</p>");
+    assert_eq!(app.serfa.get("logo").unwrap().answers.len(), 2);
+
+    // Refused: what the file holds (4), or a file that cannot be read (2).
+    // The page stays.
+    let big = "x".repeat(serfa_core::MAX_PAGE_BYTES + 1);
+    let missing = srv.dir.path().join("none.html").display().to_string();
+    for (page, code, why) in [
+        (file("empty.html", b""), 4, "empty.html is empty"),
+        (file("blank.html", b"<!-- <p>x</p>"), 4, "shows nothing"),
+        (file("big.html", big.as_bytes()), 4, "is larger than"),
+        (file("latin1.html", b"caf\xe9"), 4, "not UTF-8"),
+        (missing, 2, "cannot read"),
+    ] {
+        let o = srv.cli(&["upload", "logo", &page]).await;
+        assert_eq!(exit(&o), code, "{page}: {}", stderr(&o));
+        assert!(stderr(&o).contains(why), "{page}: {}", stderr(&o));
+        assert_eq!(stdout(&o), "", "{page}");
+        assert_eq!(app.serfa.page("logo").unwrap(), "<p>two</p>", "{page}");
+    }
+
+    // An unknown question: 3, and none is created.
+    let o = srv.cli(&["upload", "nope", &one, "--json"]).await;
+    assert_eq!(exit(&o), 3, "{}", stderr(&o));
+    let e: Value = serde_json::from_str(&stderr(&o)).unwrap();
+    assert_eq!(e["error"]["code"], "question_not_found");
+    assert_eq!(stdout(&o), "");
+    assert!(app.serfa.get("nope").is_err());
+
+    // A closed question takes its page, and stays closed.
+    assert_eq!(exit(&srv.cli(&["close", "older"]).await), 0);
+    let o = srv.cli(&["upload", "older", &one]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), link("older") + "\n");
+    assert_eq!(app.serfa.page("older").unwrap(), "<p>one</p>");
+    assert!(app.serfa.get("older").unwrap().closure.is_some());
+}
+
+/// A serfa that proves itself, then gives each reply in turn to the next
+/// request, and closes: an empty reply is a connection cut.
+fn scripted(token: &str, replies: Vec<&'static str>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let token = token.to_owned();
+    std::thread::spawn(move || {
+        prove(&listener, &token);
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    addr
+}
+
+/// `ask` creates the question, then its page does not go through: the exit
+/// code of the page's failure, and the command that puts it again. That
+/// one says what may have happened when the connection breaks.
+#[tokio::test]
+async fn a_page_that_fails_after_its_question_names_upload() {
+    let srv = start(|_, _| {}).await;
+    let page = srv.dir.path().join("page.html");
+    std::fs::write(&page, "<p>x</p>").unwrap();
+    let page = page.display().to_string();
+    let created = "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{\"id\":\"q\"}";
+    for json in [false, true] {
+        let addr = scripted(&srv.token, vec![created, ""]);
+        let mut args = vec!["ask", "q", "--schema", "-", "--page", &page];
+        args.extend(["--addr", &addr]);
+        args.extend(json.then_some("--json"));
+        let o = srv.cli_with(&args, "{}").await;
+        assert_eq!(exit(&o), 6, "{}", stderr(&o));
+        let why = stderr(&o);
+        assert!(
+            why.contains("q is created, but not its page; send it with serfa upload q <page.html>"),
+            "{why}"
+        );
+        let told = if json {
+            "{\"id\":\"q\"}\n"
+        } else {
+            "created q\n"
+        };
+        assert_eq!(stdout(&o), told);
+    }
+    let addr = scripted(&srv.token, vec![""]);
+    let o = srv.cli(&["upload", "q", &page, "--addr", &addr]).await;
+    assert_eq!(exit(&o), 6, "{}", stderr(&o));
+    assert!(
+        stderr(&o).ends_with("broke: the page may have been uploaded: check with serfa show q\n"),
+        "{}",
+        stderr(&o)
+    );
+    // An answer that is not the contract's gives no link: 1.
+    let odd = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+    for json in [false, true] {
+        let addr = scripted(&srv.token, vec![odd]);
+        let mut args = vec!["upload", "q", &page, "--addr", &addr];
+        args.extend(json.then_some("--json"));
+        let o = srv.cli(&args).await;
+        assert_eq!(exit(&o), 1, "{}", stderr(&o));
+        assert_eq!(stdout(&o), "");
+    }
+}
+
 /// A command that runs until stopped, its lines read as they come.
 struct Running {
     child: std::process::Child,
@@ -880,25 +1009,19 @@ async fn dashboard() {
     assert_eq!(exit(&srv.cli(&["dashboard", "--json"]).await), 2);
 }
 
-/// An address off loopback (#112): `dashboard` and `mcp-headers` refuse
-/// `localhost` too, so the refusal does not propose it.
+/// An address off loopback (#112): `dashboard` refuses `localhost` too, so
+/// the refusal does not propose it.
 #[tokio::test]
 async fn a_refused_address_proposes_what_the_command_takes() {
     let srv = start(|_, _| {}).await;
-    let off = "192.0.2.1:80";
-    for o in [
-        srv.cli(&["dashboard", "--addr", off]).await,
-        mcp_headers(&srv, None, off).await,
-        mcp_headers(&srv, Some(&format!("http://{off}/mcp")), &srv.addr).await,
-    ] {
-        let why = stderr(&o);
-        assert_eq!(exit(&o), 2, "{why}");
-        assert!(
-            why.contains("not a loopback address") && why.contains("127.0.0.1"),
-            "{why}"
-        );
-        assert!(!why.contains("localhost"), "{why}");
-    }
+    let o = srv.cli(&["dashboard", "--addr", "192.0.2.1:80"]).await;
+    let why = stderr(&o);
+    assert_eq!(exit(&o), 2, "{why}");
+    assert!(
+        why.contains("not a loopback address") && why.contains("127.0.0.1"),
+        "{why}"
+    );
+    assert!(!why.contains("localhost"), "{why}");
 }
 
 /// One respondent nests an answer as deep as the server takes it: `list`
@@ -1241,37 +1364,9 @@ fn squat_on(
     });
 }
 
-/// `serfa mcp-headers`, as Claude Code runs it: `url` in
-/// CLAUDE_CODE_MCP_SERVER_URL, if any.
-async fn mcp_headers(srv: &Server, url: Option<&str>, addr: &str) -> Output {
-    let (home, db) = (srv.dir.path().to_owned(), srv.db.clone());
-    let (url, addr) = (url.map(String::from), addr.to_owned());
-    tokio::task::spawn_blocking(move || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_serfa"));
-        command
-            .args(["mcp-headers", "--addr", &addr, "--data"])
-            .arg(&db)
-            .env("HOME", home)
-            .env_remove("CLAUDE_CODE_MCP_SERVER_URL")
-            .env_remove("SERFA_ADDR");
-        if let Some(url) = url {
-            command.env("CLAUDE_CODE_MCP_SERVER_URL", url);
-        }
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        bounded::output(child, bounded::LIMIT)
-    })
-    .await
-    .unwrap()
-}
-
 /// A squatted port (#17): a program of another account that listens while
 /// serfa is stopped cannot prove it holds the token, so no command sends
-/// it, Claude Code's headersHelper included.
+/// it.
 #[tokio::test]
 async fn a_squatter_never_gets_the_token() {
     let srv = start(|_, app| logo(app)).await;
@@ -1282,6 +1377,7 @@ async fn a_squatter_never_gets_the_token() {
         vec!["show", "logo"],
         vec!["answer", "logo", "{}"],
         vec!["dashboard"],
+        vec!["upload", "logo", "page.html"],
         vec!["publish", "demo", "page.html"],
         vec!["pages"],
         vec!["unpublish", "demo"],
@@ -1293,13 +1389,6 @@ async fn a_squatter_never_gets_the_token() {
         assert!(stderr(&o).contains("did not prove"), "{}", stderr(&o));
         assert_eq!(stdout(&o), "", "{args:?}");
     }
-    let o = mcp_headers(&srv, None, &squat).await;
-    assert_eq!(exit(&o), 7, "{}", stderr(&o));
-    assert_eq!(stdout(&o), "");
-    // The URL Claude Code connects to wins over --addr.
-    let url = format!("http://{squat}/mcp");
-    let o = mcp_headers(&srv, Some(&url), &srv.addr).await;
-    assert_eq!(exit(&o), 7, "{}", stderr(&o));
     let seen = seen.lock().unwrap().to_ascii_lowercase();
     assert!(seen.contains("get /proof?challenge="), "{seen}");
     assert!(
@@ -1307,28 +1396,6 @@ async fn a_squatter_never_gets_the_token() {
         "{seen}"
     );
 
-    // Its own serfa: the header, nothing else.
-    let url = format!("http://{}/mcp", srv.addr);
-    let o = mcp_headers(&srv, Some(&url), &squat).await;
-    assert_eq!(exit(&o), 0, "{}", stderr(&o));
-    assert_eq!(
-        stdout(&o),
-        format!("{{\"Authorization\":\"Bearer {}\"}}\n", srv.token)
-    );
-    assert_eq!(exit(&srv.cli(&["mcp-headers", "--json"]).await), 2);
-
-    // An MCP URL in localhost is refused: Claude Code resolves it again on
-    // each connection, and may reach a squatter on [::1].
-    let port = srv.addr.rsplit(':').next().unwrap();
-    let local = format!("http://localhost:{port}/mcp");
-    let o = mcp_headers(&srv, Some(&local), &srv.addr).await;
-    assert_eq!(exit(&o), 2, "{}", stderr(&o));
-    assert!(stderr(&o).contains("write 127.0.0.1"), "{}", stderr(&o));
-    assert!(stderr(&o).contains("in the MCP URL"), "{}", stderr(&o));
-    assert_eq!(stdout(&o), "");
-    let o = mcp_headers(&srv, None, &format!("localhost:{port}")).await;
-    assert_eq!(exit(&o), 2, "{}", stderr(&o));
-    assert_eq!(stdout(&o), "");
     // A server that answers, then breaks the connection during the proof,
     // proved nothing: 7, not a stopped serfa.
     let cut = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

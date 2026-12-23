@@ -62,7 +62,7 @@ accordingly.
 - **Sending the key.** The dashboard sends it in
   `Authorization: Bearer <dashboard key>` only on `GET /questions`,
   `POST /closures`, and `POST /reopenings`. The key alone grants no access
-  to individual questions, pages, `/mcp`, or other writes. It closes
+  to individual questions, pages, or other writes. It closes
   questions, one or several at once, with the provenance `dashboard_key`,
   and reopens them: no question or answer is deleted. The browser does not send the key automatically, so it
   adds no CSRF surface, and the origin guard refuses a write from
@@ -147,7 +147,7 @@ The server closes all the picked questions or none. On a refusal, for
 example a question closed meanwhile in another tab, the bar shows
 `Rien n’a été archivé :` and the reason, keeps the selection, and the list
 reloads. The dashboard only cancels: superseding a question with another
-goes through `serfa close --superseded-by` or the `close_question` tool.
+goes through `serfa close --superseded-by`.
 
 An archived row has a `Rouvrir` button instead, which reopens that question
 through `POST /reopenings`. The agent that waited for the answer left at
@@ -178,7 +178,7 @@ An empty `À traiter` tab, with questions elsewhere, shows `Inbox zéro`.
 |---|---|---|
 | Implementation | A self-contained HTML page with native JavaScript, embedded with `include_str!` like `skills/serfa/page.html`. | htmx or an SPA would add a dependency or build for a list and a search field. |
 | Real-time updates | Reload the list when the dashboard tab becomes visible again (`visibilitychange`), for example after answering in another tab. | An SSE feed for the whole list would add an endpoint without a known use case. |
-| Question without a page | Show the row without a link. | Hiding the row would hide a question that might be waiting for an MCP or CLI answer. |
+| Question without a page | Show the row without a link. | Hiding the row would hide a question that might be waiting for a CLI answer. |
 
 ## Decisions (4 November 2026)
 

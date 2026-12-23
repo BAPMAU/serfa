@@ -5,11 +5,6 @@ use std::path::Path;
 
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Client, Method, StatusCode};
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rmcp::service::{RoleClient, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
 mod bounded;
@@ -59,24 +54,20 @@ impl Server {
         self.http.put(url).body(body).send().await.unwrap().status()
     }
 
-    /// An MCP client that sends `token` (none if `None`).
-    async fn mcp(&self, token: Option<&str>) -> RunningService<RoleClient, ()> {
-        let mut config = StreamableHttpClientTransportConfig::with_uri(format!("{}/mcp", self.url));
-        if let Some(token) = token {
-            config = config.auth_header(token);
-        }
-        ().serve(StreamableHttpClientTransport::from_config(config))
-            .await
-            .unwrap()
+    /// `POST` with the token: the status, and the JSON answered.
+    async fn post_json(&self, path: &str, body: Value) -> (u16, Value) {
+        let url = format!("{}{path}", self.url);
+        let res = self.http.post(url).body(body.to_string()).send().await;
+        let res = res.unwrap();
+        (res.status().as_u16(), res.json().await.unwrap())
     }
-}
 
-fn args(v: Value) -> serde_json::Map<String, Value> {
-    v.as_object().unwrap().clone()
-}
-
-fn text(res: &CallToolResult) -> &str {
-    &res.content[0].as_text().unwrap().text
+    /// `GET` with the token: the status, and the JSON answered.
+    async fn get_json(&self, path: &str) -> (u16, Value) {
+        let url = format!("{}{path}", self.url);
+        let res = self.http.get(url).send().await.unwrap();
+        (res.status().as_u16(), res.json().await.unwrap())
+    }
 }
 
 #[tokio::test]
@@ -231,15 +222,9 @@ async fn answer_provenance_comes_from_the_verified_credential() {
         .unwrap();
     assert_eq!(res.status(), 200);
 
-    let client = srv.mcp(Some(&srv.token)).await;
-    let provenances = async |client: &RunningService<RoleClient, ()>| {
-        let res = client
-            .call_tool(
-                CallToolRequestParams::new("get_question").with_arguments(args(json!({"id": "q"}))),
-            )
-            .await
-            .unwrap();
-        let q: Value = serde_json::from_str(text(&res)).unwrap();
+    let provenances = async |srv: &Server| {
+        let (status, q) = srv.get_json("/questions/q").await;
+        assert_eq!(status, 200, "{q}");
         q["answers"]
             .as_array()
             .unwrap()
@@ -248,7 +233,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        provenances(&client).await,
+        provenances(&srv).await,
         [
             "question_key",
             "account_token",
@@ -265,18 +250,15 @@ async fn answer_provenance_comes_from_the_verified_credential() {
         .unwrap();
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
     assert_eq!(
-        provenances(&client).await,
+        provenances(&srv).await,
         ["unknown", "unknown", "unknown", "unknown"]
     );
-    client.cancel().await.unwrap();
 
     let migrated = start(&legacy).await;
-    let client = migrated.mcp(Some(&migrated.token)).await;
     assert_eq!(
-        provenances(&client).await,
+        provenances(&migrated).await,
         ["unknown", "unknown", "unknown", "unknown"]
     );
-    client.cancel().await.unwrap();
 }
 
 #[tokio::test]
@@ -285,12 +267,14 @@ async fn question_answer_flow() {
     let db = dir.path().join("serfa.db");
     let srv = start(&db).await;
 
-    let client = srv.mcp(Some(&srv.token)).await;
-    let call = async |name: &'static str, a: Value| {
-        client
-            .call_tool(CallToolRequestParams::new(name).with_arguments(args(a)))
-            .await
-            .unwrap()
+    let ask = async |id: &str, schema: Value| {
+        let body = json!({"id": id, "schema": schema});
+        srv.post_json("/questions", body).await
+    };
+    let refused = async |id: &str, schema: Value, status: u16, code: &str| {
+        let (got, e) = ask(id, schema.clone()).await;
+        assert_eq!(got, status, "{id:?} {schema}: {e}");
+        assert_eq!(e["error"]["code"], code, "{id:?} {schema}: {e}");
     };
     let schema = json!({
         "type": "object",
@@ -298,31 +282,24 @@ async fn question_answer_flow() {
         "required": ["color"]
     });
 
-    // Create over MCP.
-    let res = call("create_question", json!({"id": "q1", "schema": schema})).await;
-    assert_ne!(res.is_error, Some(true), "create failed: {}", text(&res));
+    let (status, q) = ask("q1", schema.clone()).await;
+    assert_eq!(status, 201, "{q}");
+    // The fields of a new question, and nothing more.
+    let created_at = q["created_at"].clone();
+    assert_eq!(
+        q,
+        json!({"id": "q1", "schema": schema, "created_at": created_at, "answers": []})
+    );
     // Questions are immutable: same id is refused.
-    let res = call("create_question", json!({"id": "q1", "schema": {}})).await;
-    assert_eq!(res.is_error, Some(true), "duplicate id must be refused");
+    refused("q1", json!({}), 409, "question_exists").await;
     // An invalid schema is refused.
-    let res = call(
-        "create_question",
-        json!({"id": "q2", "schema": {"type": 42}}),
-    )
-    .await;
-    assert_eq!(res.is_error, Some(true), "invalid schema must be refused");
+    refused("q2", json!({"type": 42}), 422, "schema_invalid").await;
     // A schema cannot reach the server's files nor the network.
     for r in ["file:///etc/hosts", "http://127.0.0.1:9/x.json"] {
-        let res = call(
-            "create_question",
-            json!({"id": "ref", "schema": {"$ref": r}}),
-        )
-        .await;
-        assert_eq!(res.is_error, Some(true), "$ref {r} must be refused");
+        refused("ref", json!({"$ref": r}), 422, "schema_invalid").await;
     }
     // An empty id is refused.
-    let res = call("create_question", json!({"id": "", "schema": {}})).await;
-    assert_eq!(res.is_error, Some(true), "empty id must be refused");
+    refused("", json!({}), 400, "request_invalid").await;
 
     assert_eq!(
         srv.post("q1", r#"{"answer":{"color":"blue"},"comment":"first"}"#)
@@ -338,9 +315,9 @@ async fn question_answer_flow() {
     assert_eq!(srv.post("q1", r#"{"answer":null}"#).await, 422);
     assert_eq!(srv.post("q1", "not json").await, 400);
 
-    // Read everything back over MCP.
-    let res = call("get_question", json!({"id": "q1"})).await;
-    let q: Value = serde_json::from_str(text(&res)).unwrap();
+    // Read everything back.
+    let (status, q) = srv.get_json("/questions/q1").await;
+    assert_eq!(status, 200, "{q}");
     let answers = q["answers"].as_array().unwrap();
     assert_eq!(answers.len(), 4, "{q}");
     assert_eq!(answers[0]["comment"], "first");
@@ -354,16 +331,29 @@ async fn question_answer_flow() {
     let errors = bad["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{bad}");
     assert_eq!(errors[0]["path"], "/color");
-    let res = call("get_question", json!({"id": "nope"})).await;
-    assert_eq!(res.is_error, Some(true));
+    // The fields of a question, of an answer and of an error, and nothing
+    // more: what an agent reads.
+    let at = |i: usize| answers[i]["created_at"].clone();
+    assert_eq!(
+        q,
+        json!({"id": "q1", "schema": schema, "created_at": created_at, "answers": [
+            {"answer": {"color": "blue"}, "comment": "first", "valid": true,
+             "created_at": at(0), "provenance": "account_token"},
+            {"answer": {"color": "red"}, "valid": true,
+             "created_at": at(1), "provenance": "account_token"},
+            {"comment": "comment only", "valid": true,
+             "created_at": at(2), "provenance": "account_token"},
+            {"answer": {"color": 3}, "valid": false,
+             "errors": [{"path": "/color", "message": "3 is not of type \"string\""}],
+             "created_at": at(3), "provenance": "account_token"},
+        ]})
+    );
+    let (status, e) = srv.get_json("/questions/nope").await;
+    assert_eq!(status, 404, "{e}");
 
     // Property order is kept as sent (the form shows fields in that order).
     let ordered = json!({"type": "object", "properties": {"zeta": {"type": "string"}, "alpha": {"type": "string"}}});
-    call(
-        "create_question",
-        json!({"id": "ordered", "schema": ordered}),
-    )
-    .await;
+    assert_eq!(ask("ordered", ordered).await.0, 201);
     let body = srv
         .http
         .get(format!("{}/questions/ordered", srv.url))
@@ -376,10 +366,14 @@ async fn question_answer_flow() {
         "property order lost: {body}"
     );
 
-    let res = call("list_questions", json!({})).await;
-    let all: Vec<Value> = serde_json::from_str(text(&res)).unwrap();
+    // The list gives the same questions, newest first, with the page link.
+    let (_, all) = srv.get_json("/questions").await;
+    let all = all.as_array().unwrap();
     assert_eq!(all.len(), 2);
-    client.cancel().await.unwrap();
+    assert_eq!(all[0]["id"], "ordered");
+    let mut listed = q.clone();
+    listed["page_url"] = Value::Null;
+    assert_eq!(all[1], listed);
 
     // Data is on disk. (A second serfa on the base would be refused: its
     // lock is held while this one runs.)
@@ -437,7 +431,7 @@ async fn token() {
         (Method::PUT, "/questions/q/page"),
         (Method::GET, "/questions/q/page"),
         (Method::GET, "/questions/q/events"),
-        (Method::POST, "/mcp"),
+        (Method::POST, "/questions"),
         (Method::GET, "/nowhere"),
     ];
     for (method, path) in &routes {
@@ -472,8 +466,6 @@ async fn token() {
             );
         }
     }
-    // MCP with the token: the other tests run their whole flow over it.
-    srv.mcp(Some(&srv.token)).await.cancel().await.unwrap();
 
     // The page link comes from the PUT: it carries the key of the question,
     // never the token. A wrong key, or the token itself, is refused; the key
@@ -545,7 +537,7 @@ async fn token() {
         (Method::POST, "/questions/other/answers", 401),
         (Method::GET, "/questions", 401),
         (Method::PUT, "/questions/q/page", 401),
-        (Method::POST, "/mcp", 401),
+        (Method::POST, "/questions", 401),
     ] {
         let r = send(&method, path, with_key()).await;
         assert_eq!(r.status(), code, "{method} {path} with the key of q");
@@ -599,16 +591,9 @@ async fn dashboard() {
     let key = serfa::token::dashboard_key(&srv.token);
     assert_eq!(key, serfa::token::question_key(&srv.token, ""));
     assert_ne!(key, srv.token);
-    let client = srv.mcp(Some(&srv.token)).await;
-    let res = client
-        .call_tool(
-            CallToolRequestParams::new("create_question")
-                .with_arguments(args(json!({"id": "", "schema": {}}))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.is_error, Some(true), "the empty id must be refused");
-    client.cancel().await.unwrap();
+    let empty = json!({"id": "", "schema": {}});
+    let (status, _) = srv.post_json("/questions", empty).await;
+    assert_eq!(status, 400, "the empty id must be refused");
 
     // Newest first, each with its page link, the one the PUT gave, or null.
     for id in ["first", "a-b", "last"] {
@@ -670,7 +655,6 @@ async fn dashboard() {
         (Method::POST, "/questions/first/answers"),
         (Method::PUT, "/questions/first/page"),
         (Method::POST, "/questions"),
-        (Method::POST, "/mcp"),
         (Method::GET, "/nowhere"),
     ] {
         assert_eq!(
@@ -836,20 +820,18 @@ async fn loopback_only() {
 
 /// `Host` is a loopback host, and a port if any, nothing else: a user part,
 /// a path, an empty or odd port, a space or a second `Host` names another
-/// authority, or none (#131). The same on the API and on `/mcp`.
+/// authority, or none (#131). The same for a read and a write.
 #[tokio::test]
 async fn host_is_a_strict_authority() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
-    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    create(&srv, "q").await;
     let routes = || {
         [
             srv.http.get(format!("{}/questions", srv.url)),
             srv.http
-                .post(format!("{}/mcp", srv.url))
-                .header("accept", "application/json, text/event-stream")
-                .header("content-type", "application/json")
-                .body(init),
+                .post(format!("{}/questions/q/answers", srv.url))
+                .body(r#"{"comment":"x"}"#),
         ]
     };
     for host in [
@@ -891,7 +873,7 @@ async fn host_is_a_strict_authority() {
     ] {
         for req in routes() {
             let res = req.header("host", host).send().await.unwrap();
-            assert_eq!(res.status(), 200, "{host}");
+            assert!(res.status().is_success(), "{host}: {}", res.status());
         }
     }
 }
@@ -1148,18 +1130,11 @@ impl Events {
     }
 }
 
-/// Creates a question with an empty schema over MCP.
+/// Creates a question with an empty schema.
 async fn create(srv: &Server, id: &str) {
-    let client = srv.mcp(Some(&srv.token)).await;
-    let res = client
-        .call_tool(
-            CallToolRequestParams::new("create_question")
-                .with_arguments(args(json!({"id": id, "schema": {}}))),
-        )
-        .await
-        .unwrap();
-    assert_ne!(res.is_error, Some(true));
-    client.cancel().await.unwrap();
+    let body = json!({"id": id, "schema": {}});
+    let (status, q) = srv.post_json("/questions", body).await;
+    assert_eq!(status, 201, "{q}");
 }
 
 /// `GET /proof` (#17): without a token, serfa proves it holds its own, so
@@ -1221,7 +1196,7 @@ async fn proof() {
 }
 
 /// Every error has the body of `docs/errors.md`: `code`, `message` and
-/// `request_id`, over HTTP as over MCP.
+/// `request_id`.
 #[tokio::test]
 async fn error_contract() {
     let dir = tempfile::tempdir().unwrap();
@@ -1255,6 +1230,7 @@ async fn error_contract() {
     let res = srv.http.get(url("/nowhere")).send().await.unwrap();
     check(res, 404, "route_not_found").await;
     let res = srv.http.delete(url("/questions/q")).send().await.unwrap();
+    assert!(res.headers().contains_key("allow"), "{:?}", res.headers());
     check(res, 405, "method_not_allowed").await;
     let res = srv.http.post(url("/questions/q/answers")).body("{").send();
     check(res.await.unwrap(), 400, "request_invalid").await;
@@ -1294,43 +1270,18 @@ async fn error_contract() {
     );
     assert_ne!(a["error"]["request_id"], b["error"]["request_id"]);
 
-    // MCP: a tool error carries the same body in structuredContent.
-    let client = srv.mcp(Some(&srv.token)).await;
-    let call = async |name: &'static str, a: Value| {
-        client
-            .call_tool(CallToolRequestParams::new(name).with_arguments(args(a)))
-            .await
-            .unwrap()
-    };
-    for (name, a, code) in [
+    // What a creation refuses.
+    for (body, status, code) in [
+        (json!({"id": "q", "schema": {}}), 409, "question_exists"),
+        (json!({"id": "", "schema": {}}), 400, "request_invalid"),
         (
-            "create_question",
-            json!({"id": "q", "schema": {}}),
-            "question_exists",
-        ),
-        (
-            "create_question",
-            json!({"id": "", "schema": {}}),
-            "request_invalid",
-        ),
-        (
-            "create_question",
             json!({"id": "s", "schema": {"type": 42}}),
+            422,
             "schema_invalid",
         ),
-        ("get_question", json!({"id": "nope"}), "question_not_found"),
     ] {
-        let res = call(name, a).await;
-        assert_eq!(res.is_error, Some(true), "{code}");
-        let body = res.structured_content.clone().unwrap();
-        assert_eq!(body["error"]["code"], code, "{body}");
-        assert!(
-            body["error"]["request_id"]
-                .as_str()
-                .is_some_and(|m| !m.is_empty())
-        );
-        let text: Value = serde_json::from_str(text(&res)).unwrap();
-        assert_eq!(text, body);
+        let res = srv.http.post(url("/questions")).body(body.to_string());
+        check(res.send().await.unwrap(), status, code).await;
     }
 }
 
@@ -1467,28 +1418,20 @@ async fn internal_error_hides_its_cause() {
     }
 }
 
-/// The id rule (#11) binds new questions over MCP; a question stored
+/// The id rule (#11) binds new questions; a question stored
 /// before the rule keeps its id and stays reachable.
 #[tokio::test]
 async fn id_rule() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("serfa.db");
     let srv = start(&db).await;
-    let client = srv.mcp(Some(&srv.token)).await;
     for id in ["a/b", "..", "50%", "a b", "é"] {
-        let res = client
-            .call_tool(
-                CallToolRequestParams::new("create_question")
-                    .with_arguments(args(json!({"id": id, "schema": {}}))),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.is_error, Some(true), "{id}");
-        let body = res.structured_content.clone().unwrap();
+        let body = json!({"id": id, "schema": {}});
+        let (status, body) = srv.post_json("/questions", body).await;
+        assert_eq!(status, 400, "{id}: {body}");
         assert_eq!(body["error"]["code"], "request_invalid", "{body}");
         assert_eq!(body["error"]["details"][0]["path"], "/id", "{body}");
     }
-    client.cancel().await.unwrap();
 
     rusqlite::Connection::open(&db)
         .unwrap()
@@ -1768,10 +1711,10 @@ fn a_bad_token_says_how_to_restart() {
     );
 }
 
-/// A degraded serfa answers every request 503 storage_unavailable, over
-/// HTTP and on /mcp, without the base's path.
+/// A degraded serfa answers every request 503 storage_unavailable, a read
+/// as a write, without the base's path.
 async fn degraded(srv: &Server) {
-    for (method, path) in [(Method::GET, "/questions"), (Method::POST, "/mcp")] {
+    for (method, path) in [(Method::GET, "/questions"), (Method::POST, "/questions")] {
         let res = srv
             .http
             .request(method, format!("{}{path}", srv.url))
@@ -1789,7 +1732,7 @@ async fn degraded(srv: &Server) {
     }
 }
 
-/// `POST /questions`: the MCP tool `create_question` over HTTP, Bearer only.
+/// `POST /questions`, Bearer only.
 #[tokio::test]
 async fn create_over_http() {
     let dir = tempfile::tempdir().unwrap();
@@ -1816,7 +1759,7 @@ async fn create_over_http() {
         .keys()
         .collect();
     assert_eq!(keys, ["zeta", "alpha"]);
-    // The same use case as MCP: readable there.
+    // Readable at once.
     let res = srv.http.get(format!("{url}/q1")).send().await.unwrap();
     assert_eq!(res.status(), 200);
 
@@ -2412,191 +2355,30 @@ async fn dump_and_restore() {
     }
 }
 
-/// MCP (#11): what the SDK refuses before a tool, and the arguments of a
-/// tool, follow the error contract too.
+/// serfa no longer speaks MCP (contract v6): `/mcp` is an unknown route.
 #[tokio::test]
-async fn mcp_inputs() {
+async fn mcp_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
-    let mcp = format!("{}/mcp", srv.url);
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
-    let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-
-    async fn refused(res: reqwest::Response, status: u16, code: &str) -> Value {
-        assert_eq!(res.status(), status, "{code}");
-        let ct = res.headers()["content-type"].to_str().unwrap().to_owned();
-        let body = res.text().await.unwrap();
-        assert_eq!(ct, "application/json", "{code}: {body}");
-        let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["error"]["code"], code, "{body}");
-        assert!(
-            body["error"]["request_id"]
-                .as_str()
-                .is_some_and(|m| !m.is_empty())
-        );
-        body
-    }
-    let post = |accept: &str, ct: &str, body: &'static str| {
-        srv.http
-            .post(&mcp)
-            .header("accept", accept)
-            .header("content-type", ct)
-            .body(body)
-    };
-    let both = "application/json, text/event-stream";
-
-    let res = post("text/html", "application/json", init)
-        .send()
-        .await
-        .unwrap();
-    refused(res, 400, "request_invalid").await;
-    let res = post(both, "text/plain", init).send().await.unwrap();
-    refused(res, 400, "request_invalid").await;
-    let res = post(both, "application/json", list).header("mcp-session-id", "nope");
-    refused(res.send().await.unwrap(), 404, "session_not_found").await;
-
-    let res = post(both, "application/json", list).header("mcp-protocol-version", "1999-01-01");
-    let body = refused(res.send().await.unwrap(), 400, "request_invalid").await;
-    let message = body["error"]["message"].as_str().unwrap();
-    assert!(message.contains("MCP-Protocol-Version"), "{message}");
-
-    // A method /mcp does not serve keeps its Allow header.
-    let res = srv.http.put(&mcp).send().await.unwrap();
-    assert!(res.headers().contains_key("allow"), "{:?}", res.headers());
-    refused(res, 405, "method_not_allowed").await;
-    let res = post(both, "application/json", list).send().await.unwrap();
-    refused(res, 400, "request_invalid").await;
-    let res = post(both, "application/json", "{").send().await.unwrap();
-    refused(res, 400, "request_invalid").await;
-    let res = srv
-        .http
-        .get(&mcp)
-        .header("accept", "text/html")
-        .send()
-        .await
-        .unwrap();
-    refused(res, 400, "request_invalid").await;
-
-    // `arguments` that is not an object: the SDK answers in JSON-RPC
-    // (docs/errors.md lists it outside the contract).
-    let res = post(both, "application/json", init).send().await.unwrap();
-    let session = res.headers()["mcp-session-id"].to_str().unwrap().to_owned();
-    let initialized = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-    let res = post(both, "application/json", initialized).header("mcp-session-id", &session);
-    assert_eq!(res.send().await.unwrap().status(), 202);
-    let call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_question","arguments":[1]}}"#;
-    let res = post(both, "application/json", call).header("mcp-session-id", &session);
-    let text = res.send().await.unwrap().text().await.unwrap();
-    assert!(text.contains("-32601"), "{text}");
-
-    // A member sent twice anywhere in the message is refused before the
-    // SDK, which would keep the last one: the schema stays the one sent.
-    let twice = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_question","arguments":{"id":"t","schema":{"type":"object","type":"string"}}}}"#;
-    let res = post(both, "application/json", twice).header("mcp-session-id", &session);
-    let body = refused(res.send().await.unwrap(), 400, "request_invalid").await;
-    assert_eq!(
-        body["error"]["details"][0]["path"], "/params/arguments/schema/type",
-        "{body}"
-    );
-
-    // A body too large, by a few bytes only: far over the limit, the server
-    // answers before reading it all, and the client may see a reset.
-    let res = post(both, "application/json", "").body("x".repeat((4 << 20) + 16));
-    refused(res.send().await.unwrap(), 413, "payload_too_large").await;
-
-    // Tool arguments: serfa reads them, and names the faulty one.
-    let client = srv.mcp(Some(&srv.token)).await;
-    for (a, path) in [
-        (json!({"id": "q"}), "/schema"),
-        (json!({"schema": {}}), "/id"),
-        (json!({"id": 3, "schema": {}}), "/id"),
-        (json!({"id": "q", "schema": {}, "extra": 1}), "/extra"),
-    ] {
-        let res = client
-            .call_tool(CallToolRequestParams::new("create_question").with_arguments(args(a)))
+    for method in [Method::POST, Method::GET, Method::DELETE] {
+        let res = srv
+            .http
+            .request(method.clone(), format!("{}/mcp", srv.url))
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .body(init)
+            .send()
             .await
             .unwrap();
-        assert_eq!(res.is_error, Some(true), "{path}");
-        let body = res.structured_content.clone().unwrap();
-        assert_eq!(body["error"]["code"], "request_invalid", "{body}");
-        assert_eq!(body["error"]["details"][0]["path"], path, "{body}");
-    }
-    let res = client
-        .call_tool(CallToolRequestParams::new("get_question"))
-        .await
-        .unwrap();
-    let body = res.structured_content.clone().unwrap();
-    assert_eq!(body["error"]["details"][0]["path"], "/id", "{body}");
-
-    let res = client
-        .call_tool(
-            CallToolRequestParams::new("list_questions").with_arguments(args(json!({"foo": 1}))),
-        )
-        .await
-        .unwrap();
-    let body = res.structured_content.clone().unwrap();
-    assert_eq!(body["error"]["details"][0]["path"], "/foo", "{body}");
-
-    // The advertised input schemas stay the typed ones, closed like the code.
-    let tools = client.list_all_tools().await.unwrap();
-    let create = tools.iter().find(|t| t.name == "create_question").unwrap();
-    let required = &create.input_schema["required"];
-    assert_eq!(
-        *required,
-        json!(["id", "schema"]),
-        "{:?}",
-        create.input_schema
-    );
-    for tool in &tools {
-        let schema = &tool.input_schema;
-        assert_eq!(
-            schema["additionalProperties"], false,
-            "{}: {schema:?}",
-            tool.name
-        );
-        assert!(
-            schema.get("description").is_none(),
-            "{}: {schema:?}",
-            tool.name
-        );
-    }
-}
-
-/// What the SDK refuses before any tool reaches the client in the error
-/// contract, with a message that names what to fix (`docs/errors.md`).
-#[tokio::test]
-async fn mcp_refusals_say_what_to_fix() {
-    let dir = tempfile::tempdir().unwrap();
-    let srv = start(&dir.path().join("serfa.db")).await;
-    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-    let both = "application/json, text/event-stream";
-    let post = |accept: &str, ct: &str, body: &'static str| {
-        srv.http
-            .post(format!("{}/mcp", srv.url))
-            .header("accept", accept)
-            .header("content-type", ct)
-            .body(body)
-    };
-    for (req, message) in [
-        (post("text/html", "application/json", list), "send Accept:"),
-        (post(both, "text/plain", list), "send Content-Type:"),
-        (
-            post(both, "application/json", "{"),
-            "not a JSON-RPC message",
-        ),
-    ] {
-        let res = req.send().await.unwrap();
-        assert_eq!(res.status(), 400, "{message}");
+        assert_eq!(res.status(), 404, "{method}");
         let body: Value = res.json().await.unwrap();
-        assert_eq!(body["error"]["code"], "request_invalid", "{body}");
-        let text = body["error"]["message"].as_str().unwrap();
-        assert!(text.contains(message), "{body}");
+        assert_eq!(body["error"]["code"], "route_not_found", "{method}: {body}");
     }
 }
 
 /// The log gives a degraded serfa's cause under the request id the client
-/// got (`docs/errors.md`), and the status of a JSON-RPC error the SDK sends
-/// with an error status.
+/// got (`docs/errors.md`).
 #[tokio::test]
 async fn the_log_names_each_refusal() {
     let dir = tempfile::tempdir().unwrap();
@@ -2617,25 +2399,6 @@ async fn the_log_names_each_refusal() {
         line.is_some_and(|l| l.contains("not a serfa token")),
         "{log}"
     );
-
-    // Protocol 2026-07-28 without the _meta it requires.
-    let dir = tempfile::tempdir().unwrap();
-    let (_serfa, url, token) = binary(dir.path()).await;
-    let res = Client::new()
-        .post(format!("{url}/mcp"))
-        .bearer_auth(&token)
-        .header("accept", "application/json, text/event-stream")
-        .header("content-type", "application/json")
-        .header("mcp-protocol-version", "2026-07-28")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 400);
-    let text = res.text().await.unwrap();
-    assert!(text.contains("-32602"), "{text}");
-    let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
-    assert!(log.contains(" 400 POST \"/mcp\"\n"), "{log}");
 }
 
 /// A refused answer body says what is wrong with it.
@@ -3374,7 +3137,7 @@ async fn binary(dir: &Path) -> (KillOnDrop, String, String) {
         let started = std::time::Instant::now();
         // Serving first, then the token: serfa writes its token before it
         // serves, while a token read first could be a file just created, still
-        // empty (the 401 that sigterm_with_an_mcp_session met now and then).
+        // empty (a 401 that a test met now and then).
         while child.try_wait().unwrap().is_none() {
             let served = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
@@ -3443,41 +3206,70 @@ async fn the_log_is_private_and_bounded() {
     assert!(text.contains("listening on"), "{text}");
 }
 
-/// An MCP session held open at the stop: its calls are not cut, the stop
-/// waits its grace, then serfa exits 0. A tool error is in the log.
+/// A page sent in two halves to a serfa told to stop in between. The
+/// connection, once the first half is on its way.
+fn half_sent(url: &str, token: &str, id: &str) -> std::net::TcpStream {
+    use std::io::Write;
+    let addr = url.strip_prefix("http://").unwrap();
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    let bound = Some(std::time::Duration::from_secs(10));
+    stream.set_read_timeout(bound).unwrap();
+    let head = format!(
+        "PUT /questions/{id}/page HTTP/1.1\r\nhost: {addr}\r\nauthorization: Bearer {token}\r\ncontent-length: 8\r\n\r\n<p>x"
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream
+}
+
+/// Two requests under way at the stop: the one that ends within the grace
+/// gets its answer, its work done; the one that never ends does not hold
+/// serfa past the grace, and serfa exits 0.
 #[tokio::test]
-async fn sigterm_with_an_mcp_session() {
+async fn sigterm_with_requests_under_way() {
+    use std::io::{Read, Write};
     let dir = tempfile::tempdir().unwrap();
     let (mut serfa, url, token) = binary(dir.path()).await;
-    let mut config = StreamableHttpClientTransportConfig::with_uri(format!("{url}/mcp"));
-    config = config.auth_header(token);
-    let client = ().serve(StreamableHttpClientTransport::from_config(config)).await.unwrap();
-    let res = client
-        .call_tool(
-            CallToolRequestParams::new("get_question").with_arguments(args(json!({"id": "nope"}))),
-        )
-        .await
-        .unwrap();
-    let request_id = res.structured_content.clone().unwrap()["error"]["request_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let http = Client::new();
+    for id in ["ends", "stalls"] {
+        let res = http
+            .post(format!("{url}/questions"))
+            .bearer_auth(&token)
+            .body(json!({"id": id, "schema": {}}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+    }
+    let mut ends = half_sent(&url, &token, "ends");
+    let stalls = half_sent(&url, &token, "stalls");
+    // Both requests are being read when the signal comes.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
     let started = std::time::Instant::now();
     // SAFETY: a signal to the child this test started.
     assert_eq!(unsafe { libc::kill(serfa.id() as i32, libc::SIGTERM) }, 0);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    ends.write_all(b"</p>").unwrap();
+    let mut reply = [0; 4096];
+    let n = ends.read(&mut reply).unwrap();
+    let reply = String::from_utf8_lossy(&reply[..n]).into_owned();
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+
     let status = bounded::status(&mut serfa, bounded::LIMIT);
+    let elapsed = started.elapsed();
     assert!(status.success(), "{status}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(7),
-        "{:?}",
-        started.elapsed()
-    );
+    let secs = std::time::Duration::from_secs;
+    assert!(elapsed >= secs(4) && elapsed < secs(7), "{elapsed:?}");
+    drop(stalls);
     let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
-    assert!(
-        log.contains(&format!("{request_id} 404 question_not_found tool error")),
-        "{log}"
-    );
-    drop(client);
+    assert!(log.contains("with requests still open"), "{log}");
+    let page: Option<String> = rusqlite::Connection::open(dir.path().join("serfa.db"))
+        .unwrap()
+        .query_row("SELECT page FROM questions WHERE id = 'ends'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(page.as_deref(), Some("<p>x</p>"));
 }
 
 /// A wrong address: exit 2, and no base nor token created.
@@ -3699,7 +3491,6 @@ async fn go_poc_defects() {
     for path in [
         "/questions",
         "/questions/q1",
-        "/mcp",
         "/",
         "/pages",
         "/p/no-key/q1/",
@@ -4114,7 +3905,7 @@ async fn standalone_page_keys() {
     for (method, path) in [
         (Method::GET, "/questions"),
         (Method::GET, "/questions/same"),
-        (Method::POST, "/mcp"),
+        (Method::POST, "/questions"),
         (Method::GET, "/pages"),
         (Method::PUT, "/pages/same"),
         (Method::DELETE, "/pages/same"),
@@ -4281,201 +4072,6 @@ async fn standalone_page_types() {
         assert_eq!(res.status(), 200, "{path}");
         assert_eq!(res.headers()["content-type"], mime, "{path}");
     }
-}
-
-/// The MCP responses, as a client reads them on the wire, against
-/// `server/tests/mcp-responses.json`: a change of the SDK (`rmcp`) or of
-/// serfa that changes a response fails here. What changes from one run to
-/// the next (request ids, dates, the session, serfa's version) is replaced
-/// by a placeholder. `SERFA_MCP_REFERENCE=write` rewrites the reference
-/// instead (CONTRIBUTING.md).
-#[tokio::test]
-async fn mcp_responses_match_the_reference() {
-    let dir = tempfile::tempdir().unwrap();
-    let srv = start(&dir.path().join("serfa.db")).await;
-    let init = |version: &str| {
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": version,
-            "capabilities": {},
-            "clientInfo": {"name": "contract", "version": "1"},
-        }})
-    };
-    let mut got = Vec::new();
-    // Each version the SDK knows, so that one it adds is a new exchange, and
-    // one it does not know.
-    let known = rmcp::model::ProtocolVersion::KNOWN_VERSIONS.iter();
-    for version in known.map(|v| v.as_str()).chain(["1999-01-01"]) {
-        got.push(mcp_exchange(&srv, None, init(version)).await.0);
-    }
-    let version = "2025-06-18";
-    let (record, session) = mcp_exchange(&srv, None, init(version)).await;
-    got.push(record);
-    let session = session.unwrap();
-    let session = Some((session.as_str(), version));
-    let call = |id: u64, name: &str, arguments: Value| {
-        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": {"name": name, "arguments": arguments}})
-    };
-    let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
-    for message in [
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-        call(3, "create_question", json!({"id": "q", "schema": schema})),
-        call(4, "create_question", json!({"id": "q", "schema": schema})),
-        call(5, "create_question", json!({"id": "r"})),
-        call(
-            6,
-            "create_question",
-            json!({"id": "r", "schema": {"type": 3}}),
-        ),
-    ] {
-        got.push(mcp_exchange(&srv, session, message).await.0);
-    }
-    // A valid answer and an invalid one, with their provenance, for
-    // get_question and list_questions to read.
-    assert_eq!(srv.post("q", r#"{"answer":{"ok":true}}"#).await, 201);
-    assert_eq!(srv.post("q", r#"{"answer":{"ok":1}}"#).await, 201);
-    for message in [
-        call(7, "get_question", json!({"id": "q"})),
-        call(8, "get_question", json!({"id": "nope"})),
-        // Arguments that are not an object: the SDK refuses the call before
-        // serfa, as a method it does not know (-32601).
-        call(9, "get_question", json!([1])),
-        call(10, "list_questions", json!({})),
-        call(11, "list_questions", json!({"foo": 1})),
-        call(12, "nope", json!({})),
-        json!({"jsonrpc": "2.0", "id": 13, "method": "nope"}),
-        json!({"jsonrpc": "2.0", "id": 14, "method": "ping"}),
-    ] {
-        got.push(mcp_exchange(&srv, session, message).await.0);
-    }
-    let got = normalized(Value::Array(got));
-
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mcp-responses.json");
-    let rewrite = "if that is wanted, SERFA_MCP_REFERENCE=write rewrites the reference \
-                   (CONTRIBUTING.md)";
-    if std::env::var("SERFA_MCP_REFERENCE").as_deref() == Ok("write") {
-        std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
-        return;
-    }
-    let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    // The requests first: a protocol version the SDK adds is a new request,
-    // not a change in the response to the next one.
-    let requests = |exchanges: &Value| {
-        let exchanges = exchanges.as_array().unwrap().iter();
-        Value::Array(exchanges.map(|e| e["request"].clone()).collect())
-    };
-    let (got_requests, want_requests) = (requests(&got), requests(&want));
-    assert!(
-        got_requests == want_requests,
-        "the requests changed (a protocol version the SDK added or dropped?); {rewrite}\n\
-         reference: {want_requests:#}\nnow: {got_requests:#}"
-    );
-    for (got, want) in got.as_array().unwrap().iter().zip(want.as_array().unwrap()) {
-        assert!(
-            got == want,
-            "the response to {} changed; {rewrite}\nreference: {want:#}\nnow: {got:#}",
-            want["request"]
-        );
-    }
-}
-
-/// Posts `message` on `/mcp` within `session` (its id and protocol version)
-/// and records the exchange; the session id the server sends, if any, is
-/// returned beside.
-async fn mcp_exchange(
-    srv: &Server,
-    session: Option<(&str, &str)>,
-    message: Value,
-) -> (Value, Option<String>) {
-    let mut post = srv
-        .http
-        .post(format!("{}/mcp", srv.url))
-        .header("accept", "application/json, text/event-stream")
-        .header("content-type", "application/json")
-        .body(message.to_string());
-    if let Some((id, version)) = session {
-        post = post
-            .header("mcp-session-id", id)
-            .header("mcp-protocol-version", version);
-    }
-    let res = post.send().await.unwrap();
-    let status = res.status().as_u16();
-    let header = |name| {
-        res.headers()
-            .get(name)
-            .map(|v| v.to_str().unwrap().to_owned())
-    };
-    let content_type = header("content-type");
-    let session = header("mcp-session-id");
-    let body = res.text().await.unwrap();
-    let mut body = if content_type.as_deref() == Some("text/event-stream") {
-        let events = body.split("\n\n").filter(|e| !e.is_empty()).map(|event| {
-            let mut fields = serde_json::Map::new();
-            for line in event.lines() {
-                let (name, value) = line.split_once(':').unwrap_or((line, ""));
-                let value = value.strip_prefix(' ').unwrap_or(value);
-                let value = match name {
-                    "data" => serde_json::from_str(value).unwrap_or(json!(value)),
-                    _ => json!(value),
-                };
-                // The SDK writes each message on one data line.
-                assert!(fields.insert(name.to_owned(), value).is_none(), "{event}");
-            }
-            Value::Object(fields)
-        });
-        Value::Array(events.collect())
-    } else {
-        serde_json::from_str(&body).unwrap_or(json!(body))
-    };
-    for event in body.as_array_mut().into_iter().flatten() {
-        if let Some(version) = event.pointer_mut("/data/result/serverInfo/version") {
-            assert_eq!(version, serfa::VERSION);
-            *version = json!("<version>");
-        }
-    }
-    let record = json!({
-        "request": message,
-        "status": status,
-        "content-type": content_type,
-        "mcp-session-id": session.as_ref().map(|_| "<session>"),
-        "body": body,
-    });
-    (record, session)
-}
-
-/// `exchanges` with each request id and date replaced by a placeholder, in
-/// the JSON and in the JSON text of a tool result alike.
-fn normalized(exchanges: Value) -> Value {
-    fn volatile(v: &Value, found: &mut Vec<(String, &'static str)>) {
-        match v {
-            Value::Object(map) => {
-                for (key, value) in map {
-                    match (key.as_str(), value) {
-                        ("request_id", Value::String(s)) => found.push((s.clone(), "<request_id>")),
-                        ("created_at", Value::String(s)) => found.push((s.clone(), "<created_at>")),
-                        _ => volatile(value, found),
-                    }
-                }
-            }
-            Value::Array(values) => values.iter().for_each(|v| volatile(v, found)),
-            Value::String(s) => {
-                if let Ok(v) = serde_json::from_str::<Value>(s) {
-                    volatile(&v, found);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut found = Vec::new();
-    volatile(&exchanges, &mut found);
-    // The longest first: request id `…-1` is the start of `…-11`.
-    found.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
-    let mut text = exchanges.to_string();
-    for (value, placeholder) in found {
-        text = text.replace(&value, placeholder);
-    }
-    serde_json::from_str(&text).unwrap()
 }
 
 /// A page whose body is empty once parsed shows the human a blank tab: an
@@ -4738,7 +4334,7 @@ async fn closing_a_question() {
         "{:?}",
         start.elapsed()
     );
-    // Null counts as absent for the optional fields, as over MCP.
+    // Null counts as absent for the optional fields.
     let (status, q) = post("/questions", json!({"id": "nulls", "schema": {}})).await;
     assert_eq!(status, 201, "{q}");
     let (status, closed) = post(
@@ -4816,78 +4412,55 @@ async fn closing_a_question() {
     let e: Value = res.json().await.unwrap();
     assert_eq!(e["error"]["details"][0]["path"], "/follows", "{e}");
 
-    // The same over MCP.
-    let client = srv.mcp(Some(&srv.token)).await;
-    let call = async |name: &'static str, a: Value| {
-        let res = client
-            .call_tool(CallToolRequestParams::new(name).with_arguments(args(a)))
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_str(text(&res)).unwrap();
-        (res.is_error == Some(true), body)
-    };
-    let (failed, m2) = call(
-        "create_question",
+    // A question that replaces one and follows another, closed in its turn,
+    // superseded with a comment; closed again, it is refused.
+    let (status, m2) = post(
+        "/questions",
         json!({"id": "m2", "schema": {}, "supersedes": ["v0"], "follows": ["v2"]}),
     )
     .await;
-    assert!(!failed, "{m2}");
+    assert_eq!(status, 201, "{m2}");
     assert_eq!(
         m2["links"][0],
         json!({"id": "v0", "relation": "supersedes", "state": "superseded"})
     );
     assert_eq!(get("v0").await["closure"]["superseded_by"], "m2");
-    let (failed, closed) = call(
-        "close_question",
-        json!({"id": "m2", "reason": "superseded", "superseded_by": "v2", "comment": "fusion"}),
+    let (status, closed) = post(
+        "/closures",
+        json!({"ids": ["m2"], "reason": "superseded", "superseded_by": "v2", "comment": "fusion"}),
     )
     .await;
-    assert!(!failed, "{closed}");
-    assert_eq!(closed["id"], "m2");
+    assert_eq!(status, 200, "{closed}");
+    assert_eq!(closed[0]["id"], "m2");
     assert_eq!(
         (
-            &closed["closure"]["superseded_by"],
-            &closed["closure"]["comment"]
+            &closed[0]["closure"]["superseded_by"],
+            &closed[0]["closure"]["comment"]
         ),
         (&json!("v2"), &json!("fusion"))
     );
-    let (failed, e) = call(
-        "close_question",
-        json!({"id": "m2", "reason": "cancelled", "superseded_by": null, "comment": null}),
+    let (status, e) = post(
+        "/closures",
+        json!({"ids": ["m2"], "reason": "cancelled", "superseded_by": null, "comment": null}),
     )
     .await;
-    assert!(failed);
-    assert_eq!(e["error"]["code"], "question_closed");
-    for (a, path) in [
-        (json!({"id": "v2"}), "/reason"),
-        (
-            json!({"id": "v2", "reason": "superseded"}),
-            "/superseded_by",
-        ),
-        (json!({"id": "v2", "reason": "cancelled", "x": 1}), "/x"),
-        (
-            json!({"id": "v2", "reason": "cancelled", "comment": 1}),
-            "/comment",
-        ),
-    ] {
-        let (failed, e) = call("close_question", a.clone()).await;
-        assert!(failed, "{a}");
-        assert_eq!(e["error"]["details"][0]["path"], path, "{a}: {e}");
-    }
-    let (failed, q) = call("link_question", json!({"id": "kept", "follows": ["v2"]})).await;
-    assert!(!failed, "{q}");
+    assert_eq!(
+        (status, &e["error"]["code"]),
+        (409, &json!("question_closed"))
+    );
+    // A closed question follows another; a list is a list.
+    let (status, q) = post("/questions/kept/links", json!({"follows": ["v2"]})).await;
+    assert_eq!(status, 200, "{q}");
     assert_eq!(
         q["links"],
         json!([{"id": "v2", "relation": "follows", "state": "open"}])
     );
-    let (failed, e) = call("link_question", json!({"id": "kept", "follows": "v2"})).await;
-    assert!(failed);
+    let (status, e) = post("/questions/kept/links", json!({"follows": "v2"})).await;
+    assert_eq!(status, 400, "{e}");
     assert_eq!(e["error"]["details"][0]["path"], "/follows");
-    let (failed, q) = call("get_question", json!({"id": "v1"})).await;
-    assert!(!failed);
+    let q = get("v1").await;
     assert_eq!(q["closure"], v1["closure"]);
     assert_eq!(q["answers"][1], stored);
-    client.cancel().await.unwrap();
 }
 
 /// Contract v5: a closed question reopens, several at once or none. Its

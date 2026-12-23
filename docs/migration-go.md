@@ -19,10 +19,9 @@ The Rust server uses a SQLite database at `~/.serfa/serfa.db`. It leaves
 Keep that file separately if you need the prototype data, or remove it when
 you no longer need it.
 
-The prototype MCP configuration predates the token required by the Rust
-server. A project-level registration takes priority over your user
-configuration. Remove the old registration from the project where it was
-created and follow the [README setup](../README.md#connect-an-mcp-client).
+Serfa [no longer speaks MCP](contract-v6.md). Remove the prototype's MCP
+registration from the project where it was created, then link the
+[agent skill](../README.md#agent-skill).
 
 ```sh
 claude mcp remove serfa -s local

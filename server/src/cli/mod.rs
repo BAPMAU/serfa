@@ -23,6 +23,7 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa answer <id> --comment TEXT [--json]
        serfa ask <id> --schema <file | -> [--page <file>]
                  [--supersedes <id,…>] [--follows <id,…>] [--json]
+       serfa upload <id> <page.html> [--json]
        serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
        serfa reopen <id>… [--json]
        serfa link <id> --follows <id,…> [--json]
@@ -32,7 +33,6 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
        serfa pages [<prefix>] [--json]
        serfa unpublish <id> [--json]
        serfa dashboard
-       serfa mcp-headers
        serfa dump <file> [--json]
        serfa restore <file> [--json]
        serfa --help | --version
@@ -81,6 +81,11 @@ pub enum Name {
         supersedes: Vec<String>,
         follows: Vec<String>,
     },
+    /// The page of a question that exists, its first one or the next.
+    Upload {
+        id: String,
+        page: PathBuf,
+    },
     /// Cancelled without `superseded_by`.
     Close {
         ids: Vec<String>,
@@ -106,8 +111,6 @@ pub enum Name {
     Pages(Option<String>),
     Unpublish(String),
     Dashboard,
-    /// The `headersHelper` of Claude Code's MCP configuration.
-    McpHeaders,
     Dump(PathBuf),
     Restore(PathBuf),
 }
@@ -132,24 +135,6 @@ fn id_list(list: Option<String>) -> Vec<String> {
 }
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7777";
-
-/// The `host:port` of the URL Claude Code gives a `headersHelper`
-/// (`http://127.0.0.1:7777/mcp`); the client then checks it is loopback.
-fn mcp_addr(url: &std::ffi::OsStr) -> Result<String, Failure> {
-    let url = url.to_string_lossy();
-    url.strip_prefix("http://")
-        .map(|rest| {
-            rest.split_once('/')
-                .map_or(rest, |(addr, _)| addr)
-                .to_owned()
-        })
-        .ok_or_else(|| {
-            Failure::argument(format!(
-                "CLAUDE_CODE_MCP_SERVER_URL is not an http:// URL: {}",
-                text::visible(&url, false)
-            ))
-        })
-}
 
 /// What `addr` names, as the system resolves it (`/etc/hosts`, DNS).
 pub async fn resolve(addr: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
@@ -322,10 +307,6 @@ pub fn parse(
             return usage("dashboard does not take --json".into());
         }
         Some("dashboard") => Name::Dashboard,
-        Some("mcp-headers") if json => {
-            return usage("mcp-headers does not take --json: it writes JSON".into());
-        }
-        Some("mcp-headers") => Name::McpHeaders,
         Some(command @ ("dump" | "restore")) => match words.next() {
             Some(file) if command == "dump" => Name::Dump(file.into()),
             Some(file) => Name::Restore(file.into()),
@@ -366,6 +347,15 @@ pub fn parse(
                 page,
                 supersedes,
                 follows,
+            }
+        }
+        Some("upload") => {
+            let (Some(id), Some(page)) = (words.next(), words.next()) else {
+                return usage("upload needs a question id and an HTML file".into());
+            };
+            Name::Upload {
+                id,
+                page: page.into(),
             }
         }
         Some("close") => {
@@ -429,30 +419,22 @@ impl Command {
     }
 
     async fn execute(self) -> Result<(), Failure> {
-        let addr = match (&self.name, std::env::var_os("CLAUDE_CODE_MCP_SERVER_URL")) {
-            // The server Claude Code is about to connect to, whatever --addr says.
-            (Name::McpHeaders, Some(url)) => mcp_addr(&url)?,
-            _ => self.addr.clone(),
-        };
         // `localhost` names 127.0.0.1 and [::1]: the CLI keeps to the one
-        // that proved itself, but Claude Code and the browser resolve it
-        // again on each connection, and may reach a squatter on the other.
-        if matches!(self.name, Name::McpHeaders | Name::Dashboard) && client::names_localhost(&addr)
-        {
-            let which = match self.name {
-                Name::McpHeaders => "the MCP URL",
-                _ => "--addr",
-            };
+        // that proved itself, but the browser resolves it again on each
+        // connection, and may reach a squatter on the other.
+        if matches!(self.name, Name::Dashboard) && client::names_localhost(&self.addr) {
             return Err(Failure::argument(format!(
-                "{addr}: write 127.0.0.1 in {which}, not localhost: localhost names two addresses, \
-                 and the one that did not prove itself may belong to another account"
+                "{}: write 127.0.0.1 in --addr, not localhost: localhost names two addresses, \
+                 and the one that did not prove itself may belong to another account",
+                self.addr
             )));
         }
         let numeric = matches!(
             self.name,
             Name::Publish { .. } | Name::Pages(_) | Name::Unpublish(_)
         );
-        let client = Client::connect(&addr, &self.data.with_file_name("token"), numeric).await?;
+        let client =
+            Client::connect(&self.addr, &self.data.with_file_name("token"), numeric).await?;
         let tz = jiff::tz::TimeZone::system();
         match self.name {
             Name::Publish {
@@ -559,7 +541,6 @@ impl Command {
             }
             // Printed, never passed to `open`: `ps` shows arguments to every account.
             Name::Dashboard => out(&client.dashboard_link()),
-            Name::McpHeaders => out(&client.mcp_headers()),
             Name::Dump(file) => {
                 let counts = admin::dump(&client, &file).await?;
                 let file = std::path::absolute(&file).unwrap_or(file);
@@ -626,23 +607,10 @@ impl Command {
                 let url = match html {
                     None => None,
                     Some(html) => {
-                        let path = client::question_path(&id, "/page");
-                        let lost =
-                            format!("the page may have been put: check with serfa show {id}");
-                        let put = async {
-                            let put = client.put_page(&path, html.into_bytes(), &lost).await?;
-                            let url = client::parse_body::<serde_json::Value>(&put)?
-                                .get("url")
-                                .cloned()
-                                .unwrap_or_default();
-                            url.as_str()
-                                .map(String::from)
-                                .ok_or_else(|| client::unexpected("PUT …/page gave no url"))
-                        };
                         let context = format!(
-                            "{id} is created, but not its page; put it again with PUT /questions/{id}/page"
+                            "{id} is created, but not its page; send it with serfa upload {id} <page.html>"
                         );
-                        match put.await {
+                        match put_page(&client, &id, html).await {
                             Ok(url) => Some(url),
                             Err(f) => {
                                 if self.json {
@@ -672,8 +640,28 @@ impl Command {
                     None => Ok(()),
                 }
             }
+            Name::Upload { id, page } => {
+                let url = put_page(&client, &id, read_page(&page)?).await?;
+                if self.json {
+                    let json = serde_json::json!({ "url": url });
+                    return out(&text::json_safe(&json.to_string()));
+                }
+                out(&text::visible(&url, false))
+            }
         }
     }
+}
+
+/// Puts `html` as the page of the question; its link.
+async fn put_page(client: &Client, id: &str, html: String) -> Result<String, Failure> {
+    #[derive(serde::Deserialize)]
+    struct Put {
+        url: String,
+    }
+    let path = client::question_path(id, "/page");
+    let lost = format!("the page may have been uploaded: check with serfa show {id}");
+    let put = client.put_page(&path, html.into_bytes(), &lost).await?;
+    Ok(client::parse_body::<Put>(&put)?.url)
 }
 
 /// `{"answer": <value>, "comment": "…"}`. The value goes as it was written,
@@ -815,8 +803,9 @@ fn read_base(path: &std::path::Path, max: usize) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
-/// The page of `ask`, checked as the server would before the question is
-/// created: a page refused afterwards would leave the question without it.
+/// The page of `ask` and `upload`, checked as the server would before
+/// anything is sent: for `ask`, a page refused afterwards would leave the
+/// question without it.
 fn read_page(path: &std::path::Path) -> Result<String, Failure> {
     let html = read(path, "the page", serfa_core::MAX_PAGE_BYTES)?;
     if html.is_empty() {
@@ -1081,6 +1070,30 @@ mod tests {
             "ask q --schema",
             "list --page p",
             "answer q 1 --schema s",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn upload_takes_a_question_and_a_file() {
+        assert_eq!(
+            parse("upload q p.html --json", None),
+            Ok(command(
+                Name::Upload {
+                    id: "q".into(),
+                    page: "p.html".into(),
+                },
+                "127.0.0.1:7777",
+                "/home/me/.serfa/serfa.db",
+                true,
+            ))
+        );
+        for args in [
+            "upload",
+            "upload q",
+            "upload q p.html more",
+            "upload q --page p.html",
         ] {
             assert_eq!(parse(args, None), Err(2), "{args}");
         }

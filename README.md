@@ -143,39 +143,6 @@ Keep these links private. See the [security policy](SECURITY.md) for what each
 link opens and the [CLI reference](docs/cli.md#dump-file-and-restore-file-23)
 for SQLite backups and restores.
 
-## Connect an MCP client
-
-Serfa also supports the Model Context Protocol (MCP). To connect
-[Claude Code](https://code.claude.com/docs/en/mcp), start Serfa with the
-default address and database, then register the MCP server in your user
-configuration.
-
-```sh
-claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$(brew --prefix)/opt/serfa/bin/serfa mcp-headers\"}"
-```
-
-If you built with Cargo, replace `$(brew --prefix)/opt/serfa/bin/serfa` with the
-absolute path to the binary. The [Linux guide](docs/linux.md#install) gives the
-command for the archive installation.
-
-In Claude Code, use `/mcp` to check the connection. Serfa exposes five tools.
-A `?` marks an optional argument.
-
-| Tool | Arguments | Purpose |
-| --- | --- | --- |
-| `create_question` | `id`, `schema`, `supersedes?`, `follows?` | Create a question, and optionally replace or follow others |
-| `get_question` | `id` | Read a question with its answers, closure, and links |
-| `list_questions` | | List the questions |
-| `close_question` | `id`, `reason`, `superseded_by?`, `comment?` | Close a question as `cancelled` or `superseded` |
-| `link_question` | `id`, `follows` | Record that a question follows others |
-
-See [contract v5](docs/contract-v5.md#mcp-tools) for the results and errors.
-
-The helper verifies the server at connection time and provides the
-authentication header. Keep `127.0.0.1` in the URL. If you previously
-registered Serfa with `--header` at user scope, remove that registration with
-`claude mcp remove serfa -s user`, then run the command above.
-
 ## Publish a standalone HTML page
 
 You can also serve a report or demonstration that only needs to be viewed.
@@ -212,7 +179,9 @@ For [bounded agent waits](docs/cli.md#bounded-waits-for-agents), add
 Use `serfa answer <id> <json>` to submit an answer, or `serfa answer <id> -`
 to read the JSON from standard input. Add `--comment` to explain it.
 
-To change a question's schema, create a question with a new ID. With
+To correct a question's page, send the new file with
+`serfa upload <id> <page.html>`: the link and the answers stay.
+To change its schema, create a question with a new ID. With
 `serfa ask <new-id> --schema <file> --supersedes <id>`, it also closes the
 old one. Use `serfa close <id>` to cancel a question nobody needs answered, and
 `serfa link <id> --follows <id>` to connect related questions. A closed
@@ -239,9 +208,11 @@ See the [CLI reference](docs/cli.md) for commands, formats, and exit codes.
 See the [one-page guide to HTML forms and design (in French)](docs/templates-design.fr.md)
 for examples of customizing the question page.
 
-The [Serfa skill](skills/serfa/SKILL.md) explains how an agent creates a
-question, uploads its page, and waits for an answer. After a Homebrew
-installation, link the skill to Claude Code.
+An agent uses Serfa through the `serfa` command line. The
+[Serfa skill](skills/serfa/SKILL.md) explains how it creates a question,
+uploads its page, and waits for an answer. After a Homebrew installation,
+link the skill to Claude Code. The [Linux guide](docs/linux.md#install) gives
+the command for the archive installation.
 
 ```sh
 mkdir -p ~/.claude/skills
@@ -291,12 +262,18 @@ symlink goes through `opt/serfa`, so new sessions use the updated skill.
 If you installed the Go prototype, see the
 [migration guide](docs/migration-go.md).
 
+Serfa no longer speaks MCP. If you connected Claude Code to it that way, run
+`claude mcp remove serfa -s user` and [link the skill](#agent-skill). See
+[contract v6](docs/contract-v6.md#move-from-mcp-to-the-command-line) for the
+command that replaces each tool.
+
 ## Reference and contribution
 
 - [CLI reference](docs/cli.md)
-- [Question, dashboard, HTTP, and MCP contracts](docs/contract-v3.md)
+- [Question, dashboard, and HTTP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
 - [Closing, reopening, and linking questions contract](docs/contract-v5.md)
+- [Current contract](docs/contract-v6.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

@@ -26,7 +26,7 @@ Depuis la [version 0.1.1](releases/v0.1.1.md), le [tableau de bord](dashboard.md
 
 **Design.** Dans le CSS de chaque modèle, modifiez sous `:root` `--accent` pour les actions et `--line` pour les bordures. Le briefing conserve un brouillon local et suit le thème du système. Le [tableau de bord](../server/src/dashboard.html) définit ses propres palettes claire et sombre.
 
-**Limites.** Chaque question accepte un fichier HTML de 1 Mio maximum, remplaçable via `PUT /questions/{id}/page`. Modifier le schéma demande un nouvel identifiant.
+**Limites.** Chaque question accepte un fichier HTML de 1 Mio maximum, remplaçable avec `serfa upload <id> <page.html>`. Modifier le schéma demande un nouvel identifiant.
 
 ## Trois pistes à tester
 

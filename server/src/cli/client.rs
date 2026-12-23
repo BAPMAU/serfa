@@ -62,7 +62,7 @@ impl Client {
         let mut res = self
             .http
             .get(format!("http://{}/proof?challenge={challenge}", self.addr))
-            // Within the 10 seconds Claude Code gives its headersHelper.
+            // serfa answers at once: a server that stalls proves nothing.
             .timeout(std::time::Duration::from_secs(5))
             .send()
             .await
@@ -113,12 +113,6 @@ impl Client {
             "the server on {} broke the connection before proving it holds your token, so the token was not sent: {e}",
             self.addr
         ))
-    }
-
-    /// `{"Authorization": "Bearer <token>"}`, for Claude Code's
-    /// `headersHelper` once the server proved itself.
-    pub fn mcp_headers(&self) -> String {
-        json!({"Authorization": format!("Bearer {}", self.token)}).to_string()
     }
 
     /// The body of a successful `GET`, as text.
@@ -277,8 +271,8 @@ impl Stream<'_> {
 /// `127.0.0.1`, `localhost` or `[::1]`, then at most a port: nothing that
 /// could make the URL point elsewhere (`127.0.0.1:80@example.com`). The
 /// rule of `serve` too (#110): serfa listens where its clients talk. The
-/// refusal does not propose `localhost`: `dashboard` and `mcp-headers`
-/// refuse it (#112). The rule of the server's `Host` guard as well (#131).
+/// refusal does not propose `localhost`: `dashboard` refuses it (#112). The
+/// rule of the server's `Host` guard as well (#131).
 pub(crate) fn loopback_addr(addr: &str) -> Result<(), &'static str> {
     let not_loopback =
         "not a loopback address: serfa and its token stay on this machine (127.0.0.1 or [::1])";
