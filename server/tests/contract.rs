@@ -216,7 +216,8 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     rusqlite::Connection::open(&legacy)
         .unwrap()
         .execute_batch(
-            "DROP TABLE closures; DROP TABLE follows; ALTER TABLE answers DROP COLUMN late;
+            "DROP TABLE closures; DROP TABLE follows; DROP TABLE supersedes;
+             ALTER TABLE questions DROP COLUMN reopened_at;
              ALTER TABLE answers DROP COLUMN provenance; PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -2033,7 +2034,8 @@ async fn dump_and_restore() {
     rusqlite::Connection::open(&older)
         .unwrap()
         .execute_batch(
-            "DROP TABLE closures; DROP TABLE follows; ALTER TABLE answers DROP COLUMN late;
+            "DROP TABLE closures; DROP TABLE follows; DROP TABLE supersedes;
+             ALTER TABLE questions DROP COLUMN reopened_at;
              DROP TABLE standalone_files; DROP TABLE standalone_pages;
              ALTER TABLE answers DROP COLUMN provenance;
              PRAGMA user_version = 0;
@@ -4427,7 +4429,7 @@ async fn a_standalone_page_that_shows_nothing_is_refused() {
     assert_eq!(listing, serde_json::json!([]));
 }
 
-/// Contract v5: a question closes for good, cancelled or superseded; the
+/// Contract v5: a question closes, cancelled or superseded; the
 /// links show both ways, with the state of each linked question.
 #[tokio::test]
 async fn closing_a_question() {
@@ -4502,7 +4504,7 @@ async fn closing_a_question() {
     assert_eq!(listed["closure"], v1["closure"]);
     assert_eq!(listed["links"], v1["links"]);
 
-    // Final: closed again, or superseded again, it is refused.
+    // Closed already: closed or superseded again, it is refused.
     for body in [
         json!({"ids": ["v1"], "reason": "cancelled"}),
         json!({"ids": ["v1"], "reason": "superseded", "superseded_by": "v0"}),
@@ -4645,7 +4647,7 @@ async fn closing_a_question() {
         assert_eq!(status, 400, "{body}: {e}");
     }
 
-    // An answer to a closed question is kept, late.
+    // An answer to a closed question is an answer like any other.
     let res = srv
         .http
         .post(url("/questions/v1/answers"))
@@ -4654,11 +4656,10 @@ async fn closing_a_question() {
         .await
         .unwrap();
     assert_eq!(res.status(), 201);
-    let late: Value = res.json().await.unwrap();
-    assert_eq!(late["late"], true);
+    let stored: Value = res.json().await.unwrap();
+    assert!(stored.get("late").is_none(), "{stored}");
     let answers = get("v1").await["answers"].clone();
-    assert!(answers[0].get("late").is_none(), "{answers}");
-    assert_eq!(answers[1]["late"], true);
+    assert_eq!(answers[1], stored);
 
     // A link after the fact: a link only, nothing closes.
     let (status, q) = post("/questions/v2/links", json!({"follows": ["other", "v0"]})).await;
@@ -4771,8 +4772,151 @@ async fn closing_a_question() {
     let (failed, q) = call("get_question", json!({"id": "v1"})).await;
     assert!(!failed);
     assert_eq!(q["closure"], v1["closure"]);
-    assert_eq!(q["answers"][1]["late"], true);
+    assert_eq!(q["answers"][1], stored);
     client.cancel().await.unwrap();
+}
+
+/// Contract v5: a closed question reopens, several at once or none. Its
+/// closure goes, its answers and links stay: a link says nothing of the
+/// state of the questions it joins.
+#[tokio::test]
+async fn reopening_a_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let url = |path: &str| format!("{}{path}", srv.url);
+    let post = async |path: &str, body: Value| {
+        let res = srv.http.post(url(path)).json(&body).send().await.unwrap();
+        (res.status().as_u16(), res.json::<Value>().await.unwrap())
+    };
+    let get = async |id: &str| -> Value {
+        let res = srv.http.get(url(&format!("/questions/{id}"))).send().await;
+        res.unwrap().json().await.unwrap()
+    };
+    for id in ["v1", "a", "b", "open"] {
+        create(&srv, id).await;
+    }
+    assert_eq!(srv.post("v1", r#"{"comment":"before"}"#).await, 201);
+    let (status, _) = post(
+        "/questions",
+        json!({"id": "v2", "schema": {}, "supersedes": ["v1"]}),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _) = post(
+        "/closures",
+        json!({"ids": ["a", "b"], "reason": "cancelled"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(srv.post("v1", r#"{"comment":"while closed"}"#).await, 201);
+    let closed = get("v1").await;
+
+    let (status, reopened) = post("/reopenings", json!({"ids": ["v1"]})).await;
+    assert_eq!(status, 200, "{reopened}");
+    let v1 = get("v1").await;
+    assert!(v1.get("closure").is_none(), "{v1}");
+    assert_eq!(
+        reopened,
+        json!([{"id": "v1", "reopened_at": v1["reopened_at"]}])
+    );
+    let at: jiff::Timestamp = v1["reopened_at"].as_str().unwrap().parse().unwrap();
+    let closed_at: jiff::Timestamp = closed["closure"]["closed_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(at >= closed_at, "{v1}");
+    assert_eq!(v1["answers"], closed["answers"]);
+    // The link keeps its nature: v2 still supersedes v1, now open.
+    assert_eq!(
+        v1["links"],
+        json!([{"id": "v2", "relation": "superseded_by", "state": "open"}])
+    );
+    assert_eq!(
+        get("v2").await["links"],
+        json!([{"id": "v1", "relation": "supersedes", "state": "open"}])
+    );
+    let res = srv.http.get(url("/questions")).send().await.unwrap();
+    let all: Vec<Value> = res.json().await.unwrap();
+    let listed = all.iter().find(|q| q["id"] == "v1").unwrap();
+    assert_eq!(listed["reopened_at"], v1["reopened_at"]);
+
+    // Closed again, for another reason: the link stays, once.
+    let (status, _) = post("/closures", json!({"ids": ["v1"], "reason": "cancelled"})).await;
+    assert_eq!(status, 200);
+    let again = get("v1").await;
+    assert_eq!(again["closure"]["reason"], "cancelled");
+    assert_eq!(again["reopened_at"], v1["reopened_at"]);
+    assert_eq!(again["links"], v1["links"]);
+    assert_eq!(post("/reopenings", json!({"ids": ["v1"]})).await.0, 200);
+    let (status, _) = post(
+        "/closures",
+        json!({"ids": ["v1"], "reason": "superseded", "superseded_by": "v2"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(get("v1").await["links"], v1["links"]);
+
+    // All of them or none: an open question, an unknown one.
+    for (ids, status, code) in [
+        (json!(["a", "open"]), 409, "question_open"),
+        (json!(["a", "nope"]), 404, "question_not_found"),
+        (json!(["a", "a"]), 400, "request_invalid"),
+        (json!([]), 400, "request_invalid"),
+    ] {
+        let (got, e) = post("/reopenings", json!({"ids": ids})).await;
+        assert_eq!((got, &e["error"]["code"]), (status, &json!(code)), "{e}");
+    }
+    assert!(get("a").await.get("closure").is_some(), "all or nothing");
+    assert_eq!(
+        post("/reopenings", json!({"ids": ["a", "b"]})).await.0,
+        200,
+        "several at once"
+    );
+    for (body, path) in [
+        (r#"{}"#, "/ids"),
+        (r#"{"ids":null}"#, "/ids"),
+        (r#"{"ids":"v1"}"#, "/ids"),
+        (r#"{"ids":["v1"],"x":1}"#, "/x"),
+        (r#"{"ids":["a"],"ids":["v1"]}"#, "/ids"),
+        ("[]", ""),
+    ] {
+        let res = srv.http.post(url("/reopenings")).body(body);
+        let res = res.send().await.unwrap();
+        assert_eq!(res.status(), 400, "{body}");
+        let e: Value = res.json().await.unwrap();
+        assert_eq!(e["error"]["details"][0]["path"], path, "{body}: {e}");
+    }
+    assert!(get("v1").await.get("closure").is_some());
+}
+
+/// A watch on a reopened question gets every answer past the ones it read,
+/// those sent while the question was closed included, each once.
+#[tokio::test]
+async fn a_reopened_question_is_watched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let write = async |path: &str, body: Value| {
+        let res = srv.http.post(format!("{}{path}", srv.url)).json(&body);
+        assert_eq!(res.send().await.unwrap().status(), 200, "{path}");
+    };
+    assert_eq!(srv.post("q", r#"{"answer":1}"#).await, 201);
+    write("/closures", json!({"ids": ["q"], "reason": "cancelled"})).await;
+    assert_eq!(srv.post("q", r#"{"answer":2}"#).await, 201);
+    write("/reopenings", json!({"ids": ["q"]})).await;
+    let mut stream = Events::open(&srv, "?after=1").await;
+    let mut next = async || {
+        let (id, a) = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("an event");
+        (id, a["answer"].clone())
+    };
+    assert_eq!(next().await, ("2".into(), json!(2)));
+    assert_eq!(srv.post("q", r#"{"answer":3}"#).await, 201);
+    assert_eq!(next().await, ("3".into(), json!(3)));
+    assert_eq!(srv.post("q", r#"{"answer":4}"#).await, 201);
+    assert_eq!(next().await, ("4".into(), json!(4)));
 }
 
 /// The dashboard key closes questions, one or several, and does nothing
@@ -4814,6 +4958,16 @@ async fn the_dashboard_key_closes_questions() {
     assert_eq!(res.status(), 200);
     let closed: Value = res.json().await.unwrap();
     assert_eq!(closed[0]["closure"]["provenance"], "account_token");
+    // It reopens too, and only from serfa's own origin.
+    let reopen = |id: &str| {
+        srv.anon
+            .post(url("/reopenings"))
+            .bearer_auth(&dashboard)
+            .json(&json!({"ids": [id]}))
+    };
+    assert_eq!(reopen("a").send().await.unwrap().status(), 200);
+    let res = reopen("b").header("Origin", "http://evil.example");
+    assert_eq!(res.send().await.unwrap().status(), 403);
     // A write from another site is refused, the key or not.
     let res = close(json!({"ids": ["v2"], "reason": "cancelled"}))
         .header("Origin", "http://evil.example")
@@ -4839,9 +4993,13 @@ async fn the_dashboard_key_closes_questions() {
             .unwrap();
         assert_eq!(res.status(), 401, "{path}");
     }
-    // Neither nothing nor a question key closes.
+    // Neither nothing nor a question key closes, or reopens.
     let key = serfa::token::question_key(&srv.token, "v2");
     for res in [
+        srv.anon.post(url("/reopenings")),
+        srv.anon
+            .post(url("/reopenings"))
+            .header("Cookie", format!("serfa_key={key}")),
         srv.anon.post(url("/closures")),
         srv.anon
             .post(url("/closures"))
@@ -4866,8 +5024,8 @@ async fn the_dashboard_key_closes_questions() {
     assert!(q.get("closure").is_none(), "{q}");
 }
 
-/// The closure ends the `events` stream with a `closed` event; a late
-/// answer wakes nobody, and a stream opened later never shows it.
+/// The closure ends the `events` stream with a `closed` event. A stream
+/// opened later gets every answer, then the closure, and ends.
 #[tokio::test]
 async fn a_closure_ends_the_events_stream() {
     let dir = tempfile::tempdir().unwrap();
@@ -4916,10 +5074,9 @@ async fn a_closure_ends_the_events_stream() {
         "the closed event carries no position: {rest}"
     );
 
-    // A late answer: kept, never streamed. A stream opened now gets the
-    // answers before the closure, then the closure, and ends.
+    // An answer sent after the closure is one more answer.
     assert_eq!(srv.post("q", r#"{"answer":2}"#).await, 201);
-    for (query, answers) in [("", 1), ("?after=1", 0), ("?after=2", 0)] {
+    for (query, answers) in [("", 2), ("?after=1", 1), ("?after=2", 0)] {
         let stream = Events::open(&srv, query).await;
         let text = tokio::time::timeout(std::time::Duration::from_secs(5), stream.res.text())
             .await
@@ -4935,7 +5092,7 @@ async fn a_closure_ends_the_events_stream() {
 }
 
 /// The page link of a closed question: a banner, its cookie set, and the
-/// choice between the question that replaces it and a late answer.
+/// choice between the question that replaces it and answering anyway.
 #[tokio::test]
 async fn the_page_link_of_a_closed_question_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -5007,7 +5164,10 @@ async fn the_page_link_of_a_closed_question_says_so() {
         "a closed question does not move on by itself: {html}"
     );
     assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
-    assert!(html.contains("Remplacée par <b>new</b>"), "{html}");
+    assert!(
+        html.contains("Archivée, remplacée par <b>new</b>"),
+        "{html}"
+    );
     let to_new = format!(
         r#"href="/questions/new/page?key={}">Ouvrir new</a>"#,
         serfa::token::question_key(&srv.token, "new")
@@ -5043,15 +5203,22 @@ async fn the_page_link_of_a_closed_question_says_so() {
     assert_eq!(res.status(), 200);
     let (_, html) = open("new").await;
     assert!(
-        html.contains("Annulée") && !html.contains("Ouvrir"),
+        html.contains(">Archivée<") && !html.contains("Ouvrir"),
         "{html}"
     );
     assert!(html.contains("Répondre quand même"), "{html}");
     let (_, html) = open("gone").await;
     assert!(
-        html.contains("Remplacée par <b>bare</b>") && !html.contains("Ouvrir"),
+        html.contains("Archivée, remplacée par <b>bare</b>") && !html.contains("Ouvrir"),
         "{html}"
     );
+    assert!(!html.contains("en retard"), "{html}");
+    // Reopened: the page again, without a banner.
+    let res = srv.http.post(url("/reopenings"));
+    let res = res.json(&json!({"ids": ["new"]})).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let (_, html) = open("new").await;
+    assert!(html.contains("http-equiv=\"refresh\""), "{html}");
 
     // An open question: the transition page of v2, as it was.
     let (headers, html) = open("open").await;
@@ -5070,9 +5237,9 @@ async fn the_page_link_of_a_closed_question_says_so() {
     assert_eq!(res.status(), 401);
 }
 
-/// Schema 4: a base of schema 3 opens, migrated, then closures, links and
-/// late answers go through `dump` and `restore` as they are; a copy whose
-/// closures break the schema is refused.
+/// Schemas 4 and 5: a base of schema 3 opens, migrated, then closures,
+/// links and reopenings go through `dump` and `restore` as they are; a
+/// copy whose closures break the schema is refused.
 #[tokio::test]
 async fn closures_survive_migration_dump_and_restore() {
     let dir = tempfile::tempdir().unwrap();
@@ -5098,7 +5265,8 @@ async fn closures_survive_migration_dump_and_restore() {
     rusqlite::Connection::open(&v3)
         .unwrap()
         .execute_batch(
-            "DROP TABLE closures; DROP TABLE follows; ALTER TABLE answers DROP COLUMN late;
+            "DROP TABLE closures; DROP TABLE follows; DROP TABLE supersedes;
+             ALTER TABLE questions DROP COLUMN reopened_at;
              PRAGMA user_version = 3;",
         )
         .unwrap();
@@ -5109,7 +5277,7 @@ async fn closures_survive_migration_dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4, "migrated at its opening");
+    assert_eq!(version, 5, "migrated at its opening");
     let res = srv
         .http
         .post(format!("{}/closures", srv.url))
@@ -5126,7 +5294,18 @@ async fn closures_survive_migration_dump_and_restore() {
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
-    assert_eq!(srv.post("a", r#"{"comment":"late"}"#).await, 201);
+    assert_eq!(srv.post("a", r#"{"comment":"while closed"}"#).await, 201);
+    // c, superseded by b, then open again: the link alone remains.
+    for (path, body) in [
+        (
+            "/closures",
+            json!({"ids": ["c"], "reason": "superseded", "superseded_by": "b"}),
+        ),
+        ("/reopenings", json!({"ids": ["c"]})),
+    ] {
+        let res = srv.http.post(format!("{}{path}", srv.url)).json(&body);
+        assert_eq!(res.send().await.unwrap().status(), 200, "{path}");
+    }
     let read = async |srv: &Server| -> String {
         srv.http
             .get(format!("{}/questions", srv.url))
@@ -5139,7 +5318,7 @@ async fn closures_survive_migration_dump_and_restore() {
     };
     let before = read(&srv).await;
     assert!(
-        before.contains(r#""late":true"#) && before.contains(r#""follows""#),
+        before.contains(r#""reopened_at""#) && before.contains(r#""follows""#),
         "{before}"
     );
 
@@ -5158,15 +5337,45 @@ async fn closures_survive_migration_dump_and_restore() {
     assert_eq!(restore(copy.clone()).await.status(), 200);
     assert_eq!(read(&other).await, before);
     // A copy of schema 3 restores as it was, nothing closed; then the
-    // copy of schema 4 again.
+    // copy of schema 5 again.
     assert_eq!(restore(v3_copy).await.status(), 200);
     let older = read(&other).await;
     assert!(
-        !older.contains("closure") && !older.contains("late"),
+        !older.contains("closure") && !older.contains("reopened_at"),
         "{older}"
     );
     assert_eq!(restore(copy.clone()).await.status(), 200);
     assert_eq!(read(&other).await, before);
+
+    // Schema 4 kept "supersedes" in the closure alone, and marked the
+    // answers sent after it. Opened or restored, its links are the same,
+    // and the mark is gone.
+    let v4 = dir.path().join("v4").join("serfa.db");
+    std::fs::create_dir_all(v4.parent().unwrap()).unwrap();
+    std::fs::write(&v4, &copy).unwrap();
+    rusqlite::Connection::open(&v4)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE supersedes; ALTER TABLE questions DROP COLUMN reopened_at;
+             CREATE INDEX closures_by_successor ON closures(superseded_by);
+             ALTER TABLE answers ADD COLUMN late INTEGER NOT NULL DEFAULT 0 CHECK (late IN (0, 1));
+             UPDATE answers SET late = 1 WHERE comment = 'while closed';
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    assert_eq!(restore(std::fs::read(&v4).unwrap()).await.status(), 200);
+    let restored = read(&other).await;
+    assert_eq!(read(&start(&v4).await).await, restored);
+    let list: Vec<Value> = serde_json::from_str(&restored).unwrap();
+    let a = list.iter().find(|q| q["id"] == "a").unwrap();
+    assert_eq!(a["closure"]["superseded_by"], "b");
+    assert_eq!(
+        a["links"],
+        json!([{"id": "b", "relation": "superseded_by", "state": "open"}])
+    );
+    assert_eq!(a["answers"][1]["comment"], "while closed");
+    assert!(!restored.contains("late"), "{restored}");
+    assert_eq!(restore(copy.clone()).await.status(), 200);
 
     // Closures and links a serfa could not have written are refused.
     for (name, sql, why) in [
@@ -5191,7 +5400,21 @@ async fn closures_survive_migration_dump_and_restore() {
             "FOREIGN KEY",
         ),
         ("self", "INSERT INTO follows VALUES ('c', 'c')", "CHECK"),
-        ("late", "UPDATE answers SET late = 2", "CHECK"),
+        (
+            "supersedes itself",
+            "INSERT INTO supersedes VALUES ('c', 'c')",
+            "CHECK",
+        ),
+        (
+            "supersedes an orphan",
+            "INSERT INTO supersedes VALUES ('c', 'gone')",
+            "FOREIGN KEY",
+        ),
+        (
+            "reopened",
+            "UPDATE questions SET reopened_at = 'yesterday'",
+            "RFC 3339",
+        ),
     ] {
         let path = dir.path().join(format!("{name}.db"));
         std::fs::write(&path, &copy).unwrap();
