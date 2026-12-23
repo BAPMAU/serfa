@@ -9,6 +9,7 @@ on:
     paths:
       - '.github/workflows/linux.yml'
       - 'packaging/linux/**'
+      - 'docs/linux.md'
       - '**/Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -55,49 +56,44 @@ jobs:
           mkdir "$RUNNER_TEMP/out"
           packaging/linux/archive.sh "target/$TARGET/release/serfa" "$ARCH" "$RUNNER_TEMP/out"
           tar -tvzf "$RUNNER_TEMP/out/serfa-linux-$ARCH.tar.gz"
-      - name: Install it as docs/linux.md says, then update it
+      # Runs the guide's own commands, so a mistake in them fails here.
+      - name: Install, update and remove it with the commands of docs/linux.md
         run: |
           # The runner has no login session: the user manager starts with linger.
           sudo loginctl enable-linger "$USER"
           XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          export XDG_RUNTIME_DIR
-          answers() {
-            for _ in 1 2 3 4 5 6 7 8 9 10; do
-              if "$HOME/.local/bin/serfa" list; then return 0; fi
-              sleep 1
-            done
-            systemctl --user status serfa --no-pager
-            return 1
+          asset="serfa-linux-$ARCH.tar.gz"
+          export XDG_RUNTIME_DIR asset
+          # The first sh block of a section.
+          guide() {
+            awk -v title="## $1" '$0 == title { on = 1; next } /^## / { on = 0 }
+              on && /^```$/ { exit } on && code { print } on && /^```sh$/ { code = 1 }' \
+              "$GITHUB_WORKSPACE/docs/linux.md" > "$RUNNER_TEMP/guide.sh"
+            test -s "$RUNNER_TEMP/guide.sh"
+            bash -eux "$RUNNER_TEMP/guide.sh"
           }
           cd "$RUNNER_TEMP/out"
-          asset="serfa-linux-$ARCH.tar.gz"
           sha256sum -c "$asset.sha256"
-          mkdir -p ~/.local
-          tar -xzf "$asset" --strip-components=1 -C ~/.local
-          systemctl --user daemon-reload
-          systemctl --user enable --now serfa
-          answers
+          guide Install
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/Cargo.toml")
           test "$(~/.local/bin/serfa --version)" = "$version"
 
-          echo '{}' > schema.json
-          ~/.local/bin/serfa ask kept --schema schema.json
-          cp ~/.serfa/token token
-          rm -rf ~/.local/share/serfa
-          tar -xzf "$asset" --strip-components=1 -C ~/.local
-          systemctl --user daemon-reload
-          systemctl --user restart serfa
-          answers
+          echo '{}' > "$RUNNER_TEMP/schema.json"
+          ~/.local/bin/serfa ask kept --schema "$RUNNER_TEMP/schema.json"
+          cp ~/.serfa/token "$RUNNER_TEMP/token"
+          guide Update
+          sleep 1
           ~/.local/bin/serfa show kept
-          cmp token ~/.serfa/token
+          cmp "$RUNNER_TEMP/token" ~/.serfa/token
 
-          systemctl --user disable --now serfa
+          cp ~/.local/bin/serfa "$RUNNER_TEMP/serfa"
+          guide Remove
+          test ! -e ~/.local/bin/serfa
           code=0
-          ~/.local/bin/serfa list 2> stopped || code=$?
-          cat stopped
+          "$RUNNER_TEMP/serfa" list 2> "$RUNNER_TEMP/stopped" || code=$?
+          cat "$RUNNER_TEMP/stopped"
           test "$code" = 6
-          grep -q 'systemctl --user start serfa' stopped
-          rm token schema.json stopped
+          grep -q 'systemctl --user start serfa' "$RUNNER_TEMP/stopped"
       # An older glibc, then none: the binary needs neither.
       - name: Start it on Ubuntu 22.04 and Alpine
         run: |
@@ -105,7 +101,7 @@ jobs:
             ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
             alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
           do
-            docker run --rm --network none -v "$HOME/.local/bin/serfa:/usr/local/bin/serfa:ro" "$image" sh -euc '
+            docker run --rm --network none -v "$RUNNER_TEMP/serfa:/usr/local/bin/serfa:ro" "$image" sh -euc '
               head -n 1 /etc/os-release
               serfa --version
               serfa serve &
