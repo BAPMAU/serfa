@@ -262,10 +262,12 @@ symlink goes through `opt/serfa`, so new sessions use the updated skill.
 If you installed the Go prototype, see the
 [migration guide](docs/migration-go.md).
 
-Serfa no longer speaks MCP. If you connected Claude Code to it that way, run
-`claude mcp remove serfa -s user` and [link the skill](#agent-skill). See
+Versions after 0.1.1, `--HEAD` included, no longer speak MCP. If you connected
+Claude Code to Serfa that way, run `claude mcp remove serfa -s user` once you
+run one of them, and [link the skill](#agent-skill). See
 [contract v6](docs/contract-v6.md#move-from-mcp-to-the-command-line) for the
-command that replaces each tool.
+command that replaces each tool. With 0.1.1 or earlier, the registration still
+works: leave it in place.
 
 ## Reference and contribution
 
