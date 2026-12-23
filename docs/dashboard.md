@@ -147,7 +147,7 @@ The server closes all the picked questions or none. On a refusal, for
 example a question closed meanwhile in another tab, the bar shows
 `Rien n’a été archivé :` and the reason, keeps the selection, and the list
 reloads. The dashboard only cancels: superseding a question with another
-goes through `serfa close --superseded-by` or the `close_question` tool.
+goes through `serfa close --superseded-by`.
 
 An archived row has a `Rouvrir` button instead, which reopens that question
 through `POST /reopenings`. The agent that waited for the answer left at

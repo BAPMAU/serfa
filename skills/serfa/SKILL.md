@@ -33,7 +33,8 @@ stale, locate the installed skill with the table above, or at
 that the server is down. Then check the server as described below.
 
 When handing off or compacting, retain the existing question ID, page URL,
-answer count, cycle, interval and the decision still pending. On resume, read that
+number of answers read and of answers handled (a closure can leave them
+apart), cycle, interval and the decision still pending. On resume, read that
 question first. Reuse it instead of creating a duplicate; never treat a saved
 default or an agent-written answer as a new human decision.
 
