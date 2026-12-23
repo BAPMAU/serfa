@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>serfa</title>
-<!-- Generic serfa answer page: builds a form from the question schema. Copied as is; never edited per question. -->
+<!-- Generic serfa answer page: builds a form from its schema. Copied as is; never edited per form. -->
 <style>
   :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #1e8449; --wait: #b7791f; --wait-bg: #fdf3e1; }
   * { box-sizing: border-box; }
@@ -54,7 +54,7 @@ function authorization(action, questionId, payload) {
   const text = document.createElement('textarea');
   text.className = 'authorization-text'; text.readOnly = true; text.rows = 6;
   text.setAttribute('aria-label', 'Autorisation à copier');
-  text.value = `J’autorise l’action suivante : ${action}\nQuestion Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
+  text.value = `J’autorise l’action suivante : ${action}\nFormulaire Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
   const copy = document.createElement('button');
   copy.type = 'button'; copy.textContent = 'Copier l’autorisation';
   copy.onclick = async () => {
@@ -67,7 +67,7 @@ function authorization(action, questionId, payload) {
 
 const fmt = d => new Date(d).toLocaleString('fr-FR');
 
-// Hosted by serfa at /questions/<id>/page, the page finds its question in its own URL.
+// Hosted by serfa at /questions/<id>/page, the page finds its form in its own URL.
 // serfa answers its own origin only (contract v2): the page works nowhere else.
 const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
 const api = location.origin;
@@ -80,7 +80,7 @@ const errorText = e => [
   ...(e?.details ?? []).map(d => `${d.path || '/'} : ${d.message}`),
   ...(e?.code === 'internal' && e?.request_id ? [`(requête ${e.request_id})`] : []),
 ].join('\n');
-if (!id) app.replaceChildren(el('p', { className: 'msg bad', textContent: 'Aucune question : ouvre cette page par le lien que serfa donne.' }));
+if (!id) app.replaceChildren(el('p', { className: 'msg bad', textContent: 'Aucun formulaire : ouvre cette page par le lien que serfa donne.' }));
 else showForm(id).catch(err => app.replaceChildren(el('p', { className: 'msg bad',
   textContent: err.refused ? err.message : `serfa injoignable sur ${api} : ${err.message}` })));
 
@@ -92,7 +92,7 @@ async function showForm(id, confirmation) {
   const action = typeof s['x-serfa-action'] === 'string' ? s['x-serfa-action'].trim() : '';
   document.title = (s.title || q.id) + ' · serfa';
 
-  // A flat object schema becomes one field per property; anything else is a raw JSON textarea.
+  // A flat object schema becomes one question per property; anything else is a raw JSON textarea.
   const isObject = s.type === 'object' && s.properties;
   const required = new Set(s.required || []);
   const readers = [];
@@ -143,11 +143,11 @@ async function showForm(id, confirmation) {
       send.disabled = false;
       return;
     }
-    // An answer to a closed question is kept, but nobody waits for it (contract v5).
+    // An answer to a closed form is kept, but nobody waits for it (contract v5).
     msg.className = !out.valid ? 'msg bad' : q.closure ? 'msg wait' : 'msg ok';
     msg.textContent = (out.valid ? 'Réponse enregistrée.' : 'Réponse enregistrée, mais non conforme au schéma :\n'
         + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n'))
-      + (q.closure ? '\nQuestion archivée : personne n’est prévenu.' : '');
+      + (q.closure ? '\nFormulaire archivé : personne n’est prévenu.' : '');
     if (out.valid === true && !q.closure && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
     form.replaceWith(msg);
     const retry = el('button', { type: 'button', textContent: 'Actualiser l’historique' });
@@ -163,7 +163,7 @@ async function showForm(id, confirmation) {
 
   app.replaceChildren(
     el('h1', { textContent: s.title || q.id }),
-    el('div', { className: 'muted', textContent: `${q.id} · créée le ${fmt(q.created_at)}` }),
+    el('div', { className: 'muted', textContent: `${q.id} · créé le ${fmt(q.created_at)}` }),
     s.description ? el('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
     ...(q.closure ? [closedBanner(q.closure)] : []),
     ...(action ? [el('p', { textContent: 'Action à autoriser dans le chat : ' + action })] : []),
@@ -175,18 +175,18 @@ async function showForm(id, confirmation) {
       a.comment ? el('div', { textContent: a.comment }) : null)));
 }
 
-// A closed question (contract v5): cancelled, or superseded by another one, linked to its page.
+// A closed form (contract v5): cancelled, or superseded by another one, linked to its page.
 // The person can still answer here; the answer is kept.
 function closedBanner(c) {
   const by = c.reason === 'superseded' && c.superseded_by;
   return el('div', { className: 'closed', role: 'alert' },
-    el('span', { className: 'state' }, ...(by ? ['Archivée, remplacée par ', el('b', { textContent: by })] : ['Archivée'])),
+    el('span', { className: 'state' }, ...(by ? ['Archivé, remplacé par ', el('b', { textContent: by })] : ['Archivé'])),
     c.comment ? el('blockquote', { textContent: c.comment }) : null,
     by ? el('p', {}, el('a', { href: `/questions/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` })) : null,
     el('p', { className: 'muted', textContent: 'Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.' }));
 }
 
-// Each reader returns the field's value, or undefined when left empty.
+// Each reader returns the question's value, or undefined when left empty.
 function collect(readers) {
   const out = {};
   let any = false;

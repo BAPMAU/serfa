@@ -4852,10 +4852,7 @@ async fn the_page_link_of_a_closed_question_says_so() {
         "a closed question does not move on by itself: {html}"
     );
     assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
-    assert!(
-        html.contains("Archivée, remplacée par <b>new</b>"),
-        "{html}"
-    );
+    assert!(html.contains("Archivé, remplacé par <b>new</b>"), "{html}");
     let to_new = format!(
         r#"href="/questions/new/page?key={}">Ouvrir new</a>"#,
         serfa::token::question_key(&srv.token, "new")
@@ -4891,13 +4888,13 @@ async fn the_page_link_of_a_closed_question_says_so() {
     assert_eq!(res.status(), 200);
     let (_, html) = open("new").await;
     assert!(
-        html.contains(">Archivée<") && !html.contains("Ouvrir"),
+        html.contains(">Archivé<") && !html.contains("Ouvrir"),
         "{html}"
     );
     assert!(html.contains("Répondre quand même"), "{html}");
     let (_, html) = open("gone").await;
     assert!(
-        html.contains("Archivée, remplacée par <b>bare</b>") && !html.contains("Ouvrir"),
+        html.contains("Archivé, remplacé par <b>bare</b>") && !html.contains("Ouvrir"),
         "{html}"
     );
     assert!(!html.contains("en retard"), "{html}");

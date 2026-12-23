@@ -288,14 +288,14 @@ impl fmt::Display for Error {
                 "comment holds a control character (only tab and line breaks are allowed)",
             ),
             Error::Exists => {
-                f.write_str("question already exists (questions are immutable: create a new one)")
+                f.write_str("form already exists (forms are immutable: create a new one)")
             }
-            Error::NotFound => f.write_str("question not found"),
-            Error::UnknownQuestion(id) => write!(f, "question {id:?} not found"),
-            Error::Closed(id) => write!(f, "question {id:?} is closed already"),
-            Error::Open(id) => write!(f, "question {id:?} is open already"),
+            Error::NotFound => f.write_str("form not found"),
+            Error::UnknownQuestion(id) => write!(f, "form {id:?} not found"),
+            Error::Closed(id) => write!(f, "form {id:?} is closed already"),
+            Error::Open(id) => write!(f, "form {id:?} is open already"),
             Error::InvalidReference(why) => f.write_str(why),
-            Error::NoPage => f.write_str("question has no page"),
+            Error::NoPage => f.write_str("form has no page"),
             Error::InvalidSchema(errors) => {
                 f.write_str("invalid schema")?;
                 for (i, e) in errors.iter().enumerate() {
@@ -453,7 +453,7 @@ impl Serfa {
     ) -> Result<Closure> {
         if ids.is_empty() {
             return Err(Error::InvalidReference(
-                "no question to close: give at least one id".into(),
+                "no form to close: give at least one id".into(),
             ));
         }
         let by = match &reason {
@@ -481,7 +481,7 @@ impl Serfa {
     pub fn reopen(&self, ids: &[String]) -> Result<Timestamp> {
         if ids.is_empty() {
             return Err(Error::InvalidReference(
-                "no question to reopen: give at least one id".into(),
+                "no form to reopen: give at least one id".into(),
             ));
         }
         check_references(None, ids)?;
@@ -495,7 +495,7 @@ impl Serfa {
     pub fn follow(&self, id: &str, follows: &[String]) -> Result<Question> {
         if follows.is_empty() {
             return Err(Error::InvalidReference(
-                "no question to follow: give at least one id".into(),
+                "no form to follow: give at least one id".into(),
             ));
         }
         check_references(Some(id), follows)?;
@@ -605,7 +605,7 @@ fn new_question(id: &str, schema: Json, created_at: Timestamp) -> Question {
 fn check_references(own: Option<&str>, ids: &[String]) -> Result<()> {
     if ids.len() > MAX_REFERENCES {
         return Err(Error::InvalidReference(format!(
-            "{} questions named: at most {MAX_REFERENCES} at once",
+            "{} forms named: at most {MAX_REFERENCES} at once",
             ids.len()
         )));
     }
@@ -613,12 +613,12 @@ fn check_references(own: Option<&str>, ids: &[String]) -> Result<()> {
     for id in ids {
         if own == Some(id.as_str()) {
             return Err(Error::InvalidReference(format!(
-                "question {id:?} cannot supersede or follow itself"
+                "form {id:?} cannot supersede or follow itself"
             )));
         }
         if !seen.insert(id.as_str()) {
             return Err(Error::InvalidReference(format!(
-                "question {id:?} is named twice"
+                "form {id:?} is named twice"
             )));
         }
     }
@@ -933,7 +933,7 @@ mod tests {
 
     #[test]
     fn not_found_has_a_display_message() {
-        assert_eq!(Error::NotFound.to_string(), "question not found");
+        assert_eq!(Error::NotFound.to_string(), "form not found");
     }
 
     #[test]

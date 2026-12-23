@@ -300,12 +300,12 @@ impl SchemaValidator for JsonSchema {
             Ok(_) => {}
             Err(reference) => {
                 let why = outside(&reference);
-                return unchecked(format!("the question's schema no longer compiles: {why}"));
+                return unchecked(format!("the form's schema no longer compiles: {why}"));
             }
         }
         let validator = match build(&parsed) {
             Ok(v) => v,
-            Err(e) => return unchecked(format!("the question's schema no longer compiles: {e}")),
+            Err(e) => return unchecked(format!("the form's schema no longer compiles: {e}")),
         };
         let instance: Value = serde_json::from_str(&instance.0).map_err(|e| e.to_string())?;
         Ok(validator

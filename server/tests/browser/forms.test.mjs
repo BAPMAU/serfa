@@ -250,7 +250,7 @@ for (const template of ['page', 'briefing']) {
     const page = await formPage(t, template);
     await page.route(endpoint, route => route.fulfill({ json: closed('cancelled') }));
     await page.goto(endpoint + '/page');
-    await page.getByText('Archivée', { exact: true }).waitFor();
+    await page.getByText('Archivé', { exact: true }).waitFor();
     await page.getByText('plus utile <img src=x onerror=alert(1)>').waitFor();
     await page.getByText(/Une réponse envoyée maintenant est gardée/).waitFor();
     assert.equal(await page.getByRole('link', { name: /Ouvrir/ }).count(), 0);
@@ -262,10 +262,10 @@ for (const template of ['page', 'briefing']) {
     const page = await formPage(t, template);
     await page.route(endpoint, route => route.fulfill({ json: closed('superseded', { superseded_by: 'example v2' }) }));
     await page.goto(endpoint + '/page');
-    await page.getByText(/Archivée, remplacée par/).waitFor();
+    await page.getByText(/Archivé, remplacé par/).waitFor();
     const open = page.getByRole('link', { name: 'Ouvrir example v2' });
     assert.equal(await open.getAttribute('href'), '/questions/example%20v2/page');
-    assert.equal(await page.getByText('Archivée', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Archivé', { exact: true }).count(), 0);
     assert.equal(await page.locator('img').count(), 0);
   });
 
@@ -276,10 +276,10 @@ for (const template of ['page', 'briefing']) {
         schema: { ...question.schema, 'x-serfa-action': 'Publier les commentaires choisis sur la PR 42 de example/project' } } }));
       await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: stored(valid) }));
       await page.goto(endpoint + '/page');
-      await page.getByText('Archivée', { exact: true }).waitFor();
+      await page.getByText('Archivé', { exact: true }).waitFor();
       await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('quand même');
       await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
-      const msg = page.getByText(/Question archivée : personne n’est prévenu/);
+      const msg = page.getByText(/Formulaire archivé : personne n’est prévenu/);
       await msg.first().waitFor();
       const text = await msg.first().innerText();
       assert.match(text, /Réponse enregistrée/);

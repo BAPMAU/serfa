@@ -885,7 +885,7 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
             let reopened_at: Option<String> = r.get(4).map_err(unreadable)?;
             question_row(&id, &schema, &created_at, page.as_deref())
                 .and_then(|()| reopened_at.as_deref().map_or(Ok(()), instant))
-                .map_err(|why| Refused::Invalid(format!("question {id:?}: {why}")))?;
+                .map_err(|why| Refused::Invalid(format!("form {id:?}: {why}")))?;
             insert
                 .execute(params![id, schema, created_at, page, reopened_at])
                 .map_err(write)?;
@@ -928,7 +928,7 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
                 &created_at,
             )
             .map_err(|why| {
-                Refused::Invalid(format!("answer {seq} of question {question_id:?}: {why}"))
+                Refused::Invalid(format!("answer {seq} of form {question_id:?}: {why}"))
             })?;
             insert
                 .execute(params![
@@ -994,7 +994,7 @@ fn copy_closures(
         let closed_at: String = r.get(4).map_err(unreadable)?;
         let provenance: String = r.get(5).map_err(unreadable)?;
         instant(&closed_at)
-            .map_err(|why| Refused::Invalid(format!("closure of question {id:?}: {why}")))?;
+            .map_err(|why| Refused::Invalid(format!("closure of form {id:?}: {why}")))?;
         insert
             .execute(params![id, reason, by, comment, closed_at, provenance])
             .map_err(&write)?;
