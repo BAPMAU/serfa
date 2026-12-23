@@ -164,9 +164,8 @@ async fn list(State(app): State<App>, headers: HeaderMap) -> Response {
     }
 }
 
-/// `{"id": "...", "schema": {...}}`, the input of the MCP tool
-/// `create_question`, through the same use case, with `supersedes` and
-/// `follows` if it links to earlier questions. Bearer only: a page answers
+/// `{"id": "...", "schema": {...}}`, with `supersedes` and `follows` if it
+/// links to earlier questions. Bearer only: a page answers
 /// its question, it does not create others.
 async fn create(
     State(app): State<App>,
@@ -1234,8 +1233,7 @@ fn answer_in(body: &[u8]) -> Result<(Option<Json>, String), ApiError> {
 
 /// `{"id": "...", "schema": <json>}`, both required, and `supersedes` and
 /// `follows`, two lists of question ids, optional; nothing else. The
-/// schema is stored as parsed, like the MCP tool's: its properties keep
-/// their order.
+/// schema is stored as parsed: its properties keep their order.
 fn question_in(body: &[u8]) -> Result<(String, Json, Links), ApiError> {
     // Not JSON, not UTF-8, something after the object, or not an object:
     // the body as a whole is at fault.
@@ -1302,14 +1300,14 @@ fn question_in(body: &[u8]) -> Result<(String, Json, Links), ApiError> {
 }
 
 /// A list of question ids, as JSON text.
-pub(crate) fn id_list(raw: &str) -> Result<Vec<String>, &'static str> {
+fn id_list(raw: &str) -> Result<Vec<String>, &'static str> {
     serde_json::from_str(raw).map_err(|_| "must be an array of question ids")
 }
 
 /// The reason of a closure, from its two fields, `None` when absent:
 /// `cancelled`, or `superseded` with the id that replaces it. What is
 /// wrong goes to `error`, at the field's pointer.
-pub(crate) fn reason_in(
+fn reason_in(
     reason: Option<&str>,
     by: Option<String>,
     mut error: ApiError,

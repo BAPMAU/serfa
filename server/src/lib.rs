@@ -1,6 +1,6 @@
 //! serfa's adapters around `serfa-core`: SQLite storage, JSON Schema
-//! validation, the system clock, an in-process answer signal, the HTTP and
-//! MCP entry points, and the command line, a client of the HTTP API.
+//! validation, the system clock, an in-process answer signal, the HTTP
+//! entry point, and the command line, a client of the HTTP API.
 
 // #11: no panic outside tests. An exception is written where it is, with
 // its reason (#[allow(..., reason = "...")]).
@@ -22,7 +22,6 @@ pub mod error;
 pub mod http;
 pub mod json;
 pub mod log;
-pub mod mcp;
 mod pages;
 pub mod schema;
 pub mod sqlite;
@@ -69,9 +68,7 @@ pub struct App {
     /// Why serfa runs degraded, if it does.
     pub degraded: Option<Arc<str>>,
     /// Cancelled when serfa stops: the `events` streams end, so the
-    /// graceful shutdown does not wait for them forever. MCP calls are
-    /// left to finish within the grace: cancelling the SDK cut a call
-    /// whose work was done.
+    /// graceful shutdown does not wait for them forever.
     pub stopping: tokio_util::sync::CancellationToken,
 }
 
@@ -134,16 +131,13 @@ impl App {
             .into_make_service_with_connect_info::<http::Local>()
     }
 
-    /// The whole server: the dashboard at `/`, MCP at `/mcp`, the HTTP API
-    /// under `/questions`, all behind the loopback guard, then the token;
-    /// every error leaves in the format of `docs/errors.md`.
+    /// The whole server: the dashboard at `/` and the HTTP API, all behind
+    /// the loopback guard, then the token; every error leaves in the format of `docs/errors.md`.
     pub fn router(&self) -> axum::Router {
-        let mut router = http::router(self.clone())
-            .nest("/mcp", mcp::router(self.serfa.clone()))
-            .layer(axum::middleware::from_fn_with_state(
-                self.token.clone(),
-                http::authorized,
-            ));
+        let mut router = http::router(self.clone()).layer(axum::middleware::from_fn_with_state(
+            self.token.clone(),
+            http::authorized,
+        ));
         if let Some(cause) = &self.degraded {
             router = router.layer(axum::middleware::from_fn_with_state(
                 cause.clone(),
@@ -239,7 +233,7 @@ impl AnswerSignal for Broadcast {
     }
 }
 
-// ---- JSON views shared by HTTP and MCP ----
+// ---- JSON views ----
 
 #[derive(Serialize)]
 pub struct QuestionView {

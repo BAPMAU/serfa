@@ -24,7 +24,6 @@ pub enum Code {
     QuestionNotFound,
     PageNotFound,
     RouteNotFound,
-    SessionNotFound,
     MethodNotAllowed,
     QuestionExists,
     QuestionClosed,
@@ -38,14 +37,13 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 17] = [
+    pub const ALL: [Code; 16] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
         Code::QuestionNotFound,
         Code::PageNotFound,
         Code::RouteNotFound,
-        Code::SessionNotFound,
         Code::MethodNotAllowed,
         Code::QuestionExists,
         Code::QuestionClosed,
@@ -66,7 +64,6 @@ impl Code {
             Code::QuestionNotFound => "question_not_found",
             Code::PageNotFound => "page_not_found",
             Code::RouteNotFound => "route_not_found",
-            Code::SessionNotFound => "session_not_found",
             Code::MethodNotAllowed => "method_not_allowed",
             Code::QuestionExists => "question_exists",
             Code::QuestionClosed => "question_closed",
@@ -91,10 +88,9 @@ impl Code {
             Code::RequestInvalid => StatusCode::BAD_REQUEST,
             Code::Unauthorized => StatusCode::UNAUTHORIZED,
             Code::ForbiddenOrigin => StatusCode::FORBIDDEN,
-            Code::QuestionNotFound
-            | Code::PageNotFound
-            | Code::RouteNotFound
-            | Code::SessionNotFound => StatusCode::NOT_FOUND,
+            Code::QuestionNotFound | Code::PageNotFound | Code::RouteNotFound => {
+                StatusCode::NOT_FOUND
+            }
             Code::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Code::QuestionExists | Code::QuestionClosed | Code::QuestionOpen => {
                 StatusCode::CONFLICT
@@ -112,10 +108,7 @@ impl Code {
     /// `server_unreachable` (6).
     pub fn exit_code(self) -> u8 {
         match self {
-            Code::Internal
-            | Code::RouteNotFound
-            | Code::SessionNotFound
-            | Code::MethodNotAllowed => 1,
+            Code::Internal | Code::RouteNotFound | Code::MethodNotAllowed => 1,
             Code::QuestionNotFound | Code::PageNotFound => 3,
             Code::RequestInvalid
             | Code::PayloadTooLarge
@@ -275,7 +268,7 @@ impl Default for RequestId {
 }
 
 /// The outermost layer: gives each request its id, and renders every
-/// [`ApiError`] that comes back, from a handler, a guard or the MCP adapter.
+/// [`ApiError`] that comes back, from a handler or a guard.
 /// The status is the code's: one code, one status.
 pub async fn render(mut req: Request, next: Next) -> Response {
     let id = RequestId::new();
@@ -293,8 +286,8 @@ pub async fn render(mut req: Request, next: Next) -> Response {
     let (mut parts, body) = res.into_parts();
     let Some(error) = parts.extensions.remove::<ApiError>() else {
         if parts.status.is_client_error() || parts.status.is_server_error() {
-            // A JSON-RPC error the SDK sends with an HTTP error status
-            // (protocol 2026-07-28): its status, without a code.
+            // An error that is not serfa's, as axum answers for an extractor
+            // of its own: its status, without a code.
             crate::log!("{} {} {method} {path:?}", id.0, parts.status.as_u16());
         }
         return Response::from_parts(parts, body);
@@ -423,6 +416,38 @@ mod tests {
         assert_eq!(res.status(), 200);
     }
 
+    /// An error that did not go through [`ApiError`] is in the log all the
+    /// same, with its status; a success is not. In a child: its stderr is
+    /// the log.
+    #[tokio::test]
+    async fn an_error_without_a_code_is_logged() {
+        use crate::log::tests::{CHILD, in_a_child};
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("log");
+            let log = std::fs::File::create(&path).unwrap();
+            in_a_child("error::tests::an_error_without_a_code_is_logged", log);
+            let log = std::fs::read_to_string(&path).unwrap();
+            assert!(log.contains(" 400 GET \"/bare\"\n"), "{log}");
+            assert!(log.contains(" 502 GET \"/gone\"\n"), "{log}");
+            assert!(!log.contains("/ok"), "{log}");
+            return;
+        }
+        let bare = |status: StatusCode| axum::routing::get(move || async move { status });
+        let app = axum::Router::new()
+            .route("/bare", bare(StatusCode::BAD_REQUEST))
+            .route("/gone", bare(StatusCode::BAD_GATEWAY))
+            .route("/ok", bare(StatusCode::OK))
+            .layer(axum::middleware::from_fn(render));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (path, status) in [("bare", 400), ("gone", 502), ("ok", 200)] {
+            let res = reqwest::get(format!("{url}/{path}")).await.unwrap();
+            assert_eq!(res.status(), status);
+        }
+    }
+
     /// `docs/errors.md` is the table clients read: it must say what the code does.
     #[test]
     fn the_doc_table_matches_the_code() {
@@ -431,8 +456,8 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("| `"))
             .map(|l| l.trim_matches('|').split('|').map(str::trim).collect())
-            // The table of codes has five columns: code, HTTP, MCP, CLI, when.
-            .filter(|r: &Vec<&str>| r.len() == 5 && r[1] != "HTTP")
+            // The table of codes has four columns: code, HTTP, CLI, when.
+            .filter(|r: &Vec<&str>| r.len() == 4 && r[1] != "HTTP")
             .collect();
         for code in Code::ALL {
             let name = format!("`{}`", code.as_str());
@@ -442,7 +467,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing from docs/errors.md"));
             assert_eq!(row[1], code.status().as_str(), "HTTP status of {name}");
             assert_eq!(
-                row[3],
+                row[2],
                 code.exit_code().to_string(),
                 "CLI exit code of {name}"
             );

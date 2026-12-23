@@ -67,7 +67,7 @@ pub fn matches(token: &str, candidate: &str) -> bool {
 
 /// The key of one question: HMAC-SHA256 of its id under the token. Carried
 /// by the page link and its cookie, it opens that question's page routes,
-/// never the others, `/mcp` nor `PUT`; it survives a restart. Pages share
+/// never the others nor `PUT`; it survives a restart. Pages share
 /// serfa's origin, so a page's script can use the key of any other page
 /// this browser opened: pages are trusted (contract v2).
 pub fn question_key(token: &str, id: &str) -> String {

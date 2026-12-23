@@ -4,7 +4,7 @@
 //! depth only (brackets outside strings, a rule of every interface): parsing and schema
 //! validation live behind the [`SchemaValidator`] port, storage behind
 //! [`Store`], time behind [`Clock`], and "an answer arrived" behind
-//! [`AnswerSignal`]. Adapters (SQLite, HTTP, MCP) implement or call them.
+//! [`AnswerSignal`]. Adapters (SQLite, HTTP) implement or call them.
 
 // #11: no panic outside tests. An exception is written where it is, with
 // its reason (#[allow(..., reason = "...")]).

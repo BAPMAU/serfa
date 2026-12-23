@@ -140,18 +140,18 @@ fn path(log: &File) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::MAX_LOG;
     use std::fs::File;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     /// Set in the child that `in_a_child` starts.
-    const CHILD: &str = "SERFA_TEST_CHILD";
+    pub(crate) const CHILD: &str = "SERFA_TEST_CHILD";
 
     /// Runs the test `name` of this binary in a child whose stderr is
     /// `log`: the stderr of `cargo test` is never the one turned over.
-    fn in_a_child(name: &str, log: File) {
+    pub(crate) fn in_a_child(name: &str, log: File) {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--nocapture"])
             .env(CHILD, "1")
