@@ -118,7 +118,7 @@ example uses a fresh database.
 
 | Question page | Dashboard |
 | --- | --- |
-| ![Release notes form with a saved answer](examples/quickstart/question.png) | ![Dashboard with a question that has a valid answer](examples/quickstart/dashboard.png) |
+| ![Release notes form with a saved answer](examples/quickstart/question.png) | ![Dashboard with the answered question, just reopened, and the message to paste to its agent](examples/quickstart/dashboard.png) |
 
 You can also add another answer from the terminal while the demo runs.
 
