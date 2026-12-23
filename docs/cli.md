@@ -12,7 +12,7 @@ live SQLite database.
 
 ```mermaid
 flowchart LR
-  T["serfa list · show · answer · ask · close · link · watch · publish · pages · unpublish · dump · restore"] -->|"HTTP + Bearer (loopback only)"| S["serfa serve (brew services)"]
+  T["serfa list · show · answer · ask · close · reopen · link · watch · publish · pages · unpublish · dump · restore"] -->|"HTTP + Bearer (loopback only)"| S["serfa serve (brew services)"]
   A["Agent · MCP"] -->|/mcp| S
   P["Page · browser"] -->|"/questions…"| S
   S --> DB[("~/.serfa/serfa.db")]
@@ -108,7 +108,8 @@ serfa --help | --version
 | `show <id>` | Show a question, its schema, and its answers | `GET /questions/{id}` | `0` |
 | `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /questions/{id}/answers` | `0`, even when stored with `valid: false` |
 | `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a question and optionally upload its page | `POST /questions`, then `PUT /questions/{id}/page` | `0` |
-| `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions for good | `POST /closures` | `0` |
+| `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions | `POST /closures` | `0` |
+| `reopen <id>…` | Reopen closed questions | `POST /reopenings` | `0` |
 | `link <id> --follows <id,…>` | Record that a question follows others | `POST /questions/{id}/links` | `0` |
 | `watch <id> [--after N]` | Follow answers until interrupted or the question closes | `GET /questions/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C`, `8` once the question closes |
 | `watch <id> [--after N] --cycle C [--interval-seconds S] --json` | Wait for an answer, closure or checkpoint | `GET /questions/{id}/events`, then `GET /questions/{id}` on the first answer | `8` on closure, otherwise `0` on answer or checkpoint |
@@ -163,10 +164,10 @@ Page: http://127.0.0.1:7777/questions/logo-color-20261103-2215/page?key=…
 - `*` marks a required field. A schema without object properties is
   pretty-printed as JSON under `Schema`.
 - A closed question shows `Closed <date> · <reason> · <provenance>`
-  under its title, then its comment, if any. Its links come in a
+  under its title, then its comment, if any. An open question that was
+  closed before shows `Reopened <date>`. Links come in a
   `Links` section after the answers, one per line: relation, ID, state
-  ([contract v5](contract-v5.md#question-view)). An answer stored after
-  the closure shows `late` after its verdict.
+  ([contract v5](contract-v5.md#question-view)).
 - `Page` appears only when the question has one
   (`HEAD /questions/{id}/page`). The CLI computes its keyed link using
   the token and the same function as the server. The link carries only
@@ -196,10 +197,9 @@ with `6` and reports
 The HTTP client leaves all retries to the caller, even after a drop it
 might consider safe to retry.
 
-**Closed question.** The server keeps an answer to a closed question with
-`late: true` ([contract v5](contract-v5.md#late-answers)). The CLI exits
-with `0`. In text mode, standard error says
-`warning: <id> is closed: the answer is kept with late: true and wakes nobody`.
+**Closed question.** The server keeps an answer to a closed question like
+any other, but nobody waits for it
+([contract v5](contract-v5.md#closure)).
 
 Text output shows the stored answer in the same format as `show`.
 The server omits its position from the response, so the CLI omits it too.
@@ -254,7 +254,7 @@ output still contains the question and standard error contains the error.
 
 ### `close <id>… [--superseded-by <id>] [--comment TEXT]`
 
-Closes each question named, for good ([contract v5](contract-v5.md#closure)):
+Closes each question named ([contract v5](contract-v5.md#closure)):
 superseded by the question of `--superseded-by`, or cancelled without it.
 The closures happen together or not at all. A question closed already
 gives `question_closed` and exit code `5`; an unknown one,
@@ -270,6 +270,26 @@ closed retention-draft: superseded by retention-v2
 With `--json`, returns the array of `POST /closures`, one `{"id",
 "closure"}` per question.
 
+### `reopen <id>…`
+
+Reopens each question named, together or not at all: its closure goes, its
+answers and links stay ([contract v5](contract-v5.md#reopening)). A
+question open already gives `question_open` and exit code `5`; an unknown
+one, `question_not_found` and `3`.
+
+```text
+serfa reopen retention-v1 retention-draft
+reopened retention-v1
+reopened retention-draft
+```
+
+The closure ended every `watch` on the question, and nothing starts them
+again. Run `serfa watch <id> --after <N>` with the number of answers
+already read: it also prints those sent while the question was closed.
+
+With `--json`, returns the array of `POST /reopenings`, one `{"id",
+"reopened_at"}` per question.
+
 ### `link <id> --follows <id,…>`
 
 Records that the question follows each question named, separated by
@@ -281,8 +301,7 @@ Prints the question as `show` does, or with `--json` the question object.
 Prints one line per answer as it arrives, starting with existing answers
 after the first `N`. When the question closes, it prints the closure as
 its last line and exits with `8`; a watch on a question closed already
-prints the answers stored before the closure, then the closure, and exits
-with `8` at once. Answers stored after the closure (`late`) never show.
+prints its answers, then the closure, and exits with `8` at once.
 The command exits with `0` on `SIGTERM`, `130` on
 `Ctrl-C` so a shell loop can stop, and `6` if the stream closes, including after a restore
 (`serfa closed the stream of <id>`, with the cause). It accepts SSE lines
@@ -316,15 +335,15 @@ The command uses the same events stream as a continuous watch.
 | Outcome | Standard output | Exit |
 |---|---|---|
 | Open question | First unread answer, in the continuous watch format | `0` |
-| Closed question | All unread answers from before closure, then `{"closure":{...}}` | `8` |
+| Closed question | All unread answers, then `{"closure":{...}}` | `8` |
 | Silence | One local checkpoint, never stored as an answer | `0` |
 
 On the first answer the CLI reads the question once to check whether
 a closure follows, even across multiple chunks of the stream. If the
 deadline interrupts this check or a closure replay, the command exits
 with `6`. Read the question again before acting. A cancellation ends
-the decision. For a replacement, inspect `closure.superseded_by`.
-Ignore late answers.
+the decision, until someone [reopens](#reopen-id) the question. For a
+replacement, inspect `closure.superseded_by`.
 
 After 55 minutes of silence the first cycle returns this checkpoint.
 
@@ -515,7 +534,7 @@ dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 
 **Clean up data manually.** Use `serfa dump`, edit the copy with `sqlite3`,
 then run `serfa restore` with the edited copy. Delete answers, closures,
-and links (`closures`, `follows`) before their questions because the
+and links (`closures`, `follows`, `supersedes`) before their questions because the
 foreign keys have no `ON DELETE CASCADE`. This uses
 the internal SQL schema, which can change between versions. Make the
 copy with the installed version and restore it immediately after editing.
@@ -624,7 +643,7 @@ the mapping to HTTP, MCP, and CLI. This table groups it by exit code.
 | `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
 | `3` | Question or page not found | `question_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
-| `5` | Conflict because the ID is already in use, or the question to close is closed already | `question_exists`, `question_closed` |
+| `5` | Conflict because the ID is already in use, the question to close is closed already, or the question to reopen is open already | `question_exists`, `question_closed`, `question_open` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
 | `8` | `watch` only: the question closed, its closure printed last. Not an error. | |
@@ -640,7 +659,7 @@ exit code before the code compiles.
 
 - **Contract.** Three routes use the Bearer token. `POST /questions`
   for `ask` (contract v3), and `GET /admin/dump` and
-  `POST /admin/restore` for backups. `close` and `link` use the routes
+  `POST /admin/restore` for backups. `close`, `reopen`, and `link` use the routes
   of [contract v5](contract-v5.md#http-routes).
 - **Formula.** Starts `serfa serve` (#13).
 - **Documentation.** The [README](https://github.com/BAPMAU/serfa/blob/main/README.md) shows the quick start. The

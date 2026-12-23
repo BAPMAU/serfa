@@ -1526,7 +1526,7 @@ async fn storage() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     // A second serfa on the same base starts degraded.
     let second = start(&db).await;
@@ -2052,7 +2052,7 @@ async fn dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     // A copy edited by hand, as the cleanup of docs/cli.md does with
     // sqlite3, whose foreign keys are off by default.
@@ -2245,7 +2245,7 @@ async fn dump_and_restore() {
     let legacy = edited(
         "legacy.db",
         "UPDATE answers SET comment = 'old' || char(27) || '[31m';
-         INSERT INTO questions VALUES ('a b/é', '{\"x-own\": 1}', '2026-11-01T10:00:00Z', NULL);",
+         INSERT INTO questions VALUES ('a b/é', '{\"x-own\": 1}', '2026-11-01T10:00:00Z', NULL, NULL);",
     );
     let res = restore(legacy).await.unwrap();
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
@@ -2308,7 +2308,7 @@ async fn dump_and_restore() {
         for sql in ddl {
             to.execute_batch(&sql).unwrap();
         }
-        to.execute_batch("PRAGMA user_version = 4;").unwrap();
+        to.execute_batch("PRAGMA user_version = 5;").unwrap();
     }
     let res = restore(std::fs::read(&utf16).unwrap()).await.unwrap();
     assert_eq!(res.status(), 400);

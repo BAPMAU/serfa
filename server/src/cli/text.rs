@@ -62,6 +62,7 @@ pub struct Question {
     closure: Option<Closure>,
     #[serde(default)]
     links: Vec<Link>,
+    reopened_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,8 +74,6 @@ pub struct Answer {
     #[serde(default)]
     errors: Vec<Flaw>,
     created_at: String,
-    #[serde(default)]
-    late: bool,
 }
 
 /// How a question was closed: in its view, and in the `closed` event of
@@ -175,6 +174,8 @@ pub fn show(q: &Question, page: Option<String>, tz: &TimeZone) -> String {
             reason(closure),
             visible(&closure.provenance, false),
         ));
+    } else if let Some(at) = &q.reopened_at {
+        out.push_str(&format!("\nReopened {}", local(at, tz)));
     }
 
     out.push_str("\n\n");
@@ -298,12 +299,19 @@ pub struct ClosedId {
     closure: Closure,
 }
 
-/// The warning for an answer to a closed question.
-pub fn late(id: &str) -> String {
-    format!(
-        "warning: {} is closed: the answer is kept with late: true and wakes nobody",
-        visible(id, false)
-    )
+/// What `serfa reopen` prints: the ids it reopened.
+pub fn reopenings(reopened: &[ReopenedId]) -> String {
+    let lines: Vec<String> = reopened
+        .iter()
+        .map(|r| format!("reopened {}", visible(&r.id, false)))
+        .collect();
+    lines.join("\n")
+}
+
+/// One question `POST /reopenings` reopened.
+#[derive(Deserialize)]
+pub struct ReopenedId {
+    id: String,
 }
 
 /// The answer `serfa answer` stored, laid out as in `show`, without its
@@ -369,10 +377,6 @@ impl Answer {
     pub fn valid(&self) -> bool {
         self.valid
     }
-
-    pub fn late(&self) -> bool {
-        self.late
-    }
 }
 
 /// One answer: its position, date and verdict, then its value and comment
@@ -388,9 +392,6 @@ fn answer(position: Option<usize>, a: &Answer, tz: &TimeZone) -> String {
         local(&a.created_at, tz),
         visible(&verdict(a), false)
     ));
-    if a.late {
-        out.push_str("  late");
-    }
     if let Some(value) = &a.answer {
         out.push_str(&format!("\n{indent}{}", json_safe(&one_line(value.get()))));
     }

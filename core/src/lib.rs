@@ -45,6 +45,8 @@ pub struct Question {
     pub closure: Option<Closure>,
     /// Its links with other questions, both ways.
     pub links: Vec<Link>,
+    /// When it last reopened; `None` if it never did.
+    pub reopened_at: Option<Timestamp>,
 }
 
 /// An answer: appended, never modified nor deleted.
@@ -58,8 +60,6 @@ pub struct Answer {
     pub errors: Vec<SchemaError>,
     pub created_at: Timestamp,
     pub provenance: AnswerProvenance,
-    /// Stored once the question was closed: it wakes nobody.
-    pub late: bool,
 }
 
 /// The credential that authorized an answer, when recorded.
@@ -86,7 +86,7 @@ impl AnswerProvenance {
     }
 }
 
-/// Why a question was closed, for good.
+/// Why a question was closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     Cancelled,
@@ -103,7 +103,7 @@ impl Reason {
     }
 }
 
-/// The closure of a question: final, with an optional comment.
+/// The closure of a question, with an optional comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closure {
     pub reason: Reason,
@@ -143,7 +143,8 @@ pub struct Link {
     pub state: State,
 }
 
-/// What the linked question is to the one that lists it.
+/// What the linked question is to the one that lists it, whatever the state
+/// of either: closing or reopening a question leaves its links as they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
     /// It replaces this one.
@@ -252,8 +253,10 @@ pub enum Error {
     NotFound,
     /// A question named in a closure or a link does not exist.
     UnknownQuestion(String),
-    /// This question is closed already: a closure is final.
+    /// This question is closed already.
     Closed(String),
+    /// This question is open already.
+    Open(String),
     /// A closure or a link that names no question, the same one twice, or
     /// the question itself.
     InvalidReference(String),
@@ -289,7 +292,8 @@ impl fmt::Display for Error {
             }
             Error::NotFound => f.write_str("question not found"),
             Error::UnknownQuestion(id) => write!(f, "question {id:?} not found"),
-            Error::Closed(id) => write!(f, "question {id:?} is closed already: a closure is final"),
+            Error::Closed(id) => write!(f, "question {id:?} is closed already"),
+            Error::Open(id) => write!(f, "question {id:?} is open already"),
             Error::InvalidReference(why) => f.write_str(why),
             Error::NoPage => f.write_str("question has no page"),
             Error::InvalidSchema(errors) => {
@@ -324,15 +328,18 @@ pub trait Store: Send + Sync {
     /// taken, [`Error::UnknownQuestion`] for a linked question that does
     /// not exist, and [`Error::Closed`] for one to supersede that is closed.
     fn insert_question(&self, question: &Question, links: &Links, closure: &Closure) -> Result<()>;
-    /// Fails with [`Error::NotFound`] when the question is unknown. The
-    /// store sets `late`: whether the question is closed when the answer is
-    /// written, in the same step; it returns it.
-    fn append_answer(&self, question_id: &str, answer: &Answer) -> Result<bool>;
-    /// Closes every question of `ids` with `closure`, or none: fails with
+    /// Fails with [`Error::NotFound`] when the question is unknown.
+    fn append_answer(&self, question_id: &str, answer: &Answer) -> Result<()>;
+    /// Closes every question of `ids` with `closure`, or none, and records
+    /// the question that supersedes them, if there is one: fails with
     /// [`Error::UnknownQuestion`] for a question that does not exist, the
     /// one that supersedes included, and [`Error::Closed`] for one closed
     /// already.
     fn close(&self, ids: &[String], closure: &Closure) -> Result<()>;
+    /// Reopens every question of `ids` at the instant `at`, or none: their
+    /// closures go, their links stay. Fails with
+    /// [`Error::UnknownQuestion`], and [`Error::Open`] for one that is open.
+    fn reopen(&self, ids: &[String], at: &Timestamp) -> Result<()>;
     /// Records that `id` follows each of `follows`; a link already there
     /// stays as it is. Fails with [`Error::UnknownQuestion`].
     fn follow(&self, id: &str, follows: &[String]) -> Result<()>;
@@ -435,8 +442,8 @@ impl Serfa {
         self.get(id)
     }
 
-    /// Closes the questions of `ids` for good, all of them or none. A
-    /// question cannot supersede itself.
+    /// Closes the questions of `ids`, all of them or none. A question cannot
+    /// supersede itself.
     pub fn close(
         &self,
         ids: &[String],
@@ -466,6 +473,21 @@ impl Serfa {
             self.signal.question_closed(id);
         }
         Ok(closure)
+    }
+
+    /// Reopens the closed questions of `ids`, all of them or none; the
+    /// instant they reopened. Nobody is told: the watchers left at the
+    /// closure.
+    pub fn reopen(&self, ids: &[String]) -> Result<Timestamp> {
+        if ids.is_empty() {
+            return Err(Error::InvalidReference(
+                "no question to reopen: give at least one id".into(),
+            ));
+        }
+        check_references(None, ids)?;
+        let at = self.clock.now();
+        self.store.reopen(ids, &at)?;
+        Ok(at)
     }
 
     /// Records that `id` follows each question of `follows`; the question,
@@ -512,20 +534,16 @@ impl Serfa {
                 .map_err(Error::Store)?,
             None => Vec::new(),
         };
-        let mut answer = Answer {
+        let answer = Answer {
             answer,
             comment,
             valid: errors.is_empty(),
             errors,
             created_at: self.clock.now(),
             provenance,
-            late: false,
         };
-        answer.late = self.store.append_answer(id, &answer)?;
-        // A late answer wakes nobody: the watchers left at the closure.
-        if !answer.late {
-            self.signal.answer_added(id);
-        }
+        self.store.append_answer(id, &answer)?;
+        self.signal.answer_added(id);
         Ok(answer)
     }
 
@@ -544,14 +562,12 @@ impl Serfa {
         Ok(answers.split_off(after.min(answers.len())))
     }
 
-    /// What a watcher past the first `after` answers gets: the answers
-    /// stored before the closure, and the closure if there is one. Late
-    /// answers come after it, and are never watched.
+    /// What a watcher past the first `after` answers gets: the others, and
+    /// the closure if there is one.
     pub fn watch(&self, id: &str, after: usize) -> Result<(Vec<Answer>, Option<Closure>)> {
         let question = self.get(id)?;
         let mut answers = question.answers;
-        let mut rest = answers.split_off(after.min(answers.len()));
-        rest.retain(|a| !a.late);
+        let rest = answers.split_off(after.min(answers.len()));
         Ok((rest, question.closure))
     }
 
@@ -580,6 +596,7 @@ fn new_question(id: &str, schema: Json, created_at: Timestamp) -> Question {
         has_page: false,
         closure: None,
         links: Vec::new(),
+        reopened_at: None,
     }
 }
 
@@ -687,6 +704,8 @@ mod tests {
         questions: BTreeMap<String, (Question, Option<String>)>,
         /// (question, the one it follows)
         follows: Vec<(String, String)>,
+        /// (question, the one it supersedes)
+        supersedes: Vec<(String, String)>,
     }
 
     impl Mem {
@@ -705,6 +724,12 @@ mod tests {
             if let Some((q, _)) = self.questions.get_mut(id) {
                 q.closure = Some(closure.clone());
             }
+            if let Reason::SupersededBy(by) = &closure.reason {
+                let link = (by.clone(), id.to_owned());
+                if !self.supersedes.contains(&link) {
+                    self.supersedes.push(link);
+                }
+            }
         }
 
         fn read(&self, (q, page): &(Question, Option<String>)) -> Question {
@@ -719,14 +744,12 @@ mod tests {
                 state: state(id),
             };
             let mut links = Vec::new();
-            if let Some(Reason::SupersededBy(by)) = q.closure.as_ref().map(|c| &c.reason) {
-                links.push(link(by, Relation::SupersededBy));
-            }
-            for (other, _) in self.questions.values() {
-                if let Some(Reason::SupersededBy(by)) = other.closure.as_ref().map(|c| &c.reason)
-                    && *by == q.id
-                {
-                    links.push(link(&other.id, Relation::Supersedes));
+            for (by, old) in &self.supersedes {
+                if *old == q.id {
+                    links.push(link(by, Relation::SupersededBy));
+                }
+                if *by == q.id {
+                    links.push(link(old, Relation::Supersedes));
                 }
             }
             for (from, to) in &self.follows {
@@ -766,12 +789,11 @@ mod tests {
             }
             Ok(())
         }
-        fn append_answer(&self, id: &str, a: &Answer) -> Result<bool> {
+        fn append_answer(&self, id: &str, a: &Answer) -> Result<()> {
             let mut m = self.0.lock().unwrap();
             let (q, _) = m.questions.get_mut(id).ok_or(Error::NotFound)?;
-            let late = q.closure.is_some();
-            q.answers.push(Answer { late, ..a.clone() });
-            Ok(late)
+            q.answers.push(a.clone());
+            Ok(())
         }
         fn close(&self, ids: &[String], closure: &Closure) -> Result<()> {
             let mut m = self.0.lock().unwrap();
@@ -786,6 +808,21 @@ mod tests {
             }
             for id in ids {
                 m.close(id, closure);
+            }
+            Ok(())
+        }
+        fn reopen(&self, ids: &[String], at: &Timestamp) -> Result<()> {
+            let mut m = self.0.lock().unwrap();
+            for id in ids {
+                m.known(id)?;
+                if m.closure(id).is_none() {
+                    return Err(Error::Open(id.clone()));
+                }
+            }
+            for id in ids {
+                let (q, _) = m.questions.get_mut(id).unwrap();
+                q.closure = None;
+                q.reopened_at = Some(at.clone());
             }
             Ok(())
         }
@@ -1183,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closure_is_final_and_names_its_credential() {
+    fn a_closure_names_its_credential_and_holds_until_reopened() {
         let (s, signals) = serfa();
         for id in ["a", "b", "c", "v2"] {
             s.create_question(id, json(r#""string""#)).unwrap();
@@ -1213,7 +1250,7 @@ mod tests {
             ["a", "closed a", "closed b"],
             "a closure wakes the watchers of each question"
         );
-        // Final: closed again, for any reason, it is refused, and nothing changes.
+        // Closed again, for any reason, it is refused, and nothing changes.
         for reason in [Reason::Cancelled, Reason::SupersededBy("v2".into())] {
             assert_eq!(
                 s.close(
@@ -1406,11 +1443,54 @@ mod tests {
     }
 
     #[test]
-    fn a_late_answer_is_kept_and_wakes_nobody() {
+    fn a_question_reopens_with_its_answers_and_links() {
         let (s, signals) = serfa();
+        for id in ["a", "b", "v2"] {
+            s.create_question(id, json(r#""string""#)).unwrap();
+        }
+        let close = |list: &[&str], reason| {
+            s.close(
+                &ids(list),
+                reason,
+                String::new(),
+                ClosureProvenance::AccountToken,
+            )
+            .unwrap()
+        };
+        close(&["a"], Reason::SupersededBy("v2".into()));
+        // One of them is open, or unknown: none reopens.
+        assert_eq!(s.reopen(&ids(&["a", "b"])), Err(Error::Open("b".into())));
+        assert_eq!(
+            s.reopen(&ids(&["a", "nope"])),
+            Err(Error::UnknownQuestion("nope".into()))
+        );
+        for bad in [&[][..], &["a", "a"][..]] {
+            assert!(matches!(
+                s.reopen(&ids(bad)),
+                Err(Error::InvalidReference(_))
+            ));
+        }
+        assert!(s.get("a").unwrap().closure.is_some());
+
+        close(&["b"], Reason::Cancelled);
+        assert_eq!(s.reopen(&ids(&["a", "b"])), Ok(FixedClock.now()));
+        for id in ["a", "b"] {
+            let q = s.get(id).unwrap();
+            assert_eq!((q.closure, q.reopened_at), (None, Some(FixedClock.now())));
+        }
+        assert_eq!(
+            links(&s.get("a").unwrap()),
+            [("v2", "superseded_by", "open")]
+        );
+        assert_eq!(links(&s.get("v2").unwrap()), [("a", "supersedes", "open")]);
+        assert_eq!(*signals.0.lock().unwrap(), ["closed a", "closed b"]);
+    }
+
+    #[test]
+    fn an_answer_to_a_closed_question_is_kept_and_watched() {
+        let (s, _) = serfa();
         s.create_question("q", json(r#""string""#)).unwrap();
-        let on_time = s.add_answer("q", None, "on time".into()).unwrap();
-        assert!(!on_time.late);
+        let before = s.add_answer("q", None, "before".into()).unwrap();
         s.close(
             &ids(&["q"]),
             Reason::Cancelled,
@@ -1418,17 +1498,15 @@ mod tests {
             ClosureProvenance::AccountToken,
         )
         .unwrap();
-        let late = s
+        let after = s
             .add_answer("q", Some(json(r#""x""#)), String::new())
             .unwrap();
-        assert!(late.late && late.valid);
-        assert_eq!(s.get("q").unwrap().answers, [on_time.clone(), late]);
-        assert_eq!(*signals.0.lock().unwrap(), ["q", "closed q"]);
-        // A watcher gets the answers before the closure, then the closure.
+        // A watcher gets every answer past those it read, then the closure.
         let (answers, closure) = s.watch("q", 0).unwrap();
-        assert_eq!(answers, [on_time]);
+        assert_eq!(answers, [before, after.clone()]);
         assert_eq!(closure.map(|c| c.reason), Some(Reason::Cancelled));
-        assert!(s.watch("q", 1).unwrap().0.is_empty());
+        assert_eq!(s.watch("q", 1).unwrap().0, [after]);
+        assert!(s.watch("q", 2).unwrap().0.is_empty());
         assert_eq!(s.watch("nope", 0), Err(Error::NotFound));
     }
 

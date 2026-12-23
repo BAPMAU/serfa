@@ -29,9 +29,13 @@
   input[type=search], #comment { flex: 1; min-width: 160px; font: inherit; padding: 6px 10px; color: var(--fg); background: var(--card);
           border: 1px solid var(--line); border-radius: 8px; }
   input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  #act { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding: 8px 10px;
+  #act, #reopened { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding: 8px 10px;
          background: var(--card); border: 1px solid var(--accent); border-radius: 10px; }
-  #act[hidden] { display: none; }
+  #act[hidden], #reopened[hidden] { display: none; }
+  #act .note { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+  #said { flex-basis: 100%; overflow-wrap: anywhere; }
+  #message { flex: 1; min-width: 0; font: 12px ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere;
+             background: var(--bg); border-radius: 6px; padding: 6px 8px; } #message:empty, #message:empty + #copy { display: none; }
   #act .n { font-weight: 600; }
   #act .err { flex-basis: 100%; } #act .err:empty { display: none; }
   button.act { flex: none; font: inherit; font-weight: 600; font-size: 13px; padding: 6px 12px; border-radius: 8px;
@@ -76,9 +80,16 @@
   <div id="act" hidden>
     <span class="n" id="picked"></span>
     <input id="comment" type="text" placeholder="Commentaire (facultatif)">
-    <button type="button" class="act primary" id="close">Plus d’actualité</button>
+    <button type="button" class="act primary" id="close">Archiver</button>
     <button type="button" class="act" id="unpick">Annuler</button>
+    <span class="note">Un agent qui attend la réponse s’arrête.</span>
     <span class="err bad" id="err" role="status"></span>
+  </div>
+  <div id="reopened" role="status" hidden>
+    <span id="said"></span>
+    <code id="message"></code>
+    <button type="button" class="act" id="copy">Copier</button>
+    <button type="button" class="act" id="dismiss">Fermer</button>
   </div>
 </header>
 <main id="list"><p class="msg">Chargement…</p></main>
@@ -92,6 +103,10 @@ const act = document.getElementById('act');
 const comment = document.getElementById('comment');
 const shut = document.getElementById('close');
 const err = document.getElementById('err');
+const notice = document.getElementById('reopened');
+const said = document.getElementById('said');
+const message = document.getElementById('message');
+const copy = document.getElementById('copy');
 const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
   n.append(...kids.filter(k => k != null));
@@ -111,51 +126,56 @@ const ago = d => {
 // The state is the last answer's: none yet, valid, or not matching the schema.
 // A question is in the inbox until its last answer is valid, or until it is closed.
 function state(q) {
-  if (q.closure) return ['closed', q.closure.reason === 'superseded' ? 'remplacée par' : 'annulée'];
+  if (q.closure) return ['closed', 'archivée'];
   const last = q.answers.at(-1);
   if (!last) return ['wait', 'en attente'];
   return last.valid ? ['ok', 'répondue'] : ['bad', 'non conforme'];
 }
 const closed = q => !!q.closure;
 const todo = q => !closed(q) && state(q)[0] !== 'ok';
-// When the question last moved: its closure, else its last answer, else its creation.
-// A late answer does not move a closed question: it wakes nobody.
-const when = q => q.closure?.closed_at ?? q.answers.at(-1)?.created_at ?? q.created_at;
+// When the question last moved: its closure while it is closed, whatever was answered since; else
+// the latest of its creation, last answer and reopening.
+const when = q => q.closure?.closed_at ?? [q.created_at, q.answers.at(-1)?.created_at, q.reopened_at]
+  .reduce((a, b) => b && new Date(b) > new Date(a) ? b : a);
 
 // The open questions picked for closing, by ID: kept across renders and tabs.
 const picked = new Set();
 
+// A schema may be `true`, or carry a title that is not a string.
+const name = q => typeof q.schema?.title === 'string' && q.schema.title || q.id;
+
 function row(q) {
-  // A schema may be `true`, or carry a title that is not a string.
-  const title = typeof q.schema?.title === 'string' && q.schema.title || q.id;
+  const title = name(q);
   const [tone, label] = state(q);
   const n = q.answers.length;
-  const verb = closed(q) ? 'fermée' : n ? (tone === 'ok' ? 'répondue' : 'réponse') : 'posée';
+  const verb = closed(q) ? 'archivée' : when(q) === q.reopened_at ? 'rouverte' : n ? (tone === 'ok' ? 'répondue' : 'réponse') : 'posée';
   const head = q.page_url ? el('a', { className: 'title', href: q.page_url, textContent: title })
                           : el('span', { className: 'title', textContent: title, title: 'Pas de page' });
   const go = q.page_url ? el('a', { className: todo(q) ? 'go primary' : 'go', href: q.page_url,
                                     textContent: todo(q) ? 'Répondre' : 'Voir' })
                         : el('span', { className: 'nopage', textContent: 'sans page' });
-  // Superseded: the successor, linked to its page when the list has one.
-  const by = q.closure?.superseded_by;
-  const next = by && questions.find(o => o.id === by);
-  const successor = by && [' → ', next?.page_url ? el('a', { href: next.page_url, textContent: by }) : by];
-  const late = q.answers.some(a => a.late) && el('span', { className: 'pill wait', textContent: 'tardive' });
+  // Superseded: each successor, linked to its page when the list has one. The link holds whether
+  // the question is closed or reopened.
+  const successors = (q.links ?? []).filter(l => l.relation === 'superseded_by').flatMap(({ id }) => {
+    const next = questions.find(o => o.id === id);
+    return [' · remplacée par → ', next?.page_url ? el('a', { href: next.page_url, textContent: id }) : id];
+  });
   const note = q.closure?.comment ? ` · « ${q.closure.comment} »` : '';
-  // Only an open question can be closed: a closure is final.
+  // An open question can be closed, a closed one reopened.
   const pick = !closed(q) && el('input', { type: 'checkbox', checked: picked.has(q.id), ariaLabel: `Sélectionner ${title}`,
     onchange: e => { e.target.checked ? picked.add(q.id) : picked.delete(q.id); bar(); } });
-  const drop = !closed(q) && el('button', { type: 'button', className: 'act', textContent: 'Plus d’actualité',
-    onclick: () => { picked.clear(); picked.add(q.id); render(); comment.focus(); } });
+  const drop = closed(q)
+    ? el('button', { type: 'button', className: 'act', textContent: 'Rouvrir', onclick: e => reopen(q, e.target) })
+    : el('button', { type: 'button', className: 'act', textContent: 'Archiver',
+        onclick: () => { picked.clear(); picked.add(q.id); render(); comment.focus(); } });
   const li = el('li', { className: closed(q) ? 'q closed' : todo(q) ? 'q' : 'q answered' },
     pick || null,
     el('span', { className: `dot ${tone}` }),
     el('div', { className: 'body' }, head,
       el('div', { className: 'meta' },
-        el('span', { className: `pill ${tone}`, textContent: label }), ...(successor || []),
-        late ? ' ' : null, late || null,
+        el('span', { className: `pill ${tone}`, textContent: label }), ...successors,
         ` · ${n} réponse${n > 1 ? 's' : ''} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
-    drop || null,
+    drop,
     go);
   li.dataset.text = fold(`${title} ${q.id}`);
   return li;
@@ -174,7 +194,7 @@ function bucket(d) {
 const views = [
   ['todo', 'À traiter', todo],
   ['done', 'Répondues', q => !closed(q) && !todo(q)],
-  ['closed', 'Fermées', closed],
+  ['closed', 'Archivées', closed],
   ['all', 'Tout', () => true],
 ];
 let questions = [];
@@ -237,7 +257,7 @@ async function load(key) {
   render();
 }
 
-// « Plus d’actualité »: cancels the picked questions at once, with the one comment (contract v5,
+// « Archiver »: cancels the picked questions at once, with the one comment (contract v5,
 // POST /closures). It closes all of them or none: a refusal leaves the selection as it was.
 async function closePicked() {
   const k = localStorage.getItem('serfa_dashboard_key');
@@ -251,7 +271,7 @@ async function closePicked() {
       headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
     if (!res.ok) {
       const e = (await res.json().catch(() => ({}))).error;
-      err.textContent = `Rien n’a été fermé : ${e?.message ?? `${res.status} ${res.statusText}`}`;
+      err.textContent = `Rien n’a été archivé : ${e?.message ?? `${res.status} ${res.statusText}`}`;
       return await load(k);
     }
     picked.clear();
@@ -263,6 +283,41 @@ async function closePicked() {
     shut.disabled = false;
   }
 }
+
+// « Rouvrir »: reopens the question (contract v5, POST /reopenings). The agent that waited for it
+// left at the closure and serfa cannot call it back: the notice gives the message to paste to it,
+// with the count of the answers it read, those sent before the closure.
+async function reopen(q, button) {
+  const k = localStorage.getItem('serfa_dashboard_key');
+  if (!k) return;
+  const say = (text, tone, forAgent = '') => {
+    said.textContent = text; said.className = tone; message.textContent = forAgent;
+    copy.textContent = 'Copier'; notice.hidden = false;
+  };
+  button.disabled = true;
+  try {
+    const res = await fetch('/reopenings', { method: 'POST', body: JSON.stringify({ ids: [q.id] }),
+      headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
+    if (res.ok) {
+      const read = q.answers.filter(a => new Date(a.created_at) < new Date(q.closure.closed_at)).length;
+      say(`« ${name(q)} » est rouverte. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.`, '',
+        `La question Serfa ${q.id} est rouverte : reprends l’attente avec serfa watch ${q.id} --after ${read} --json`);
+    } else {
+      const e = (await res.json().catch(() => ({}))).error;
+      say(`Rien n’a été rouvert : ${e?.message ?? `${res.status} ${res.statusText}`}`, 'bad');
+    }
+    await load(k);
+  } catch (e) {
+    say(`serfa injoignable : ${e.message}`, 'bad');
+  } finally {
+    button.disabled = false;
+  }
+}
+copy.onclick = async () => {
+  try { await navigator.clipboard.writeText(message.textContent); copy.textContent = 'Copié'; }
+  catch { getSelection().selectAllChildren(message); copy.textContent = 'Sélectionné'; }
+};
+document.getElementById('dismiss').onclick = () => { notice.hidden = true; };
 shut.onclick = closePicked;
 document.getElementById('unpick').onclick = () => { picked.clear(); err.textContent = ''; render(); };
 comment.onkeydown = e => { if (e.key === 'Enter') closePicked(); };

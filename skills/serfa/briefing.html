@@ -310,6 +310,7 @@ const form = document.getElementById('form');
 let action = '';
 let revision = 0;
 let authorizationPanel;
+let closed = false;
 let questionId = '';
 const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
 const id = hosted && hosted[1]; // kept URL-encoded: decoding a malformed % would throw and kill the page
@@ -327,18 +328,19 @@ if (id) fetch(base).then(r => r.json()).then(q => {
     form.before(context);
   }
   document.getElementById('qid').textContent = q.id + (n ? ` · ${n} réponse${n > 1 ? 's' : ''} déjà postée${n > 1 ? 's' : ''} (la dernière compte)` : '');
-  if (q.closure) document.querySelector('h1').after(closedBanner(q.closure));
+  closed = !!q.closure;
+  if (closed) document.querySelector('h1').after(closedBanner(q.closure));
 }).catch(() => {});
 
 // A closed question (contract v5): cancelled, or superseded by another one, linked to its page.
-// The person can still answer here; the answer is kept, late.
+// The person can still answer here; the answer is kept.
 function closedBanner(c) {
   const box = Object.assign(document.createElement('div'), { className: 'closed' });
   box.setAttribute('role', 'alert');
   const by = c.reason === 'superseded' && c.superseded_by;
   const state = Object.assign(document.createElement('span'), { className: 'state' });
-  if (by) state.append('Remplacée par ', Object.assign(document.createElement('b'), { textContent: by }));
-  else state.textContent = 'Annulée';
+  if (by) state.append('Archivée, remplacée par ', Object.assign(document.createElement('b'), { textContent: by }));
+  else state.textContent = 'Archivée';
   box.append(state);
   if (c.comment) box.append(Object.assign(document.createElement('blockquote'), { textContent: c.comment }));
   if (by) {
@@ -347,7 +349,7 @@ function closedBanner(c) {
     box.append(p);
   }
   box.append(Object.assign(document.createElement('p'), { className: 'note',
-    textContent: 'Une réponse envoyée maintenant est gardée, marquée en retard ; personne n’est prévenu.' }));
+    textContent: 'Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.' }));
   return box;
 }
 
@@ -477,10 +479,11 @@ async function submit() {
       body: JSON.stringify({ answer: c.answer, comment: c.comment }) }).catch(() => null); // null: serfa unreachable
     if (r) {
       const out = await r.json().catch(() => ({}));
-      // An answer to a closed question is kept, late: nobody is told (contract v5).
-      const late = out.late === true;
-      if (r.ok && out.valid === false) return say('bad', `Réponse enregistrée, mais ${late ? 'tardive et ' : ''}non conforme au schéma :\n` + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n'));
-      if (r.ok && late) return say('wait', 'Réponse enregistrée, mais tardive : personne n’est prévenu.');
+      // An answer to a closed question is kept, but nobody waits for it (contract v5). Read again: it may have closed since.
+      if (r.ok) closed = await fetch(base).then(r => r.json()).then(q => !!q.closure).catch(() => closed);
+      const alone = closed ? '\nQuestion archivée : personne n’est prévenu.' : '';
+      if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n') + alone);
+      if (r.ok && closed) return say('wait', 'Réponse enregistrée.' + alone);
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
         authorizationPanel = authorization(submittedAction, questionId, { answer: c.answer, comment: c.comment });
         form.after(authorizationPanel);
