@@ -25,9 +25,10 @@ class Serfa < Formula
         mkdir -p ~/.claude/skills
         ln -sfn #{opt_pkgshare}/skills/serfa ~/.claude/skills/serfa
 
-      Agents use the `serfa` command: an MCP registration of serfa is no longer needed.
-      If you have one, remove it:
+      Agents use the `serfa` command. Versions after 0.1.1, `--HEAD` included, no longer
+      speak MCP. If you registered serfa as an MCP server, remove it once you run one of them:
         claude mcp remove serfa -s user
+      With 0.1.1 or earlier, the registration still works: leave it in place.
 
       Coming from the Go POC: run `claude mcp remove serfa -s local` in the project where it
       was added. The Rust server starts from scratch in ~/.serfa/serfa.db; the POC's
