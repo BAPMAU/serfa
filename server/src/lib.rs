@@ -45,6 +45,14 @@ pub const VERSION: &str = match option_env!("SERFA_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// What starts and restarts serfa, in the messages: the systemd user unit on
+/// Linux (`packaging/linux/serfa.service`), the brew formula's service elsewhere.
+pub(crate) const SERVICE: &str = if cfg!(target_os = "linux") {
+    "systemctl --user"
+} else {
+    "brew services"
+};
+
 /// Everything an entry point needs: the use cases, the answer signal and the
 /// token every request must carry; the store itself, for `dump` and
 /// `restore`.
@@ -89,9 +97,7 @@ impl App {
         };
         let path = db.with_file_name("token");
         let token = token::load_or_create(&path).unwrap_or_else(|e| {
-            causes.push(format!(
-                "{e}, then restart serfa (brew services restart serfa)"
-            ));
+            causes.push(format!("{e}, then restart serfa ({SERVICE} restart serfa)"));
             // No header can carry a line feed: no request matches it, and
             // the degraded layer answers before the token is checked.
             "\n".into()

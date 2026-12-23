@@ -1,0 +1,118 @@
+name: Linux archives
+
+# Builds and tries the archives; publishing them is a maintainer's step (docs/release.md).
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/linux.yml'
+      - 'packaging/linux/**'
+      - 'docs/linux.md'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+# As in ci.yml: a new push to a PR cancels its running build; a tag's never is.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-archive:
+    name: linux-archive (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version of Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Build a static binary
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends musl-tools
+          rustup target add "$TARGET"
+          cargo build --release --locked --package serfa --target "$TARGET"
+      - name: Pack the archive
+        run: |
+          mkdir "$RUNNER_TEMP/out"
+          packaging/linux/archive.sh "target/$TARGET/release/serfa" "$ARCH" "$RUNNER_TEMP/out"
+          tar -tvzf "$RUNNER_TEMP/out/serfa-linux-$ARCH.tar.gz"
+      # Runs the guide's own commands, so a mistake in them fails here.
+      - name: Install, update and remove it with the commands of docs/linux.md
+        run: |
+          # The runner has no login session: the user manager starts with linger.
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          asset="serfa-linux-$ARCH.tar.gz"
+          export XDG_RUNTIME_DIR asset
+          # The first sh block of a section.
+          guide() {
+            awk -v title="## $1" '$0 == title { on = 1; next } /^## / { on = 0 }
+              on && /^```$/ { exit } on && code { print } on && /^```sh$/ { code = 1 }' \
+              "$GITHUB_WORKSPACE/docs/linux.md" > "$RUNNER_TEMP/guide.sh"
+            test -s "$RUNNER_TEMP/guide.sh"
+            bash -eux "$RUNNER_TEMP/guide.sh"
+          }
+          cd "$RUNNER_TEMP/out"
+          sha256sum -c "$asset.sha256"
+          guide Install
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/Cargo.toml")
+          test "$(~/.local/bin/serfa --version)" = "$version"
+
+          echo '{}' > "$RUNNER_TEMP/schema.json"
+          ~/.local/bin/serfa ask kept --schema "$RUNNER_TEMP/schema.json"
+          cp ~/.serfa/token "$RUNNER_TEMP/token"
+          guide Update
+          sleep 1
+          ~/.local/bin/serfa show kept
+          cmp "$RUNNER_TEMP/token" ~/.serfa/token
+
+          cp ~/.local/bin/serfa "$RUNNER_TEMP/serfa"
+          guide Remove
+          test ! -e ~/.local/bin/serfa
+          code=0
+          "$RUNNER_TEMP/serfa" list 2> "$RUNNER_TEMP/stopped" || code=$?
+          cat "$RUNNER_TEMP/stopped"
+          test "$code" = 6
+          grep -q 'systemctl --user start serfa' "$RUNNER_TEMP/stopped"
+      # An older glibc, then none: the binary needs neither.
+      - name: Start it on Ubuntu 22.04 and Alpine
+        run: |
+          for image in \
+            ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
+            alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+          do
+            docker run --rm --network none -v "$RUNNER_TEMP/serfa:/usr/local/bin/serfa:ro" "$image" sh -euc '
+              head -n 1 /etc/os-release
+              serfa --version
+              serfa serve &
+              for i in 1 2 3 4 5 6 7 8 9 10; do
+                if serfa list; then exit 0; fi
+                sleep 1
+              done
+              exit 1'
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serfa-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error

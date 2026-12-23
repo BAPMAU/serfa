@@ -34,6 +34,9 @@ flowchart LR
 
 The CLI requires a running server. Otherwise, it exits with `6` and the
 message `serfa does not answer on 127.0.0.1:7777: start it with brew services start serfa`.
+On Linux, the messages name the
+[systemd user unit](https://github.com/BAPMAU/serfa/blob/main/docs/linux.md) instead:
+`systemctl --user start serfa` and `systemctl --user restart serfa`.
 
 ### What the CLI sends and where
 
