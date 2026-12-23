@@ -1,7 +1,7 @@
 # Prepare and publish the first stable release
 
-The proposed first tag is `v0.1.0`. The release includes a source archive
-and its SHA-256 checksum. Homebrew builds with the `Cargo.lock` in the
+The proposed first tag is `v0.1.0`. The release includes a source archive,
+two Linux archives, and their SHA-256 checksums. Homebrew builds with the `Cargo.lock` in the
 archive. This repository remains the Homebrew tap, and the `--HEAD`
 channel follows `main`.
 
@@ -101,12 +101,28 @@ brew untap bapmau/serfa
    Once the maintainer approves publication, create an annotated tag at
    the verified commit with `git tag -a "$tag" "$commit" -m "serfa $version"`
    and push it with `git push origin "refs/tags/$tag"`.
-2. Publish the verified archive and checksum with the release notes from
+   Pushing the tag starts the [Linux workflow](../.github/workflows/linux.yml).
+   It builds and tries the Linux archives, and publishes nothing. Wait for
+   it to pass, then download and check the archives.
+
+   ```sh
+   run=$(gh run list --workflow linux.yml --event push --branch "$tag" --json databaseId --jq '.[0].databaseId')
+   gh run watch "$run" --exit-status
+   gh run download "$run" --dir "$stage/linux"
+   for arch in x86_64 aarch64; do
+     (cd "$stage/linux/serfa-linux-$arch" && shasum -a 256 -c "serfa-linux-$arch.tar.gz.sha256")
+   done
+   ```
+
+2. Publish the verified archives and checksums with the release notes from
    the same commit. Use the uploaded release asset as the source, so
-   you control the archive bytes.
+   you control the archive bytes. The [Linux guide](linux.md#download)
+   downloads the Linux archives by name from the latest release: keep their
+   names.
 
    ```sh
    gh release create "$tag" "$stage/$asset" "$stage/$asset.sha256" \
+     "$stage"/linux/serfa-linux-*/serfa-linux-* \
      --verify-tag --title "serfa $version" \
      --notes-file "$stage/serfa-$version/docs/releases/$tag.md"
    ```

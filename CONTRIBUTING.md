@@ -84,6 +84,16 @@ your GitHub `noreply` address.
   brew test serfa
   ```
 
+- **Linux x86_64 and aarch64, from an archive.** For each version tag, and for
+  pull requests that touch the packaging or the dependencies, the
+  [Linux workflow](.github/workflows/linux.yml) builds a static musl binary
+  and packs it with [`archive.sh`](packaging/linux/archive.sh). It runs the
+  install, update, and remove commands of the [Linux guide](docs/linux.md)
+  on the Ubuntu 24.04 runner, checks that the data stays, and starts the
+  binary on Ubuntu 22.04 and Alpine. A runner cannot
+  restart. Check the start at boot on a disposable machine when you change
+  the [unit](packaging/linux/serfa.service).
+
 Verify other installation targets before announcing support.
 
 ## Updates and security advisories
