@@ -800,6 +800,7 @@ fn whole(file: &Path) -> std::result::Result<(), Refused> {
 /// The copy defines exactly the schema serfa wrote for its version.
 /// A table rebuilt by hand, a generated column, a virtual table, a view,
 /// a trigger or an index of its own is refused before anything reads it.
+/// A copy of a newer serfa is refused as such.
 fn shape(src: &Connection) -> std::result::Result<(), Refused> {
     let objects = |conn: &Connection| -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
         let mut stmt =
@@ -828,6 +829,13 @@ fn shape(src: &Connection) -> std::result::Result<(), Refused> {
         .and_then(|c| objects(&c))
         .map_err(|e| Refused::Store(e.to_string()))?;
     let found = objects(src).map_err(|e| Refused::Invalid(format!("not a serfa base: {e}")))?;
+    // Before the comparison: a newer serfa's tables are not damage. The number
+    // alone proves nothing, any SQLite file can carry one.
+    let has = |table: &str| found.iter().any(|(_, name, _)| name == table);
+    if format > SCHEMA_VERSION && has("questions") && has("answers") {
+        let (why, remedy) = newer(format);
+        return Err(Refused::Invalid(format!("{why}; {remedy}")));
+    }
     if let Some((kind, name, _)) = found.iter().find(|o| !expected.contains(o)) {
         return Err(Refused::Invalid(format!(
             "this copy defines what serfa does not: {kind} {name:?}"
@@ -1295,10 +1303,7 @@ fn check(conn: &Connection) -> std::result::Result<(), (String, &'static str)> {
     }
     let version = version(conn)?;
     if version > SCHEMA_VERSION {
-        return Err((
-            format!("made by a newer serfa (schema {version}, this one knows {SCHEMA_VERSION})"),
-            "upgrade serfa",
-        ));
+        return Err(newer(version));
     }
     let tables: i64 = conn
         .query_row(
@@ -1348,6 +1353,14 @@ fn check(conn: &Connection) -> std::result::Result<(), (String, &'static str)> {
         }
     }
     Ok(())
+}
+
+/// Why a base of a later `version` is refused, with its remedy.
+fn newer(version: i64) -> (String, &'static str) {
+    (
+        format!("made by a newer serfa (schema {version}, this one knows {SCHEMA_VERSION})"),
+        "upgrade serfa",
+    )
 }
 
 fn version(conn: &Connection) -> std::result::Result<i64, (String, &'static str)> {
