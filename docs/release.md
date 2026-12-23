@@ -192,6 +192,5 @@ cargo install --locked --path server
 serfa --version
 ```
 
-Run `serfa` to start the server. Follow the README to set up the skill
-and MCP. Use `$PWD/skills/serfa` as the skill location and
-`$HOME/.cargo/bin/serfa mcp-headers` as the `headersHelper`.
+Run `serfa` to start the server. Follow the README to set up the skill,
+with `$PWD/skills/serfa` as its location.

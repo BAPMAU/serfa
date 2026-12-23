@@ -1,5 +1,5 @@
 class Serfa < Formula
-  desc "Question/answer server: ask over MCP (id + JSON Schema), answer over HTTP"
+  desc "Let an agent ask a person a question and read the answer as JSON"
   homepage "https://github.com/bapmau/serfa"
   url "https://github.com/bapmau/serfa/releases/download/v0.1.1/serfa-0.1.1.tar.gz"
   sha256 "62991f3986fc5038ce5bdcd25066aaa91b5932c7dc8bb90715699e57baaf6697"
@@ -25,17 +25,13 @@ class Serfa < Formula
         mkdir -p ~/.claude/skills
         ln -sfn #{opt_pkgshare}/skills/serfa ~/.claude/skills/serfa
 
-      Connect the MCP server for every project, once serfa has started and created its token:
-        claude mcp add-json -s user serfa '{"type":"http","url":"http://127.0.0.1:7777/mcp","headersHelper":"#{opt_bin}/serfa mcp-headers"}'
-      Claude Code then runs `serfa mcp-headers` at each connection: it checks that the
-      server holds your token before handing it over. One added with --header still
-      works, without that check: run `claude mcp remove serfa -s user`, then the
-      command above. Keep 127.0.0.1 in the URL: serfa mcp-headers refuses localhost.
+      Agents use the `serfa` command: an MCP registration of serfa is no longer needed.
+      If you have one, remove it:
+        claude mcp remove serfa -s user
 
-      Coming from the Go POC: its `claude mcp add` sends no token and, made without
-      `-s user`, shadows the one above in its project: run `claude mcp remove serfa -s local`
-      in that project, then the command above. The Rust server starts
-      from scratch in ~/.serfa/serfa.db; the POC's ~/.serfa/store.json can be deleted.
+      Coming from the Go POC: run `claude mcp remove serfa -s local` in the project where it
+      was added. The Rust server starts from scratch in ~/.serfa/serfa.db; the POC's
+      ~/.serfa/store.json can be deleted.
     EOS
   end
 

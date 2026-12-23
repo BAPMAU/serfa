@@ -15,7 +15,7 @@ confidential until disclosure is coordinated. Use the private channel for the
 report and any follow-up.
 
 Include the version from `serfa --version`, the commit if known, your operating
-system, the relevant browser or MCP client version, basic reproduction steps
+system, the relevant browser version, basic reproduction steps
 with sample data, the observed behavior, and its impact. Redact log excerpts
 and omit tokens, cookies, links containing keys, databases, and real answers.
 
@@ -27,9 +27,8 @@ At startup, `serfa serve --addr` accepts `127.0.0.1`, `[::1]`, or `localhost`
 and rejects other values, including `0.0.0.0`.
 
 Use the CLI to contact the server. It verifies the server's proof before
-sending the token. The `serfa mcp-headers` helper runs the same check when
-Claude Code connects. Configure an explicit loopback IP address and open
-links only while your server is running on that port.
+sending the token. Open links only while your server is running on that
+port, and prefer an explicit loopback IP address to `localhost`.
 
 | Surface | Access and precautions |
 | --- | --- |

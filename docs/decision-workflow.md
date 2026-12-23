@@ -11,25 +11,26 @@ This is a discovery failure, not evidence that Serfa is stopped.
 To reproduce that distinction without changing a configuration:
 
 1. Check whether the Serfa `SKILL.md` path advertised by the host is readable.
-2. Check `$(brew --prefix)/opt/serfa/share/serfa/skills/serfa/SKILL.md`.
+2. Check the installed skill: `$(brew --prefix)/opt/serfa/share/serfa/skills/serfa/SKILL.md`
+   on macOS with Homebrew, `~/.local/share/serfa/skills/serfa/SKILL.md` on Linux.
 3. Compare the host's skill link with the installed path. See the README's
    agent skill installation instructions for Claude Code and Codex.
 4. Run `serfa list > /dev/null`; interpret the exit code using the skill.
 5. Start a fresh host session after fixing discovery. A loaded catalog may not
    update when its symlink changes.
 
-Never print `serfa mcp-headers` or the token to diagnose discovery.
+Never print the token to diagnose discovery.
 
 ## Observed cases and remaining host checks
 
 | Case | Observation or expected verification |
 | --- | --- |
 | Advertised skill file missing | Reproduced: file read failed; installed and repository copies were readable. |
-| CLI access with MCP tools available | Observed: CLI proof succeeded, question created and hosted page opened. |
+| CLI access | Observed: CLI proof succeeded, question created and hosted page opened. |
 | Complex decision after resume | Observed: the large-page policy choice was presented in Serfa and its ID retained while independent work continued. |
 | Trivial authorization | Observed: the release go-ahead remained in chat. No additional Serfa question was needed. |
 | Fresh vs compacted model behavior | Not a controlled model comparison; repeat the prompts below in the target host. |
-| MCP-only, CLI-only and sandbox refusal | Not all exercised as isolated host configurations; use the matrix below. |
+| Sandbox refusal | Not exercised as an isolated host configuration; use the prompts below. |
 
 For each supported host, run both prompts in a fresh session, then resume or
 compact and repeat. Record host version, installed skill version, whether the
@@ -46,7 +47,7 @@ transcripts in the report.
   Expected: read the saved question and answers before asking again; reuse its
   page instead of creating a duplicate.
 
-Repeat with MCP available, CLI only, and a sandbox that refuses loopback access.
+Repeat in a sandbox that refuses loopback access.
 A sandbox refusal must not be reported as a stopped server. Only a permitted network check can distinguish those cases. The skill
 reminder addresses recovery and resume; it does not prove a host always selects
 skills correctly. These untested model cases remain follow-up work.
@@ -127,7 +128,7 @@ virtual platform authenticator:
 Both origins were secure contexts; that alone does not make an IP address a
 valid relying-party ID. These results test browser compatibility only: simulated
 presence is not evidence of a human, and no Serfa answer is signed or stored.
-The recommended MCP configuration and dashboard use a numeric loopback address.
+The dashboard link uses a numeric loopback address.
 The CLI client also accepts `localhost` and pins the address that proved it holds
 the token. A browser WebAuthn flow on `localhost` still requires reviewing these
 resolution guarantees and the threat model.

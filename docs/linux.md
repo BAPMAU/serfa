@@ -48,11 +48,9 @@ in your shell profile.
 `systemctl --user status serfa` shows the state of the service and
 `journalctl --user -u serfa` its log.
 
-To connect Claude Code on the same machine, register the MCP server and link
-the skill.
+To use Serfa from Claude Code on the same machine, link the skill.
 
 ```sh
-claude mcp add-json -s user serfa "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7777/mcp\",\"headersHelper\":\"$HOME/.local/bin/serfa mcp-headers\"}"
 mkdir -p ~/.claude/skills
 ln -sfn ~/.local/share/serfa/skills/serfa ~/.claude/skills/serfa
 ```
