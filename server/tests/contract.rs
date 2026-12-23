@@ -2836,6 +2836,11 @@ fn a_restore_names_a_newer_serfa() {
             "CREATE TABLE questions (x TEXT); PRAGMA user_version = 80;",
             "this copy defines what serfa does not: table \"questions\"",
         ),
+        (
+            &[],
+            "CREATE TABLE answers (x TEXT); PRAGMA user_version = 80;",
+            "this copy defines what serfa does not: table \"answers\"",
+        ),
     ] {
         assert_eq!(refused(base, sql), why, "{sql}");
     }
