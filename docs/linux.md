@@ -36,6 +36,7 @@ tar -xzf "$asset" --strip-components=1 -C ~/.local
 systemctl --user daemon-reload
 systemctl --user enable --now serfa
 loginctl enable-linger
+sleep 1 # The first start creates the token.
 ~/.local/bin/serfa list
 ```
 
@@ -82,7 +83,9 @@ systemctl --user daemon-reload
 
 Your questions and answers remain in `~/.serfa`. Delete that directory to
 erase them. If no other service of your account needs to run while you are
-logged out, run `loginctl disable-linger`.
+logged out, run `loginctl disable-linger`. If you changed the unit with
+`systemctl --user edit serfa`, also delete
+`~/.config/systemd/user/serfa.service.d`.
 
 ## Use it from another computer
 
