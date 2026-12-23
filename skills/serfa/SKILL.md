@@ -104,7 +104,7 @@ or claim the host will necessarily accept it. See
 
    Read the final line and exit status together. Only top-level fields identify the result.
 
-   - **Closure** (`closure`, exit `8`). Stop watching. Earlier lines can be answers. Do not act on them. For `cancelled`, drop the decision. For `superseded`, read the question named by `closure.superseded_by` and check its state before resuming. Track visited IDs to avoid cycles. When the person says the question is reopened, read it again, then watch from the answers already read: those sent while it was closed count.
+   - **Closure** (`closure`, exit `8`). Stop watching. Earlier lines can be answers. Do not act on them while the question is closed. For `cancelled`, drop the decision. For `superseded`, read the question named by `closure.superseded_by` and check its state before resuming. Track visited IDs to avoid cycles. When the person says the question is reopened, read it again (`serfa show <id> --json`) and follow step 6 for every answer not handled yet: those received with the closure and those sent while it was closed count. If you still need one, watch again with N = the number of answers you just read.
    - **Answer** (`valid`, exit `0`). Follow step 6. If still waiting, count all answers read, including invalid ones, and keep C.
    - **Silence** (`watch: "waiting"`). If still pending, silently re-arm with the same ID, `after` and interval, using `next_cycle` as C. An answer sent in the gap will replay. Do not repeat the question.
    - **End** (`watch: "expired"`). Check the question once more, then stop monitoring. Leave an open question available for a later turn. Silence grants no permission.

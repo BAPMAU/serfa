@@ -310,8 +310,11 @@ reopened retention-draft
 ```
 
 The closure ended every `watch` on the question, and nothing starts them
-again. Run `serfa watch <id> --after <N>` with the number of answers
-already read: it also prints those sent while the question was closed.
+again. An answer read together with the closure was read, not acted on:
+`--after` would skip it. Read the question again with
+`serfa show <id> --json` and act on every answer not handled yet, including
+those sent while the question was closed. To wait for another, run
+`serfa watch <id> --after <N>` with the number of answers just read.
 
 With `--json`, returns the array of `POST /reopenings`, one `{"id",
 "reopened_at"}` per question.
