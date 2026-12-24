@@ -405,7 +405,7 @@ fn parse_within(
     let mut rest = html;
     let sink = scraper::HtmlTreeSink::new(scraper::Html::new_document());
     let builder = html5ever::tree_builder::TreeBuilder::new(sink, Default::default());
-    let tokenizer = Tokenizer::new(Capped::new(builder, limits.work), Default::default());
+    let tokenizer = Tokenizer::new(Capped::new(builder, limits), Default::default());
     let capped = &tokenizer.sink;
     let mut tag = OpenTag::default();
     let input = BufferQueue::default();
@@ -441,12 +441,12 @@ fn parse_within(
 type Handle = <scraper::HtmlTreeSink as html5ever::tree_builder::TreeSink>::Handle;
 
 /// html5ever's tree builder, which counts the nodes and the work of the
-/// tokens it takes, against [`ANALYSIS_NODES`] and a work cap.
+/// tokens it takes, against its limits.
 struct Capped {
     builder: html5ever::tree_builder::TreeBuilder<Handle, scraper::HtmlTreeSink>,
-    /// The work counted so far, and its cap.
+    /// The work counted so far.
     work: std::cell::Cell<usize>,
-    work_cap: usize,
+    limits: Limits,
     /// Whether a token came since the last look.
     emitted: std::cell::Cell<bool>,
 }
@@ -454,12 +454,12 @@ struct Capped {
 impl Capped {
     fn new(
         builder: html5ever::tree_builder::TreeBuilder<Handle, scraper::HtmlTreeSink>,
-        work_cap: usize,
+        limits: Limits,
     ) -> Self {
         Self {
             builder,
             work: Default::default(),
-            work_cap,
+            limits,
             // The start of the page: its first `<` can open a tag.
             emitted: true.into(),
         }
@@ -474,7 +474,7 @@ impl Capped {
     }
 
     fn is_over(&self) -> bool {
-        self.document().tree.nodes().len() > ANALYSIS_NODES || self.work.get() > self.work_cap
+        self.document().tree.nodes().len() > self.limits.nodes || self.work.get() > self.limits.work
     }
 }
 
@@ -514,8 +514,9 @@ impl Held<'_> {
                 attrs,
                 ..
             }) => match *name {
-                // Its attributes are copied and sorted for each formatting
-                // element held, to find three alike.
+                // To find three alike, its attributes and theirs are copied
+                // and sorted for each formatting element held: about twice
+                // the time of a unit each.
                 local_name!("a")
                 | local_name!("b")
                 | local_name!("big")
@@ -529,11 +530,16 @@ impl Held<'_> {
                 | local_name!("strike")
                 | local_name!("strong")
                 | local_name!("tt")
-                | local_name!("u") => attrs.len().saturating_mul(elements),
+                | local_name!("u") => attrs
+                    .len()
+                    .saturating_mul(elements)
+                    .saturating_add(attributes)
+                    .saturating_mul(2),
                 // A second one adds its attributes to the first, each
-                // inserted among those already there.
+                // inserted among those already there and those just added.
                 local_name!("html") | local_name!("body") => {
-                    attrs.len().saturating_mul(attributes) / INSERTIONS_PER_WORK
+                    let merged = attributes.saturating_add(attrs.len());
+                    attrs.len().saturating_mul(merged) / INSERTIONS_PER_WORK
                 }
                 _ => 0,
             },
@@ -653,14 +659,16 @@ impl OpenTag {
     }
 }
 
-/// What an analysis may take besides [`ANALYSIS_NODES`].
+/// What an analysis may take.
 #[derive(Clone, Copy)]
 struct Limits {
+    nodes: usize,
     work: usize,
     net: std::time::Duration,
 }
 
 const LIMITS: Limits = Limits {
+    nodes: ANALYSIS_NODES,
     work: ANALYSIS_WORK,
     net: ANALYSIS_NET,
 };
@@ -671,12 +679,13 @@ const LIMITS: Limits = Limits {
 /// on some pages: nested elements, the attributes of one tag, end tags under
 /// deep nesting. For each token, one unit is an element the parser holds, or
 /// an attribute of it; [`Held::work`] adds what one tag multiplies. In
-/// release, up to 2 s for the whole of it, against 2,300,000 units and 100 ms
-/// for 1 MiB of ordinary markup in a `<template>`.
+/// release, a unit takes about 20 to 60 ns, by the shape of the page: about
+/// 2 s at worst for the whole of it, against 2,300,000 units and 100 ms for
+/// 1 MiB of ordinary markup in a `<template>`.
 const ANALYSIS_WORK: usize = 33_554_432;
 
 /// How many attributes of one tag the tokenizer compares for one unit of
-/// work: about 0.3 ns each in release, against 20 ns or more.
+/// work: about 0.3 ns for each comparison in release, 20 ns for a unit.
 const ATTRIBUTES_PER_WORK: usize = 64;
 
 /// How many attributes of a second `<html>` or `<body>` are inserted among
@@ -1878,9 +1887,24 @@ mod tests {
             let first = attributes("<html", n).replace(" a", " b");
             attributes(&format!("{first}><html"), n) + ">"
         };
+        // Names in descending order: each goes before all those just added.
+        let descending = |open: &str, n: usize| {
+            let names: String = (0..n).rev().map(|i| format!(" a{i:05}")).collect();
+            format!("{open}{names}>")
+        };
         for (name, below, past) in [
-            ("formatting", formatting(2_000), formatting(5_000)),
-            ("merged", merged(3_000), merged(5_000)),
+            ("formatting", formatting(1_000), formatting(3_000)),
+            ("merged", merged(2_000), merged(5_000)),
+            (
+                "added to none",
+                descending("<html><html", 3_000),
+                descending("<html><html", 5_000),
+            ),
+            (
+                "added to a body",
+                descending("<body><body", 3_000),
+                descending("<body><body", 5_000),
+            ),
         ] {
             let (blank, _, work) = analyze(&below, limits);
             assert!(blank, "{name}");
@@ -1896,12 +1920,32 @@ mod tests {
         assert!(!analyze("&", none).0);
     }
 
-    /// The cap is what an analysis may take, not the first value refused.
+    /// Every element html5ever reopens after a block costs the same.
     #[test]
-    fn page_analysis_may_take_its_whole_work() {
-        let within = |work: usize| Limits { work, ..UNTIMED };
-        assert!(analyze("<!---->", within(1)).0);
-        assert!(!analyze("<!---->", within(0)).0);
+    fn page_analysis_bills_every_formatting_element() {
+        let work = |name: &str| {
+            let html = format!("<template><{name} c d e>");
+            analyze(&html, UNTIMED).2
+        };
+        for name in [
+            "a", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt",
+            "u",
+        ] {
+            assert_eq!(work(name), work("b"), "{name}");
+        }
+        assert!(work("b") > work("q"));
+    }
+
+    /// A cap is what an analysis may take, not the first value refused.
+    #[test]
+    fn page_analysis_may_take_its_whole_caps() {
+        let work = |work: usize| Limits { work, ..UNTIMED };
+        assert!(analyze("<!---->", work(1)).0);
+        assert!(!analyze("<!---->", work(0)).0);
+        // The document and the comment.
+        let nodes = |nodes: usize| Limits { nodes, ..UNTIMED };
+        assert!(analyze("<!---->", nodes(2)).0);
+        assert!(!analyze("<!---->", nodes(1)).0);
     }
 
     /// 1 MiB of ordinary markup in a `<template>`, with nothing in the body,
@@ -1943,6 +1987,14 @@ mod tests {
         assert_eq!(work("<head><!---->"), 1 + 4 + 4);
         // An attribute of a held element counts as an element does.
         assert_eq!(work("<html a b><!---->"), 1 + 4 + 4);
+        // A formatting element sorts the attributes held, 4 in the stack and
+        // 4 in the list of those to reopen, twice; it then is in both.
+        let after = |tag: &str| work(&format!("<template><b c d e f><{tag}>"));
+        assert_eq!(after("b"), after("q") + 2 * (4 + 4) + 1);
+        // A second <html> merges its attribute into the 16 held and itself.
+        let first = attributes("<html", 16);
+        let merged = work(&format!("{first}><html b>"));
+        assert_eq!(merged, work(&format!("{first}><html>")) + 17 / 16 + 1);
         // Those of an end tag are dropped.
         assert_eq!(work("<b></b a b>"), work("<b></b>"));
     }
