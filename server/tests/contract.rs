@@ -5501,6 +5501,37 @@ async fn a_link_sends_a_thousand_answers() {
     assert_eq!(q["answers"].as_array().unwrap().len(), 1001);
 }
 
+/// The answer that reaches 64 MiB passes, the next one has no room; the
+/// token goes on.
+#[tokio::test]
+async fn a_link_sends_64_mib() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let srv = start(&db).await;
+    create(&srv, "q").await;
+    // Each row also holds its empty list of errors, two bytes; COMMENT is one
+    // byte more.
+    let before = "x".repeat((64 << 20) - 2 - 3);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO answers (question_id, comment, created_at, provenance)
+             VALUES ('q', ?1, '2026-12-01T10:00:00Z', 'question_key')",
+            [before],
+        )
+        .unwrap();
+    assert_eq!(srv.by_link("q", COMMENT).await.status(), 201);
+    let res = srv.by_link("q", COMMENT).await;
+    assert_eq!(res.status(), 409);
+    assert!(!res.headers().contains_key("retry-after"));
+    let error: Value = res.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "form_full", "{error}");
+    let message = "this form has no room for this answer: \
+                   those from its link take at most 64 MiB";
+    assert_eq!(error["error"]["message"], message);
+    assert_eq!(srv.post("q", COMMENT).await, 201);
+}
+
 /// Thirty answers a minute through the link: the next is told how long to
 /// wait, then passes. The token goes on meanwhile.
 #[tokio::test]

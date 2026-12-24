@@ -70,7 +70,7 @@ A page that knew nothing of these codes reads their status, as for any
 
 | Surface | Protection | Test |
 |---|---|---|
-| Disk filled by whoever holds a link | The three limits, checked with the write. One link adds at most 64 MiB of answers. | `a_link_sends_a_thousand_answers`, `a_link_fills_its_bytes_and_no_more`, `a_link_too_fast_says_when_to_retry`, `answers_sent_at_once_stop_at_the_limits` |
+| Disk filled by whoever holds a link | The three limits, checked with the write. One link adds at most 64 MiB of answers. | `a_link_sends_a_thousand_answers`, `a_link_sends_64_mib`, `a_link_fills_its_bytes_and_no_more`, `a_link_too_fast_says_when_to_retry`, `answers_sent_at_once_stop_at_the_limits` |
 | Form saturated by whoever holds its link | Not covered: they can use up its 1,000 answers, and nobody else can answer from the page. The token still can. Send a link only to people you expect an answer from. | — |
 | Disk filled with the account token | Not covered: the token already gives full access. | — |
 
