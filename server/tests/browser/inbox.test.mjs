@@ -120,6 +120,19 @@ test('a refused closure closes nothing, says why and keeps the selection', async
   assert.equal(await page.locator('li.q').count(), 3);
 });
 
+test('a comment too long for the forms picked says what to do, and stays', async t => {
+  const refusal = { error: { code: 'closure_too_large', message: 'this comment is too long' } };
+  const { page } = await inbox(t, [413, refusal]);
+  await page.getByRole('checkbox', { name: 'Sélectionner Question A' }).check();
+  await page.getByRole('checkbox', { name: 'Sélectionner Question B' }).check();
+  await page.getByPlaceholder('Commentaire (facultatif)').fill('trop long');
+  await page.locator('#close').click();
+  await page.getByText('Rien n’a été archivé : ce commentaire est trop long pour 2 formulaires à la fois. '
+    + 'Raccourcis-le, ou archive moins de formulaires à la fois.', { exact: true }).waitFor();
+  assert.equal(await page.getByPlaceholder('Commentaire (facultatif)').inputValue(), 'trop long');
+  assert.equal(await page.getByText('2 sélectionnés').isVisible(), true);
+});
+
 // Two answers before the closure, one since. The agent may have handled none, even of the first two:
 // the message gives no count, it has the agent read the question again.
 const at = s => new Date(Date.parse('2026-12-01T10:00:00Z') + s * 1000).toISOString();

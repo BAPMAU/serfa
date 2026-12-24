@@ -306,8 +306,12 @@ closed retention-v1: superseded by retention-v2
 closed retention-draft: superseded by retention-v2
 ```
 
+A long comment closes fewer forms at once: past
+[1 MiB in all](contract-v8.md#closing-many-forms), nothing closes, with
+`closure_too_large` and exit code `4`.
+
 With `--json`, returns the array of `POST /closures`, one `{"id",
-"closure"}` per form.
+"closure"}` per form. It leaves out the comment, which `serfa show` gives.
 
 ### `reopen <id>…`
 
@@ -666,7 +670,7 @@ the mapping to HTTP and CLI. This table groups it by exit code.
 | `1` | Internal error, unexpected server response, or failed write to standard output. A closed pipe exits with `0`. | `internal`, `route_not_found`, `method_not_allowed` |
 | `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
 | `3` | Form or page not found | `form_not_found`, `page_not_found` |
-| `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
+| `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, comment too long for the number of forms to close, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large`, `closure_too_large` |
 | `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open`, `form_full` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |

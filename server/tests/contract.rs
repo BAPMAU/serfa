@@ -4422,22 +4422,18 @@ async fn closing_a_question() {
     assert_eq!(status, 200, "{closed}");
     assert_eq!(closed[0]["id"], "other");
     assert_eq!(closed[1]["id"], "kept");
+    // The result leaves the comment out (contract v8): each question keeps it.
     let closure = &closed[0]["closure"];
     assert_eq!(closure, &closed[1]["closure"]);
     assert_eq!(
-        (
-            &closure["reason"],
-            &closure["comment"],
-            &closure["provenance"]
-        ),
-        (
-            &json!("cancelled"),
-            &json!("plus utile"),
-            &json!("account_token")
-        )
+        *closure,
+        json!({"reason": "cancelled", "closed_at": closure["closed_at"],
+               "provenance": "account_token"})
     );
-    assert!(closure.get("superseded_by").is_none());
-    assert_eq!(get("other").await["closure"], *closure);
+    let mut kept = get("other").await["closure"].clone();
+    assert_eq!(kept["comment"], "plus utile");
+    kept.as_object_mut().unwrap().remove("comment");
+    assert_eq!(kept, *closure);
 
     // What the body must say.
     for (body, path) in [
@@ -4599,13 +4595,8 @@ async fn closing_a_question() {
     .await;
     assert_eq!(status, 200, "{closed}");
     assert_eq!(closed[0]["id"], "m2");
-    assert_eq!(
-        (
-            &closed[0]["closure"]["superseded_by"],
-            &closed[0]["closure"]["comment"]
-        ),
-        (&json!("v2"), &json!("fusion"))
-    );
+    assert_eq!(closed[0]["closure"]["superseded_by"], "v2");
+    assert_eq!(get("m2").await["closure"]["comment"], "fusion");
     let (status, e) = post(
         "/closures",
         json!({"ids": ["m2"], "reason": "cancelled", "superseded_by": null, "comment": null}),
@@ -5663,4 +5654,50 @@ async fn a_form_already_past_the_limits_keeps_its_answers() {
         is_full(srv.by_link("q", COMMENT).await).await;
         assert_eq!(srv.post("q", COMMENT).await, 201);
     }
+}
+
+/// Contract v8: the comment of a closure is kept once per form, so the more
+/// forms it closes, the shorter it is. At the worst, 1,000 forms: the closure
+/// answers little, and the list grows by at most 2 MiB.
+#[tokio::test]
+async fn closing_many_forms_bounds_the_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let srv = start(&db).await;
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO questions (id, schema, created_at)
+             SELECT 'f' || i, '{}', '2026-12-01T10:00:00Z' FROM n",
+            [],
+        )
+        .unwrap();
+    let ids: Vec<String> = (1..=1000).map(|i| format!("f{i}")).collect();
+    // A quote takes two bytes in JSON: the most a comment can grow.
+    let close = async |bytes: usize| {
+        let body = json!({"ids": ids, "reason": "cancelled", "comment": "\"".repeat(bytes)});
+        srv.post_json("/closures", body).await
+    };
+    let (_, before) = srv.get_json("/forms").await;
+    for bytes in [64 << 10, 1049] {
+        let (status, e) = close(bytes).await;
+        assert_eq!(status, 413, "{bytes}");
+        assert_eq!(e["error"]["code"], "closure_too_large", "{e}");
+        let message = "this comment is too long to close 1000 forms at once: \
+                       it takes at most 1048 bytes. Shorten it, or close fewer forms at once";
+        assert_eq!(e["error"]["message"], message);
+    }
+    assert_eq!(srv.get_json("/forms").await.1, before, "nothing closed");
+
+    let (status, closed) = close(1048).await;
+    assert_eq!(status, 200);
+    assert_eq!(closed.as_array().unwrap().len(), 1000);
+    // Without the comment, a form takes about a hundred bytes.
+    let size = closed.to_string().len();
+    assert!(size < 200_000, "{size}");
+    let (_, after) = srv.get_json("/forms").await;
+    assert_eq!(after[0]["closure"]["comment"], "\"".repeat(1048));
+    let grown = after.to_string().len() - before.to_string().len();
+    assert!(grown < (2 << 20) + 200_000, "{grown}");
 }
