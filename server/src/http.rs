@@ -1966,6 +1966,15 @@ mod tests {
         }
     }
 
+    /// `<![CDATA[` holds text inside an SVG alone; elsewhere it is a comment
+    /// up to the next `>`.
+    #[test]
+    fn page_analysis_reads_cdata_only_in_foreign_content() {
+        assert!(shows_nothing("<![CDATA[x]]>"));
+        let svg = "<template><svg><![CDATA[></svg></template><p>x]]></svg></template>";
+        assert!(shows_nothing(svg));
+    }
+
     /// The analysis reads its input in chunks: a cut never splits a
     /// character, and content after the first chunk still counts.
     #[test]
