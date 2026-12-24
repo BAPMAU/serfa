@@ -163,6 +163,27 @@ mod tests {
         }
     }
 
+    /// The room for the last entry is kept: a list that fills the rest to the
+    /// byte is whole, one more byte is not.
+    #[test]
+    fn a_list_fills_its_size_to_the_byte() {
+        let room = MAX_ERRORS_BYTES - "[]".len() - encoded(&more());
+        let long = "x".repeat(MAX_ERROR_TEXT);
+        let empty = SchemaError {
+            path: String::new(),
+            message: String::new(),
+        };
+        let each = encoded(&empty) + 2 * MAX_ERROR_TEXT;
+        let last = room % each - encoded(&empty);
+        for (message, cut) in [(last, false), (last + 1, true)] {
+            let mut errors = vec![(long.clone(), long.clone()); room / each];
+            // Split in two: a text has its own bound.
+            errors.push(("x".repeat(message / 2), "x".repeat(message - message / 2)));
+            let listed = list(errors);
+            assert_eq!(listed.last() == Some(&more()), cut, "{message}");
+        }
+    }
+
     /// A stored list goes through the bounds again at each restore.
     #[test]
     fn a_bounded_list_stays_as_it_is() {
@@ -190,15 +211,16 @@ mod tests {
 
     #[test]
     fn a_start_stops_the_writing() {
-        struct Endless;
-        impl std::fmt::Display for Endless {
+        struct Long;
+        impl std::fmt::Display for Long {
             fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                loop {
+                for _ in 0..1_000 {
                     f.write_str("aé")?;
                 }
+                panic!("the writing went on");
             }
         }
-        assert_eq!(start_of(&Endless, 5), ("aéa".into(), false));
+        assert_eq!(start_of(&Long, 5), ("aéa".into(), false));
         assert_eq!(start_of(&"abc", 3), ("abc".into(), true));
         assert_eq!(start_of(&"abcd", 3), ("abc".into(), false));
     }

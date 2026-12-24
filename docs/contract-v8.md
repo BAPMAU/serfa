@@ -71,7 +71,7 @@ These bounds apply to the `errors` of an answer, whoever sends it, and to the
 
 ```json
 {"valid": false, "errors": [
-  {"path": "/notes", "message": "\"Lorem ipsum dolor sit amet […] is longer than 500 characters"},
+  {"path": "/notes", "message": "\"Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore[…] is longer than 500 characters"},
   {"path": "", "message": "more errors are not listed: a list stops at 100 errors or 65536 bytes"}
 ]}
 ```

@@ -57,9 +57,10 @@ checks. Use this document for decisions that require reviewer judgment.
   `server/src/bounds.rs` do. A bound on the number of items is not enough
   when each item can repeat the input: bound the size of each, and of the
   whole. Apply the bound while the output is built, not to a finished one,
-  and check what a dependency builds before it returns. The pull request that introduces the output
-  gives its worst case, measured on a disposable instance: size sent, size
-  returned, peak memory. [SECURITY.md](SECURITY.md) says who can send what.
+  and check what a dependency builds before it returns. The pull request
+  that introduces the output gives its worst case, measured on a disposable
+  instance: size sent, size returned, peak memory.
+  [SECURITY.md](SECURITY.md) says who can send what.
 - **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
   the manual [mutation workflow](.github/workflows/mutation.yml) to find
   changes missed by tests. It can remove branches and replace operators.

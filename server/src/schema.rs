@@ -882,7 +882,15 @@ mod tests {
             );
         }
         // The same values against what gives them few errors.
+        let named: serde_json::Map<_, _> =
+            (0..140_000).map(|n| (n.to_string(), json!(0))).collect();
+        let named = json!(named);
         for (schema, value) in [
+            // A keyword says nothing of a value of another type.
+            (json!({"patternProperties": {"a": sub}}), &many),
+            (json!({"additionalProperties": false}), &many),
+            (json!({"items": {"type": "string", "minLength": 1}}), &named),
+            (json!({"unevaluatedItems": false}), &named),
             (
                 json!({"type": "array", "contains": sub, "minItems": 1}),
                 &many,
@@ -921,6 +929,8 @@ mod tests {
             ] {
                 assert_eq!(super::backtracks(&schema), backtracks, "{schema}");
                 assert_eq!(super::listable(&schema, &value), !backtracks, "{schema}");
+                // An ordinary answer keeps its list, whatever the pattern.
+                assert!(super::listable(&schema, &json!([{"a": "x"}])), "{schema}");
             }
         }
     }
