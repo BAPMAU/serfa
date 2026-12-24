@@ -1581,6 +1581,11 @@ fn only_ids(body: &[u8], field: &str, invalid: &str) -> Result<Vec<String>, ApiE
     }
 }
 
+/// The most members a body may have: far more than any route reads. Each
+/// unknown or repeated member gets its line in the answer, so without a
+/// bound a 1 MiB body costs two hundred times its size.
+const MAX_FIELDS: usize = 64;
+
 /// The members of a JSON object, in order, duplicates kept: a map would
 /// let the last of two `comment`s win in silence.
 struct Fields(Vec<(String, Box<RawValue>)>);
@@ -1599,6 +1604,11 @@ impl<'de> Deserialize<'de> for Fields {
             ) -> Result<Fields, A::Error> {
                 let mut fields = Vec::new();
                 while let Some(member) = map.next_entry()? {
+                    if fields.len() == MAX_FIELDS {
+                        return Err(serde::de::Error::custom(format!(
+                            "more than {MAX_FIELDS} fields"
+                        )));
+                    }
                     fields.push(member);
                 }
                 Ok(Fields(fields))
@@ -2026,6 +2036,33 @@ mod tests {
         assert!(event.is_some());
         // Read from the last emitted position: "first" does not come again.
         assert!(quiet(&mut stream).await, "an answer came twice");
+    }
+
+    /// Every parser of a body stops at `MAX_FIELDS`, and says so once
+    /// instead of once per member.
+    #[test]
+    fn a_body_of_too_many_fields_is_refused_as_a_whole() {
+        let body = |n: usize| format!("{{{}}}", vec![r#""":0"#; n].join(","));
+        let refusals = |n: usize| {
+            let body = body(n);
+            let body = body.as_bytes();
+            [
+                answer_in(body).unwrap_err(),
+                question_in(body).unwrap_err(),
+                closure_in(body).unwrap_err(),
+                only_ids(body, "ids", "invalid reopening").unwrap_err(),
+            ]
+        };
+        for error in refusals(MAX_FIELDS) {
+            assert_eq!(error.code, Code::RequestInvalid);
+            assert!(error.details.len() >= MAX_FIELDS, "{error:?}");
+        }
+        for error in refusals(MAX_FIELDS + 1) {
+            assert_eq!(error.code, Code::RequestInvalid);
+            assert!(error.details.len() <= 1, "{error:?}");
+            let said = format!("{} {:?}", error.message, error.details);
+            assert!(said.contains("more than 64 fields"), "{said}");
+        }
     }
 
     #[test]

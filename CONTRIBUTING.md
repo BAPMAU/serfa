@@ -1,5 +1,17 @@
 # Contribute to Serfa
 
+- **Report a bug or suggest a change** with an
+  [issue](https://github.com/BAPMAU/serfa/issues/new/choose). A vulnerability
+  goes through the [security policy](SECURITY.md) instead.
+- **Send a small fix** directly as a pull request against `main`. For a change
+  to a command, a route, or a page, open an issue first so that we agree on the
+  behavior before you write it.
+- **Before review**, run the checks below. `test`, `rust`, `macos`, `links`,
+  `cargo-audit`, and `npm-audit` must pass to merge. Reviewers follow the
+  [coding standards](CODING_STANDARDS.md).
+
+The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in this project.
+
 ## Run the CI checks from a fresh clone
 
 Install Git, [rustup](https://rustup.rs/), a C compiler for bundled SQLite
@@ -52,6 +64,16 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+The `links` job checks the relative links and the anchors of every tracked
+Markdown file with [lychee](https://github.com/lycheeverse/lychee). It
+requests no external link. Run it on Linux or in CI to catch a file name in
+the wrong case, which macOS accepts.
+
+```sh
+cargo install --locked --version 0.24.2 lychee
+git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
+```
+
 The Rust integration tests open local ports. A clone, the tools listed
 above, and access to the dependency registries are enough to run the checks.
 
@@ -60,9 +82,10 @@ above, and access to the dependency registries are enough to run the checks.
 The `commit-identities` job ([workflow](.github/workflows/commit-identities.yml))
 fails a pull request when one of its commits carries an author, committer or
 `Co-authored-by` address missing from
-[`.github/commit-identities`](.github/commit-identities). That file is public: to
-contribute under another address, add it in your pull request, or commit under
-your GitHub `noreply` address.
+[`.github/commit-identities`](.github/commit-identities). Add the
+address you commit with to that file in your first pull request. The file is
+public: to keep your own address private, commit under your GitHub `noreply`
+address and add that one.
 
 ## Platforms and installation
 
@@ -75,8 +98,8 @@ your GitHub `noreply` address.
   [release procedure](docs/release.md#test-the-installation-before-publishing)
   describes how to test the formula on a clean Mac. To verify the
   development channel from `main`, use Homebrew and the Xcode Command
-  Line Tools. You need access to the tap. Homebrew builds the formula
-  with its Rust toolchain, independently of `rust-toolchain.toml`.
+  Line Tools. Homebrew builds the formula with its Rust toolchain,
+  independently of `rust-toolchain.toml`.
 
   ```sh
   brew tap bapmau/serfa https://github.com/bapmau/serfa
@@ -99,8 +122,8 @@ Verify other installation targets before announcing support.
 ## Updates and security advisories
 
 The [Dependabot configuration](.github/dependabot.yml) covers Cargo, npm,
-and GitHub Actions. Automatic version update pull requests are paused at
-launch. The audit workflows remain active. GitHub Actions updates keep
+and GitHub Actions. Automatic version update pull requests are paused.
+The audit workflows remain active. GitHub Actions updates keep
 a full SHA from the official repository. Verify the upstream tag and
 commit during review.
 
@@ -128,9 +151,9 @@ Keep any npm advisory visible in the workflow result until it is resolved.
 
 ## Upgrade jsonschema
 
-Serfa recompiles a question's schema when it receives an answer.
+Serfa recompiles a form's schema when it receives an answer.
 Changing the `jsonschema` version can affect how future answers to existing
-questions are judged. Stored verdicts stay the same. Run the
+forms are judged. Stored verdicts stay the same. Run the
 [verdict comparison tool](tools/verdicts) for every upgrade of
 `jsonschema` or `referencing`. The Dependabot configuration groups their
 version updates, while an advisory might update just one package.
@@ -144,7 +167,7 @@ It runs both against the
 and `tools/verdicts/cases`. It runs each case as written under the
 2020-12 default without `$schema`, then replaces `$schema` with the
 meta-schema URL for 2019-09, draft-07, draft-06, and draft-04. It does this
-regardless of the case's `compatibility` because a question can use any
+regardless of the case's `compatibility` because a form can use any
 supported draft. The output shows each change to schema acceptance or
 answer validation with the draft, file, and description. The comparison
 tool uses a separate workspace outside the standard CI build.
