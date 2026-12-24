@@ -69,7 +69,8 @@ test('a closed question is archived, and a reopened one goes back to its tab', a
   assert.match(texts(q).at(-1), /· archivé il y a /);
   assert.match(texts(q).at(-1), /« plus utile »/);
   // A closed question can only reopen: no checkbox, no « Archiver ».
-  const kids = row(q).children;
+  const all = n => [n, ...(n.children ?? []).flatMap(all)];
+  const kids = all(row(q));
   assert.ok(!kids.some(c => c.type === 'checkbox' || c.textContent === 'Archiver'));
   assert.ok(kids.some(c => c.textContent === 'Rouvrir'));
 
@@ -90,7 +91,7 @@ test('a closed question is archived, and a reopened one goes back to its tab', a
 
   const open = { id: 'new', schema: {}, created_at: '2026-12-01T10:00:00Z', answers: [] };
   assert.deepEqual(['todo', 'done', 'closed'].map(v => tab(v)(open)), [true, false, false]);
-  const openKids = row(open).children;
+  const openKids = all(row(open));
   assert.ok(openKids.some(c => c.type === 'checkbox'));
   assert.ok(openKids.some(c => c.textContent === 'Archiver'));
   assert.ok(!openKids.some(c => c.textContent === 'Rouvrir'));

@@ -98,7 +98,7 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 ## Question row
 
 ```text
-● Rétention des réponses : 90 jours ?                        [Répondre]
+● Rétention des réponses : 90 jours ?                    [Répondre | ⌄]
   non conforme · 1 réponse · réponse il y a 2 h · retention-90j
 ```
 
@@ -106,6 +106,9 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
   It links to `page_url`, as does the button: `Répondre` in the inbox,
   `Voir` once answered. A question without a page appears in gray
   without a link and shows `sans page`.
+- **Menu.** The arrow of the button opens the other actions: `Archiver`,
+  or `Rouvrir` on an archived row. On a phone, the button goes below the
+  text, which takes the whole width.
 - **Status.** The latest answer determines the status. In the current
   UI, `en attente` means no answer yet, `répondu` means a valid answer
   or a comment only, and `non conforme` means `valid: false`.
@@ -130,17 +133,17 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 
 The dashboard says `Archiver` where the CLI and the contract say `close`
 with `cancelled`: in an inbox, it also fits a question already answered.
-Each open row has a checkbox and an `Archiver` button. Picking a question
+Each open row has a checkbox, and `Archiver` in its menu. Picking a question
 opens a bar above the list: the count picked, an optional comment,
 `Archiver` and `Annuler`, and a reminder that an agent waiting for the
-answer stops. The row button picks its question alone. `Archiver`, or Enter
+answer stops. The menu picks its question alone. `Archiver`, or Enter
 in the comment, cancels every picked question at once with that one
 comment, through `POST /closures` with the dashboard key
 ([contract v5](contract-v5.md#http-routes)).
 
 ```text
 [2 sélectionnés] [Plus utile après la réunion      ] [Archiver] [Annuler]
-☑ ● Langue de la doc publique                     [Archiver] [Répondre]
+☑ ● Langue de la doc publique                            [Répondre | ⌄]
 ```
 
 The server closes all the picked questions or none. On a refusal, for
@@ -149,7 +152,7 @@ example a question closed meanwhile in another tab, the bar shows
 reloads. The dashboard only cancels: superseding a question with another
 goes through `serfa close --superseded-by`.
 
-An archived row has a `Rouvrir` button instead, which reopens that question
+The menu of an archived row has `Rouvrir` instead, which reopens that question
 through `POST /reopenings`. The agent that waited for the answer left at
 the closure, and serfa cannot call it back. A notice says so and gives a
 message to paste to it, with a `Copier` button. An answer sent just before

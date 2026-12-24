@@ -126,7 +126,13 @@
   .closed blockquote { margin: 10px 0 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; }
   .closed p { margin: 10px 0 0; } .closed a { color: var(--accent); } .closed .note { color: var(--muted); font-size: 14px; }
   #fallback { display: none; margin-top: 20px; }
-  @media (max-width: 700px) { main { padding-top: 24px; } h1 { font-size: 25px; } }
+  @media (max-width: 700px) {
+    main { padding-top: 24px; } h1 { font-size: 25px; }
+    table { display: block; overflow-x: auto; } th, td { padding: 8px; }
+    footer.bar div { flex-wrap: wrap; gap: 4px 10px; padding: 10px 16px; }
+    #progress { white-space: nowrap; } #progress a { margin-left: 4px; } footer.bar button { flex: auto; padding: 10px 12px; }
+    #status { order: -1; flex-basis: 100%; } #status:empty { display: none; }
+  }
 </style>
 </head>
 <body>

@@ -17,7 +17,7 @@
   * { box-sizing: border-box; }
   body { font: 14px/1.45 -apple-system, system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; }
   .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px 48px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 18px 0 10px; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 18px 0 10px; }
   .top { display: flex; align-items: baseline; gap: 12px; }
   .top b { font-size: 20px; letter-spacing: -.01em; }
   #summary { color: var(--muted); }
@@ -58,15 +58,49 @@
   .pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-weight: 600; }
   .wait { color: var(--wait); } .ok { color: var(--ok); } .bad { color: var(--bad); }
   .pill.wait { background: var(--wait-bg); } .pill.ok { background: var(--ok-bg); } .pill.bad { background: var(--bad-bg); }
-  a.go { flex: none; text-decoration: none; font-weight: 600; font-size: 13px; padding: 6px 12px; border-radius: 8px;
-         color: var(--accent); border: 1px solid var(--line); }
-  a.go.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  a.go:hover { filter: brightness(1.08); }
+  /* One button in two parts: the main action, and a menu for the others. */
+  .split { flex: none; display: flex; position: relative; font-weight: 600; font-size: 13px; color: var(--accent);
+           border: 1px solid var(--line); border-radius: 8px; }
+  .split > :first-child { padding: 6px 12px; }
+  .split a { color: inherit; text-decoration: none; }
+  .split .nopage { font-weight: 400; }
+  .split.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .split > a { border-radius: 7px 0 0 7px; } .split > a:hover, summary:hover { background: #8883; }
+  summary { display: grid; place-items: center; height: 100%; width: 30px; border-left: 1px solid var(--line); cursor: pointer; list-style: none;
+            border-radius: 0 7px 7px 0; }
+  summary::before { content: ""; width: 7px; height: 7px; border: solid; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+  summary::-webkit-details-marker { display: none; }
+  .split.primary summary { border-color: #ffffff59; }
+  .menu { position: absolute; z-index: 1; top: calc(100% + 4px); right: 0; min-width: 100%; padding: 4px; background: var(--card);
+          border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px #0003; }
+  .menu button { display: block; width: 100%; font: inherit; font-weight: 500; text-align: left; white-space: nowrap; padding: 7px 10px;
+                 color: var(--fg); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+  .menu button:hover, .menu button:focus-visible { background: var(--bg); }
   li.answered .title { font-weight: 400; }
   .msg { padding: 14px 4px; color: var(--muted); }
   .zero { text-align: center; padding: 64px 16px; }
   .zero .big { font-size: 44px; line-height: 1; }
   .zero b { display: block; font-size: 18px; margin: 12px 0 4px; color: var(--fg); }
+  /* A phone: the text of a row takes its whole width, the button goes below it. */
+  @media (max-width: 600px) {
+    nav { width: 100%; overflow-x: auto; }
+    nav button { flex: auto; font-size: 13px; padding: 8px 4px; white-space: nowrap; }
+    nav .n { margin-left: 3px; }
+    /* Under 16px, iOS zooms into a field that takes the focus. */
+    input[type=search], #comment { font-size: 16px; padding: 8px 10px; }
+    input[type=checkbox] { width: 20px; height: 20px; }
+    li.q { flex-wrap: wrap; align-items: flex-start; padding: 12px; }
+    .dot { display: none; }
+    .body { flex-basis: calc(100% - 32px); } .meta { margin-top: 3px; }
+    .split { margin-left: auto; }
+    .split > :first-child { padding: 9px 18px; }
+    summary { width: 42px; }
+    .menu button { padding: 11px 12px; }
+    button.act { padding: 9px 14px; }
+    /* The count and « Annuler », then the comment and « Archiver ». */
+    #picked { order: -2; flex: 1; } #unpick { order: -1; }
+    #message { flex-basis: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -151,8 +185,7 @@ function row(q) {
   const verb = closed(q) ? 'archivé' : when(q) === q.reopened_at ? 'rouvert' : n ? (tone === 'ok' ? 'répondu' : 'réponse') : 'créé';
   const head = q.page_url ? el('a', { className: 'title', href: q.page_url, textContent: title })
                           : el('span', { className: 'title', textContent: title, title: 'Pas de page' });
-  const go = q.page_url ? el('a', { className: todo(q) ? 'go primary' : 'go', href: q.page_url,
-                                    textContent: todo(q) ? 'Répondre' : 'Voir' })
+  const go = q.page_url ? el('a', { href: q.page_url, textContent: todo(q) ? 'Répondre' : 'Voir' })
                         : el('span', { className: 'nopage', textContent: 'sans page' });
   // Superseded: each successor, linked to its page when the list has one. The link holds whether
   // the question is closed or reopened.
@@ -164,9 +197,9 @@ function row(q) {
   // An open question can be closed, a closed one reopened.
   const pick = !closed(q) && el('input', { type: 'checkbox', checked: picked.has(q.id), ariaLabel: `Sélectionner ${title}`,
     onchange: e => { e.target.checked ? picked.add(q.id) : picked.delete(q.id); bar(); } });
-  const drop = closed(q)
-    ? el('button', { type: 'button', className: 'act', textContent: 'Rouvrir', onclick: e => reopen(q, e.target) })
-    : el('button', { type: 'button', className: 'act', textContent: 'Archiver',
+  const other = closed(q)
+    ? el('button', { type: 'button', textContent: 'Rouvrir', onclick: e => reopen(q, e.target) })
+    : el('button', { type: 'button', textContent: 'Archiver',
         onclick: () => { picked.clear(); picked.add(q.id); render(); comment.focus(); } });
   const li = el('li', { className: closed(q) ? 'q closed' : todo(q) ? 'q' : 'q answered' },
     pick || null,
@@ -175,8 +208,9 @@ function row(q) {
       el('div', { className: 'meta' },
         el('span', { className: `pill ${tone}`, textContent: label }), ...successors,
         ` · ${n} réponse${n > 1 ? 's' : ''} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
-    drop,
-    go);
+    el('div', { className: todo(q) && q.page_url ? 'split primary' : 'split' }, go,
+      el('details', {}, el('summary', { ariaLabel: `Autres actions pour ${title}` }),
+        el('div', { className: 'menu' }, other))));
   li.dataset.text = fold(`${title} ${q.id}`);
   return li;
 }
@@ -316,6 +350,14 @@ copy.onclick = async () => {
   try { await navigator.clipboard.writeText(message.textContent); copy.textContent = 'Copié'; }
   catch { getSelection().selectAllChildren(message); copy.textContent = 'Sélectionné'; }
 };
+// A row's menu closes on a choice, a click elsewhere or Escape.
+addEventListener('click', e => {
+  for (const d of document.querySelectorAll('details[open]')) if (!d.contains(e.target) || e.target.closest('.menu')) d.open = false;
+});
+addEventListener('keydown', e => {
+  const d = e.key === 'Escape' && document.querySelector('details[open]');
+  if (d) { d.open = false; d.firstChild.focus(); }
+});
 document.getElementById('dismiss').onclick = () => { notice.hidden = true; };
 shut.onclick = closePicked;
 document.getElementById('unpick').onclick = () => { picked.clear(); err.textContent = ''; render(); };
