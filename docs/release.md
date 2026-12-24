@@ -66,18 +66,16 @@ git show "$commit:Formula/serfa.rb" | sed \
   > "$stage/tap/Formula/serfa.rb"
 ```
 
-If Homebrew asks you to trust the tap, inspect the formula and run
-`brew trust --tap bapmau/serfa` after `brew tap`. The local tap contains
-only the candidate formula. The approval covers both installations,
-even after uninstalling the stable version. After `brew untap`, remove
-the approval with `brew untrust --tap bapmau/serfa` so the public tap
-test in step 4 asks for its own approval.
+Homebrew loads only the formulas of a tap you trust. The local tap contains
+only the candidate formula, and the approval covers both installations. It is
+removed at the end, so the public tap test in step 4 asks for its own.
 
 ```sh
 git -C "$stage/tap" add Formula/serfa.rb
 git -C "$stage/tap" -c user.name=Serfa -c user.email=serfa@example.invalid \
   commit -m "Stage the local release candidate"
 brew tap bapmau/serfa "$stage/tap"
+brew trust --tap bapmau/serfa
 brew install serfa
 brew test serfa
 test "$(serfa --version)" = "$version"
@@ -93,6 +91,7 @@ brew install --HEAD serfa
 brew test --HEAD serfa
 brew uninstall serfa
 brew untap bapmau/serfa
+brew untrust --tap bapmau/serfa
 ```
 
 ## Publish and enable the stable channel
