@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in Serfa does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a vulnerability, follow the [security policy](https://github.com/BAPMAU/serfa/security/policy) instead of opening an issue.
+
+        This report is public. Leave out tokens, cookies, links that contain a key, databases, and real answers.
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happens
+      description: What you see, and what you expected instead. Paste the exact message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of commands or clicks, with sample data. A schema or page that shows the problem helps a lot.
+      placeholder: |
+        1. Run `serfa ask …` with this schema: …
+        2. Open the page and …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Serfa version
+      description: The output of `serfa --version`, and the commit if you built from source.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation
+      options:
+        - Homebrew, stable
+        - Homebrew, --HEAD
+        - Linux archive
+        - Cargo or a source build
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and architecture, and the browser if the problem is on a page.
+      placeholder: macOS 15 arm64, Chrome 158
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log excerpt
+      description: Optional. Only the relevant lines, checked for private data.
+      render: text
