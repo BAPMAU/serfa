@@ -22,6 +22,8 @@ pub struct Counts {
 /// What `POST /admin/restore` answers.
 #[derive(Deserialize)]
 pub struct Restored {
+    /// `questions` from a serfa not restarted since its update to v7.
+    #[serde(rename = "forms", alias = "questions")]
     pub questions: i64,
     pub answers: i64,
     pub pages: i64,

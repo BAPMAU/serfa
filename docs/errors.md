@@ -53,13 +53,13 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `request_invalid` | 400 | 4 | Unreadable body or wrong object shape, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, closure, reopening, or link body of the wrong shape, closure, reopening, or link that names a question twice, names itself, or names more than 1,000 questions, or `answer` or `schema` deeper than 64 levels |
 | `unauthorized` | 401 | 7 | Missing or invalid token, or invalid page key |
 | `forbidden_origin` | 403 | 7 | Non-loopback or repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
-| `question_not_found` | 404 | 3 | No question has that ID |
+| `form_not_found` | 404 | 3 | No question has that ID |
 | `page_not_found` | 404 | 3 | The question has no page |
 | `route_not_found` | 404 | 1 | Unknown route. The CLI may be newer than the server. |
 | `method_not_allowed` | 405 | 1 | Known route with an unsupported method |
-| `question_exists` | 409 | 5 | The ID is already in use. Questions are immutable. |
-| `question_closed` | 409 | 5 | The question to close or supersede is closed already ([contract v5](contract-v5.md#closure)). |
-| `question_open` | 409 | 5 | The question to reopen is open already ([contract v5](contract-v5.md#reopening)). |
+| `form_exists` | 409 | 5 | The ID is already in use. Questions are immutable. |
+| `form_closed` | 409 | 5 | The question to close or supersede is closed already ([contract v5](contract-v5.md#closure)). |
+| `form_open` | 409 | 5 | The question to reopen is open already ([contract v5](contract-v5.md#reopening)). |
 | `payload_too_large` | 413 | 4 | Body or page exceeds the size limit |
 | `schema_invalid` | 422 | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
 | `answer_empty` | 422 | 4 | Missing both `answer` and `comment` |
@@ -85,7 +85,7 @@ the CLI's exhaustive match.
 
 - **Panics.** A panic in a handler, guard, or operation returns
   `500 internal` with a `request_id`. During a
-  `GET /questions/{id}/events` stream, the stream closes as it would
+  `GET /forms/{id}/events` stream, the stream closes as it would
   during shutdown. Serfa logs the panic with the
   `request_id` and serves the next request. The release binary keeps
   `panic = "unwind"` so the process can catch a panic.

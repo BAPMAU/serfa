@@ -93,7 +93,7 @@ Existing chat authorization should not be requested again.
 ## Human presence and host relays remain research
 
 Serfa provenance describes the credential used, not the identity or presence of
-a human. Neither `question_key` nor `account_token` is a human attestation.
+a human. Neither `form_key` nor `account_token` is a human attestation.
 No new provenance value or automatic authorization bridge is implemented here.
 
 The [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks#annotate-a-result-for-the-auto-mode-classifier),

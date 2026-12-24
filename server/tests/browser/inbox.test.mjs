@@ -14,9 +14,9 @@ const origin = 'http://localhost';
 const key = 'k'.repeat(64);
 const path = fileURLToPath(new URL('../../src/dashboard.html', import.meta.url));
 const ask = (id, title) => ({ id, schema: { title }, created_at: new Date().toISOString(), answers: [],
-  page_url: `${origin}/questions/${id}/page?key=x` });
+  page_url: `${origin}/forms/${id}/page?key=x` });
 
-// The dashboard with a fake serfa: GET /questions lists `questions`, POST /closures answers `reply`.
+// The dashboard with a fake serfa: GET /forms lists `questions`, POST /closures answers `reply`.
 async function inbox(t, reply, first = {}) {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -25,7 +25,7 @@ async function inbox(t, reply, first = {}) {
   const posts = [];
   await page.route('**/*', route => route.abort());
   await page.route(origin + '/', route => route.fulfill({ path, contentType: 'text/html' }));
-  await page.route(origin + '/questions', route => route.fulfill({ json: questions }));
+  await page.route(origin + '/forms', route => route.fulfill({ json: questions }));
   await page.route(origin + '/closures', async route => {
     const request = route.request();
     posts.push({ body: request.postDataJSON(), auth: await request.headerValue('authorization') });
@@ -110,7 +110,7 @@ test('on a phone, a row keeps its width for its text and nothing overflows', asy
 });
 
 test('a refused closure closes nothing, says why and keeps the selection', async t => {
-  const refusal = { error: { code: 'question_closed', message: 'form "a" is closed already' } };
+  const refusal = { error: { code: 'form_closed', message: 'form "a" is closed already' } };
   const { page, posts } = await inbox(t, [409, refusal]);
   await page.getByRole('checkbox', { name: 'Sélectionner Question A' }).check();
   await page.locator('#close').click();
@@ -148,7 +148,7 @@ test('« Rouvrir » reopens the question and gives the message for its agent', a
 });
 
 test('a refused reopening says why and leaves the question archived', async t => {
-  const refusal = { error: { code: 'question_open', message: 'form "a" is open already' } };
+  const refusal = { error: { code: 'form_open', message: 'form "a" is open already' } };
   const { page } = await inbox(t, [409, refusal], archived);
   await page.getByRole('button', { name: /^Archivés/ }).click();
   await page.locator('li.q summary').click();

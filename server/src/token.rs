@@ -82,7 +82,7 @@ pub fn page_key(token: &str, id: &str) -> String {
 /// The key of the dashboard: HMAC-SHA256 of the empty message under the
 /// token, that is the key of the empty id, which no question has. Carried
 /// by the fragment of the dashboard link and sent as `Authorization:
-/// Bearer`, it opens `GET /questions` and nothing else.
+/// Bearer`, it opens `GET /forms` and nothing else.
 pub fn dashboard_key(token: &str) -> String {
     question_key(token, "")
 }

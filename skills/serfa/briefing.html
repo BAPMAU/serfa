@@ -288,7 +288,7 @@
 
 <script>
 // The serfa contract. Keep this script as is when you adapt the page: it reads the sections of the form.
-// - The page is hosted by serfa at /questions/<id>/page and calls serfa on the same origin only.
+// - The page is hosted by serfa at /forms/<id>/page and calls serfa on the same origin only.
 // - It posts {answer, comment}: the answered sections in `answer`, "Autre" as {"other": "…"}; nuances and the free note in `comment`.
 // - It shows the outcome of every POST, valid: false and its errors included.
 // - Opened anywhere else, or when serfa refuses, it falls back to a text to copy into the conversation.
@@ -319,9 +319,9 @@ let revision = 0;
 let authorizationPanel;
 let closed = false;
 let questionId = '';
-const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
+const hosted = location.pathname.match(/^\/forms\/([^/]+)\/page$/);
 const id = hosted && hosted[1]; // kept URL-encoded: decoding a malformed % would throw and kill the page
-const base = id && `/questions/${id}`;
+const base = id && `/forms/${id}`;
 const sections = [...form.querySelectorAll('section.q[data-key]')];
 const title = s => s.querySelector('h2 span:not(.num):not(.tag)').textContent;
 document.title = document.querySelector('h1').textContent + ' · serfa';
@@ -353,7 +353,7 @@ function closedBanner(c) {
   if (c.comment) box.append(Object.assign(document.createElement('blockquote'), { textContent: c.comment }));
   if (by) {
     const p = document.createElement('p');
-    p.append(Object.assign(document.createElement('a'), { href: `/questions/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` }));
+    p.append(Object.assign(document.createElement('a'), { href: `/forms/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` }));
     box.append(p);
   }
   box.append(Object.assign(document.createElement('p'), { className: 'note',

@@ -8,7 +8,7 @@ let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
 after(async () => { await browser?.close(); });
 
-const endpoint = 'http://localhost/questions/example';
+const endpoint = 'http://localhost/forms/example';
 const question = {
   id: 'example', schema: { type: 'object', properties: {} },
   created_at: '2026-01-01T00:00:00Z', answers: [],
@@ -91,7 +91,7 @@ test('generic form shows a refused POST with its details and lets the person res
 test('generic form shows why serfa refuses the question, not an unreachable server', async t => {
   const page = await formPage(t, 'page');
   await page.route(endpoint, route => route.fulfill({ status: 404, json: { error: {
-    code: 'question_not_found', message: 'no question example' } } }));
+    code: 'form_not_found', message: 'no question example' } } }));
   await page.goto(endpoint + '/page');
   const msg = page.locator('#app .msg');
   await msg.waitFor();
@@ -317,7 +317,7 @@ for (const template of ['page', 'briefing']) {
     await page.goto(endpoint + '/page');
     await page.getByText(/Archivé, remplacé par/).waitFor();
     const open = page.getByRole('link', { name: 'Ouvrir example v2' });
-    assert.equal(await open.getAttribute('href'), '/questions/example%20v2/page');
+    assert.equal(await open.getAttribute('href'), '/forms/example%20v2/page');
     assert.equal(await page.getByText('Archivé', { exact: true }).count(), 0);
     assert.equal(await page.locator('img').count(), 0);
   });

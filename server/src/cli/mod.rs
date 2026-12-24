@@ -445,7 +445,7 @@ impl Command {
             Name::Pages(prefix) => pages::list(&client, prefix.as_deref(), self.json).await,
             Name::Unpublish(id) => pages::unpublish(&client, &id, self.json).await,
             Name::List => {
-                let body = client.get("/questions").await?;
+                let body = client.get("/forms").await?;
                 if self.json {
                     return out(&text::json_safe(&client::check_body(body)?));
                 }
@@ -546,7 +546,7 @@ impl Command {
                 let file = std::path::absolute(&file).unwrap_or(file);
                 if self.json {
                     let json = serde_json::json!({
-                        "questions": counts.questions, "answers": counts.answers,
+                        "forms": counts.questions, "answers": counts.answers,
                         "pages": counts.pages, "file": file.to_string_lossy(),
                     });
                     return out(&text::json_safe(&json.to_string()));
@@ -597,7 +597,7 @@ impl Command {
                 let body = question_body(&id, &schema, &supersedes, &follows)?;
                 let lost = format!("the form may have been created: check with serfa show {id}");
                 let created = client
-                    .post("/questions", body, &text::visible(&lost, false))
+                    .post("/forms", body, &text::visible(&lost, false))
                     .await?;
                 let created = client::check_body(created)?;
                 if !self.json {
@@ -621,7 +621,7 @@ impl Command {
                     }
                 };
                 if self.json {
-                    // The page link rides along, as in GET /questions: added
+                    // The page link rides along, as in GET /forms: added
                     // to the text of the object, whatever the depth of its schema.
                     let question = match &url {
                         Some(url) => {
