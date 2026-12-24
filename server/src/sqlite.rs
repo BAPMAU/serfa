@@ -1855,6 +1855,32 @@ mod tests {
         bounded(&store);
     }
 
+    /// A list serfa cannot read has nothing to shorten: the migration leaves
+    /// it, rather than an answer that breaks its schema for no reason.
+    #[test]
+    fn an_unreadable_list_of_errors_stays() {
+        let (dir, store) = a_store();
+        let answer = an_answer(
+            AnswerProvenance::QuestionKey,
+            "kept".into(),
+            "2026-11-29T10:01:00Z",
+        );
+        store.append_answer("q", &answer).unwrap();
+        let unreadable = "?".repeat(MAX_ERROR_TEXT + 1);
+        store
+            .conn()
+            .execute("UPDATE answers SET errors = ?1, valid = 0", [&unreadable])
+            .unwrap();
+        store.conn().pragma_update(None, "user_version", 6).unwrap();
+        drop(store);
+        let store = SqliteStore::open(&dir.path().join("serfa.db")).unwrap();
+        let kept: String = store
+            .conn()
+            .query_row("SELECT errors FROM answers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, unreadable);
+    }
+
     fn an_answer(provenance: AnswerProvenance, comment: String, at: &str) -> Answer {
         Answer {
             answer: None,
