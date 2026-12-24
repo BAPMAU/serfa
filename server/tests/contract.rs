@@ -19,7 +19,10 @@ struct Server {
 }
 
 async fn start(db: &Path) -> Server {
-    let app = serfa::App::open(db);
+    serve(serfa::App::open(db)).await
+}
+
+async fn serve(app: serfa::App) -> Server {
     let token = app.token.to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -5391,4 +5394,219 @@ async fn the_quickstart_page_is_published() {
     assert_eq!(res.status(), 200);
     let res = publish(&srv, "annonce", page_tar(&[("index.html", &html)])).await;
     assert_eq!(res.status(), 200);
+}
+
+/// A clock the test sets: a limit in time is tested without waiting for it.
+#[derive(Clone)]
+struct SetClock(std::sync::Arc<std::sync::Mutex<&'static str>>);
+
+impl serfa_core::Clock for SetClock {
+    fn now(&self) -> serfa_core::Timestamp {
+        serfa_core::Timestamp((*self.0.lock().unwrap()).to_owned())
+    }
+}
+
+struct NoSignal;
+
+impl serfa_core::AnswerSignal for NoSignal {
+    fn answer_added(&self, _: &str) {}
+    fn question_closed(&self, _: &str) {}
+}
+
+/// serfa on the base at `db`, at the time of the clock it returns.
+async fn start_at(db: &Path, now: &'static str) -> (Server, SetClock) {
+    let clock = SetClock(std::sync::Arc::new(std::sync::Mutex::new(now)));
+    let app = serfa::App::open(db);
+    let store = app.store.clone().expect("a base serfa can serve");
+    let serfa = serfa_core::Serfa::new(
+        Box::new(store),
+        Box::new(serfa::schema::JsonSchema),
+        Box::new(clock.clone()),
+        Box::new(NoSignal),
+    );
+    let serfa = std::sync::Arc::new(serfa);
+    (serve(serfa::App { serfa, ..app }).await, clock)
+}
+
+/// Writes `n` answers of the form `id` in the base at `db`, as its link left
+/// them on 1 December.
+fn fill(db: &Path, id: &str, n: usize) {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+             INSERT INTO answers (question_id, comment, created_at, provenance)
+             SELECT ?1, 'x', '2026-12-01T10:00:00Z', 'question_key' FROM n",
+            rusqlite::params![id, n as i64],
+        )
+        .unwrap();
+}
+
+impl Server {
+    /// Answers `id` as its page does: with the key of its link, in a cookie.
+    async fn by_link(&self, id: &str, body: &'static str) -> reqwest::Response {
+        let key = serfa::token::question_key(&self.token, id);
+        self.anon
+            .post(format!("{}/forms/{id}/answers", self.url))
+            .header("Cookie", format!("serfa_key={key}"))
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+/// A form that takes nothing more from its link: `409`, and no time to retry.
+async fn is_full(res: reqwest::Response) {
+    assert_eq!(res.status(), 409);
+    assert!(!res.headers().contains_key("retry-after"));
+    let error: Value = res.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "form_full", "{error}");
+    let message = "this form is full: it takes at most 1000 answers from its link";
+    assert_eq!(error["error"]["message"], message);
+}
+
+const COMMENT: &str = r#"{"comment":"x"}"#;
+
+/// A link takes the 1,000th answer and refuses the next, whatever became of
+/// the form since; the token, and the links of other forms, go on.
+#[tokio::test]
+async fn a_link_sends_a_thousand_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let srv = start(&db).await;
+    let body = json!({"id": "q", "schema": {"type": "object"}});
+    assert_eq!(srv.post_json("/forms", body).await.0, 201);
+    create(&srv, "other").await;
+    fill(&db, "q", 998);
+
+    // An answer that breaks the schema is kept: it counts as the others.
+    let flagged = srv.by_link("q", r#"{"answer":1}"#).await;
+    assert_eq!(flagged.status(), 201);
+    let flagged: Value = flagged.json().await.unwrap();
+    assert_eq!(flagged["valid"], false);
+    // An answer to a closed form is kept too.
+    let closing = json!({"ids": ["q"], "reason": "cancelled"});
+    assert_eq!(srv.post_json("/closures", closing).await.0, 200);
+    assert_eq!(srv.by_link("q", COMMENT).await.status(), 201);
+    is_full(srv.by_link("q", COMMENT).await).await;
+    // Reopened, the form keeps its answers: it is as full as before.
+    let reopening = json!({"ids": ["q"]});
+    assert_eq!(srv.post_json("/reopenings", reopening).await.0, 200);
+    is_full(srv.by_link("q", COMMENT).await).await;
+
+    assert_eq!(srv.post("q", COMMENT).await, 201);
+    assert_eq!(srv.by_link("other", COMMENT).await.status(), 201);
+    let (_, q) = srv.get_json("/forms/q").await;
+    assert_eq!(q["answers"].as_array().unwrap().len(), 1001);
+}
+
+/// The answer that reaches 64 MiB passes, the next one has no room; the
+/// token goes on.
+#[tokio::test]
+async fn a_link_sends_64_mib() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let srv = start(&db).await;
+    create(&srv, "q").await;
+    // Each row also holds its empty list of errors, two bytes; COMMENT is one
+    // byte more.
+    let before = "x".repeat((64 << 20) - 2 - 3);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO answers (question_id, comment, created_at, provenance)
+             VALUES ('q', ?1, '2026-12-01T10:00:00Z', 'question_key')",
+            [before],
+        )
+        .unwrap();
+    assert_eq!(srv.by_link("q", COMMENT).await.status(), 201);
+    let res = srv.by_link("q", COMMENT).await;
+    assert_eq!(res.status(), 409);
+    assert!(!res.headers().contains_key("retry-after"));
+    let error: Value = res.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "form_full", "{error}");
+    let message = "this form has no room for this answer: \
+                   those from its link take at most 64 MiB";
+    assert_eq!(error["error"]["message"], message);
+    assert_eq!(srv.post("q", COMMENT).await, 201);
+}
+
+/// Thirty answers a minute through the link: the next is told how long to
+/// wait, then passes. The token goes on meanwhile.
+#[tokio::test]
+async fn a_link_too_fast_says_when_to_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, clock) = start_at(&dir.path().join("serfa.db"), "2026-12-24T10:00:00Z").await;
+    create(&srv, "q").await;
+    create(&srv, "other").await;
+    for n in 1..=30 {
+        assert_eq!(srv.by_link("q", COMMENT).await.status(), 201, "answer {n}");
+    }
+    *clock.0.lock().unwrap() = "2026-12-24T10:00:47.5Z";
+    let res = srv.by_link("q", COMMENT).await;
+    assert_eq!(res.status(), 429);
+    assert_eq!(res.headers()["retry-after"], "13");
+    assert_eq!(res.headers()["content-type"], "application/json");
+    let error: Value = res.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "rate_limited", "{error}");
+    let message = "this form takes at most 30 answers a minute from its link: \
+                   send yours again in 13 s";
+    assert_eq!(error["error"]["message"], message);
+
+    assert_eq!(srv.post("q", COMMENT).await, 201);
+    assert_eq!(srv.by_link("other", COMMENT).await.status(), 201);
+    *clock.0.lock().unwrap() = "2026-12-24T10:01:00Z";
+    assert_eq!(srv.by_link("q", COMMENT).await.status(), 201);
+}
+
+/// Answers sent at once are counted one after the other: they do not pass a
+/// limit together.
+#[tokio::test]
+async fn answers_sent_at_once_stop_at_the_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let (srv, _clock) = start_at(&db, "2026-12-24T10:00:00Z").await;
+    for (id, before, passed, refused) in [("full", 995, 5, 409), ("fast", 0, 30, 429)] {
+        create(&srv, id).await;
+        fill(&db, id, before);
+        let posts = (0..50).map(|_| srv.by_link(id, COMMENT));
+        let mut statuses: Vec<u16> = futures_util::future::join_all(posts)
+            .await
+            .iter()
+            .map(|res| res.status().as_u16())
+            .collect();
+        statuses.sort_unstable();
+        let expected = [vec![201; passed], vec![refused; 50 - passed]].concat();
+        assert_eq!(statuses, expected, "{id}");
+    }
+}
+
+/// A base from before the limits, one form already past them: it opens,
+/// reads, and goes through `dump` and `restore` whole. Only the next answers
+/// from the link are refused.
+#[tokio::test]
+async fn a_form_already_past_the_limits_keeps_its_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let made = start(&db).await;
+    create(&made, "q").await;
+    fill(&db, "q", 1500);
+
+    let copy = dir.path().join("opened.db");
+    let dump = made.http.get(format!("{}/admin/dump", made.url)).send();
+    let dump = dump.await.unwrap().bytes().await.unwrap();
+    std::fs::write(&copy, &dump).unwrap();
+    let srv = start(&copy).await;
+    for restored in [false, true] {
+        if restored {
+            let res = srv.http.post(format!("{}/admin/restore", srv.url));
+            assert_eq!(res.body(dump.clone()).send().await.unwrap().status(), 200);
+        }
+        let (status, q) = srv.get_json("/forms/q").await;
+        assert_eq!(status, 200);
+        assert_eq!(q["answers"].as_array().unwrap().len(), 1500);
+        is_full(srv.by_link("q", COMMENT).await).await;
+        assert_eq!(srv.post("q", COMMENT).await, 201);
+    }
 }

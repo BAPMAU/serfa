@@ -28,6 +28,7 @@ pub enum Code {
     QuestionExists,
     QuestionClosed,
     QuestionOpen,
+    QuestionFull,
     PayloadTooLarge,
     SchemaInvalid,
     AnswerEmpty,
@@ -37,7 +38,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 16] = [
+    pub const ALL: [Code; 17] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
@@ -48,6 +49,7 @@ impl Code {
         Code::QuestionExists,
         Code::QuestionClosed,
         Code::QuestionOpen,
+        Code::QuestionFull,
         Code::PayloadTooLarge,
         Code::SchemaInvalid,
         Code::AnswerEmpty,
@@ -68,6 +70,7 @@ impl Code {
             Code::QuestionExists => "form_exists",
             Code::QuestionClosed => "form_closed",
             Code::QuestionOpen => "form_open",
+            Code::QuestionFull => "form_full",
             Code::PayloadTooLarge => "payload_too_large",
             Code::SchemaInvalid => "schema_invalid",
             Code::AnswerEmpty => "answer_empty",
@@ -92,9 +95,10 @@ impl Code {
                 StatusCode::NOT_FOUND
             }
             Code::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Code::QuestionExists | Code::QuestionClosed | Code::QuestionOpen => {
-                StatusCode::CONFLICT
-            }
+            Code::QuestionExists
+            | Code::QuestionClosed
+            | Code::QuestionOpen
+            | Code::QuestionFull => StatusCode::CONFLICT,
             Code::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Code::SchemaInvalid | Code::AnswerEmpty => StatusCode::UNPROCESSABLE_ENTITY,
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
@@ -114,7 +118,10 @@ impl Code {
             | Code::PayloadTooLarge
             | Code::SchemaInvalid
             | Code::AnswerEmpty => 4,
-            Code::QuestionExists | Code::QuestionClosed | Code::QuestionOpen => 5,
+            Code::QuestionExists
+            | Code::QuestionClosed
+            | Code::QuestionOpen
+            | Code::QuestionFull => 5,
             Code::RateLimited | Code::StorageUnavailable => 6,
             Code::Unauthorized | Code::ForbiddenOrigin => 7,
         }
@@ -136,6 +143,8 @@ pub struct ApiError {
     pub message: String,
     pub details: Vec<Detail>,
     cause: Option<String>,
+    /// The seconds to wait before the same request can pass: `Retry-After`.
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -145,6 +154,7 @@ impl ApiError {
             message: message.into(),
             details: Vec::new(),
             cause: None,
+            retry_after: None,
         }
     }
 
@@ -223,6 +233,13 @@ impl From<serfa_core::Error> for ApiError {
             Error::EmptyAnswer => ApiError::new(Code::AnswerEmpty, message),
             Error::EmptyPage => ApiError::new(Code::RequestInvalid, message),
             Error::PageTooLarge => ApiError::new(Code::PayloadTooLarge, message),
+            Error::TooManyAnswers | Error::TooManyBytes => {
+                ApiError::new(Code::QuestionFull, message)
+            }
+            Error::TooFast { retry_after } => ApiError {
+                retry_after: Some(retry_after),
+                ..ApiError::new(Code::RateLimited, message)
+            },
             Error::Store(cause) => ApiError::internal(cause),
             Error::Unavailable(cause) => ApiError::new(
                 Code::StorageUnavailable,
@@ -238,6 +255,10 @@ impl From<serfa_core::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut res = self.code.status().into_response();
+        if let Some(seconds) = self.retry_after {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, seconds.into());
+        }
         res.extensions_mut().insert(self);
         res
     }
@@ -267,6 +288,19 @@ impl Default for RequestId {
     }
 }
 
+/// The bytes the log keeps of a refused request's method, and of its path:
+/// the client writes both, before any token is asked. Twice the longest id.
+const MAX_LOGGED: usize = 256;
+
+/// `text` cut to [`MAX_LOGGED`] bytes on a whole character, and the mark of
+/// the cut. To escape after: an escape is never cut in half.
+fn cut(text: &str) -> (&str, &'static str) {
+    match text.get(..text.floor_char_boundary(MAX_LOGGED)) {
+        Some(kept) if kept.len() < text.len() => (kept, "…"),
+        _ => (text, ""),
+    }
+}
+
 /// The outermost layer: gives each request its id, and renders every
 /// [`ApiError`] that comes back, from a handler or a guard.
 /// The status is the code's: one code, one status.
@@ -279,16 +313,22 @@ pub async fn render(mut req: Request, next: Next) -> Response {
         "/p/[redacted]"
     } else {
         raw
-    }
-    .to_owned();
-    let method = req.method().clone();
+    };
+    let (path, path_cut) = cut(path);
+    let path = path.to_owned();
+    let (method, method_cut) = cut(req.method().as_str());
+    let method = method.to_owned();
     let res = next.run(req).await;
     let (mut parts, body) = res.into_parts();
     let Some(error) = parts.extensions.remove::<ApiError>() else {
         if parts.status.is_client_error() || parts.status.is_server_error() {
             // An error that is not serfa's, as axum answers for an extractor
             // of its own: its status, without a code.
-            crate::log!("{} {} {method} {path:?}", id.0, parts.status.as_u16());
+            crate::log!(
+                "{} {} {method}{method_cut} {path:?}{path_cut}",
+                id.0,
+                parts.status.as_u16()
+            );
         }
         return Response::from_parts(parts, body);
     };
@@ -296,7 +336,7 @@ pub async fn render(mut req: Request, next: Next) -> Response {
     // Every 4xx and 5xx in the log, under the id the client got (#11).
     // Debug escapes the path: a request cannot forge a log line.
     crate::log!(
-        "{} {} {} {method} {path:?}",
+        "{} {} {} {method}{method_cut} {path:?}{path_cut}",
         id.0,
         parts.status.as_u16(),
         error.code.as_str()
@@ -445,6 +485,69 @@ mod tests {
         for (path, status) in [("bare", 400), ("gone", 502), ("ok", 200)] {
             let res = reqwest::get(format!("{url}/{path}")).await.unwrap();
             assert_eq!(res.status(), status);
+        }
+    }
+
+    /// A refused request writes a short line, however long its method and
+    /// path: cut on whole characters, then escaped, with a mark. In a child:
+    /// its stderr is the log.
+    #[tokio::test]
+    async fn a_long_refused_request_is_a_short_line() {
+        use crate::log::tests::{CHILD, in_a_child};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("log");
+            let log = std::fs::File::create(&path).unwrap();
+            in_a_child("error::tests::a_long_refused_request_is_a_short_line", log);
+            let log = std::fs::read_to_string(&path).unwrap();
+            // Without the random id that starts each line. Lengths first: a
+            // failure does not print the long lines.
+            let lines: Vec<&str> = log.lines().map(|l| l.split_once(' ').unwrap().1).collect();
+            let lengths: Vec<usize> = lines.iter().map(|l| l.len()).collect();
+            assert!(lengths.iter().all(|l| *l < 1000), "{lengths:?}");
+            let (a, quotes, accents) = ("a".repeat(255), "\\\"".repeat(255), "é".repeat(127));
+            let expected = [
+                format!("404 route_not_found GET \"/{a}\""),
+                format!("404 route_not_found GET \"/{a}\"…"),
+                format!("404 route_not_found GET \"/{quotes}\"…"),
+                format!("404 route_not_found GET \"/{accents}\"…"),
+                format!("404 route_not_found {}… \"/\"", "A".repeat(256)),
+                format!("400 {}… \"/bare{}\"…", "A".repeat(256), "a".repeat(251)),
+            ];
+            assert_eq!(lines, expected);
+            return;
+        }
+        let app = axum::Router::new()
+            .route(
+                "/bare{*rest}",
+                axum::routing::any(|| async { StatusCode::BAD_REQUEST }),
+            )
+            .fallback(|| async { ApiError::new(Code::RouteNotFound, "no such route") })
+            .layer(axum::middleware::from_fn(render));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let long = "A".repeat(64_000);
+        for (method, path, status) in [
+            ("GET", format!("/{}", "a".repeat(255)), "404"),
+            ("GET", format!("/{}", "a".repeat(256)), "404"),
+            ("GET", format!("/{}", "\"".repeat(64_000)), "404"),
+            ("GET", format!("/{}", "é".repeat(32_000)), "404"),
+            (long.as_str(), "/".to_owned(), "404"),
+            (long.as_str(), format!("/bare{}", "a".repeat(64_000)), "400"),
+        ] {
+            // A raw request: a URL parser would encode the quotes.
+            let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let head = format!("{method} {path} HTTP/1.1\r\nhost: {addr}\r\n\r\n");
+            let mut reply = [0; 12];
+            let exchange = async {
+                conn.write_all(head.as_bytes()).await.unwrap();
+                conn.read_exact(&mut reply).await.unwrap();
+            };
+            let bound = std::time::Duration::from_secs(10);
+            tokio::time::timeout(bound, exchange).await.unwrap();
+            assert_eq!(reply, *format!("HTTP/1.1 {status}").as_bytes());
         }
     }
 
