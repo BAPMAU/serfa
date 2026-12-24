@@ -99,3 +99,28 @@ fn an_example_page_cut_at_its_main_element_still_shows_something() {
         }
     }
 }
+
+/// A new contract is the one the skill, the README and the review standards
+/// point to: an agent sent to an older one misses the codes added since.
+#[test]
+fn the_latest_contract_is_the_one_to_read() {
+    let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs");
+    let latest: u32 = std::fs::read_dir(docs)
+        .unwrap()
+        .filter_map(|file| {
+            let name = file.unwrap().file_name().into_string().ok()?;
+            let version = name.strip_prefix("contract-v")?.strip_suffix(".md")?;
+            version.parse().ok()
+        })
+        .max()
+        .expect("docs/ holds the contracts");
+    let standards = include_str!("../../CODING_STANDARDS.md");
+    for (name, text) in [
+        ("SKILL.md", SKILL),
+        ("README.md", README),
+        ("CODING_STANDARDS.md", standards),
+    ] {
+        let pointer = format!("docs/contract-v{latest}.md");
+        assert!(text.contains(&pointer), "{name} does not name {pointer}");
+    }
+}
