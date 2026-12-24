@@ -126,7 +126,7 @@ are outside this threat model.
 | Port occupied by another account, including `[::1]` | The client checks [server proof](#server-proof-17) before sending the token. The skill uses the CLI or runs `curl` just after `serfa list` (#68). A link opened while the other account controls the port is still exposed. | `proof`, `a_squatter_never_gets_the_token` |
 | `var/log/serfa.log` readable by all accounts | Restore mode 0600 at startup. Above 10 MiB, copy it to `serfa.log.1` in mode 0600 and truncate it. See [Process](#process-11). | `the_log_is_private_and_bounded` |
 | Answer provenance visible to the agent | The server records the credential verified at write time. See [contract v4](contract-v4.md#answer-provenance-17). | `answer_provenance_comes_from_the_verified_credential` |
-| Quotas and rate limiting | Open questions. | |
+| Quotas and rate limiting | Limits on the answers from a link. See [contract v8](contract-v8.md). | `a_link_sends_a_thousand_answers`, `a_link_too_fast_says_when_to_retry` |
 
 Most tests are in `server/tests/contract.rs`. The exceptions are
 `untrusted_content_is_escaped` and `a_squatter_never_gets_the_token` in
@@ -455,6 +455,3 @@ See the [v2 open questions](contract-v2.md#open-questions).
   that also preserves this order.
 - The `GET /questions` response grows as the database grows because
   Serfa keeps all data. Measure it before adding a summary view.
-- **Quotas and rate limiting (#17).** The total answer count, answers
-  per question, and database size are unbounded. The
-  [error contract](errors.md) reserves `rate_limited`.

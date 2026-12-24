@@ -22,7 +22,7 @@ checks. Use this document for decisions that require reviewer judgment.
   `std::io::Read` on a pipe or a socket.
 - **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
   verify `test`, `rust`, `macos`, `cargo-audit`, and `npm-audit`.
-- **Observable behavior.** [Contract v7](docs/contract-v7.md) links to
+- **Observable behavior.** [Contract v8](docs/contract-v8.md) links to
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a
   pull request changes the behavior they describe.
@@ -42,6 +42,10 @@ checks. Use this document for decisions that require reviewer judgment.
   failing case runs first and stops the test before it can perform the
   behavior the fix prohibits, such as listening on the network or
   contacting the installed Serfa. See `an_address_off_loopback_is_refused`.
+- **The test sets the time.** A rule that depends on time is tested through
+  the `Clock` port, on both sides of its bound: see `start_at` in
+  `server/tests/contract.rs`. A test that sleeps, or measures the machine,
+  fails when the machine is busy.
 - **Initialize handler extensions on every path.** When middleware sets
   an Axum extension for a handler, test every branch that reaches the
   handler. A missing extension can make Axum return a plain-text 500

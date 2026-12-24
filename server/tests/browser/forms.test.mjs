@@ -88,6 +88,26 @@ test('generic form shows a refused POST with its details and lets the person res
   assert.equal(await page.getByRole('button', { name: 'Envoyer' }).isEnabled(), true);
 });
 
+// Contract v8: past a limit of the link, the person reads why, and what they entered stays.
+for (const [status, code, message] of [
+  [429, 'rate_limited', 'this form takes at most 30 answers a minute from its link: send yours again in 13 s'],
+  [409, 'form_full', 'this form is full: it takes at most 1000 answers from its link'],
+]) {
+  for (const [template, note, send] of [['page', 'textarea.comment', 'form button'], ['briefing', '[name=note]', '#submit']]) {
+    test(`${template} says why the link takes no more: ${code}`, async t => {
+      const page = await formPage(t, template);
+      await page.route(endpoint, route => route.fulfill({ json: question }));
+      await page.route(endpoint + '/answers', route => route.fulfill({ status, json: { error: { code, message } } }));
+      await page.goto(endpoint + '/page');
+      await page.locator(note).fill('my answer');
+      await page.locator(send).click();
+      await page.getByRole('status').getByText(`${status} · ${message}`).waitFor();
+      assert.equal(await page.locator(note).inputValue(), 'my answer');
+      assert.equal(await page.locator(send).isEnabled(), true);
+    });
+  }
+}
+
 test('generic form shows why serfa refuses the question, not an unreachable server', async t => {
   const page = await formPage(t, 'page');
   await page.route(endpoint, route => route.fulfill({ status: 404, json: { error: {
