@@ -804,7 +804,8 @@ fn read_base(path: &std::path::Path, max: usize) -> Result<Vec<u8>, Failure> {
 
 /// The page of `ask` and `upload`, checked as the server would before
 /// anything is sent: for `ask`, a page refused afterwards would leave the
-/// question without it.
+/// question without it. One whose script still calls the addresses of before
+/// contract v7, as the migration finds them, gets a warning only.
 fn read_page(path: &std::path::Path) -> Result<String, Failure> {
     let html = read(path, "the page", serfa_core::MAX_PAGE_BYTES)?;
     if html.is_empty() {
@@ -813,6 +814,18 @@ fn read_page(path: &std::path::Path) -> Result<String, Failure> {
     if crate::http::shows_nothing(&html) {
         let message = format!("{}: {}", path.display(), crate::http::BLANK_PAGE);
         return Err(Failure::invalid(message));
+    }
+    if crate::sqlite::with_new_addresses(&html) != html {
+        let warning = format!(
+            "warning: {}: its script calls /questions/…, which is /forms/… since contract v7: correct it and send the page again",
+            path.display()
+        );
+        writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            text::visible(&warning, false)
+        )
+        .map_err(Failure::output)?;
     }
     Ok(html)
 }

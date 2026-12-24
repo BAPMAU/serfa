@@ -688,6 +688,7 @@ async fn dashboard() {
     for (method, path) in [
         (Method::HEAD, "/forms"),
         (Method::GET, "/forms/"),
+        (Method::GET, "/%66orms"),
         (Method::GET, "/%71uestions"),
     ] {
         assert_eq!(
@@ -2404,6 +2405,59 @@ async fn the_addresses_before_v7_are_gone() {
         let key = serfa::token::question_key(&srv.token, "q");
         let answered = code(srv.anon.request(method, format!("{url}?key={key}"))).await;
         assert_eq!(answered, (401, "unauthorized".into()), "{path}");
+    }
+}
+
+/// An inbox left open since before contract v7 forgets its key at any `401`:
+/// its `GET /questions` gets `404` with the dashboard key, which opens no
+/// other old address, and nobody else gets past the `401`.
+#[tokio::test]
+async fn an_inbox_open_since_before_v7_keeps_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let dashboard = serfa::token::dashboard_key(&srv.token);
+    let asked = async |method: Method, path: &str, bearer: Option<&str>| {
+        let mut req = srv.anon.request(method, format!("{}{path}", srv.url));
+        if let Some(bearer) = bearer {
+            req = req.bearer_auth(bearer);
+        }
+        req.body("{}").send().await.unwrap()
+    };
+
+    for path in ["/questions", "/questions?after=1"] {
+        let res = asked(Method::GET, path, Some(&dashboard)).await;
+        assert_eq!(res.status(), 404, "{path}");
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "route_not_found", "{path}: {body}");
+    }
+
+    let form = serfa::token::question_key(&srv.token, "q");
+    for wrong in [None, Some("wrong"), Some(form.as_str())] {
+        let res = asked(Method::GET, "/questions", wrong).await;
+        assert_eq!(res.status(), 401, "{wrong:?}");
+    }
+
+    for (method, path) in [
+        (Method::HEAD, "/questions"),
+        (Method::POST, "/questions"),
+        (Method::PUT, "/questions"),
+        (Method::DELETE, "/questions"),
+        (Method::GET, "/questions/"),
+        (Method::GET, "/questions/q"),
+        (Method::GET, "/questions/q/events"),
+        (Method::POST, "/questions/q/answers"),
+        (Method::POST, "/questions/q/links"),
+        (Method::PUT, "/questions/q/page"),
+        (Method::GET, "/pages"),
+        (Method::PUT, "/pages/p"),
+        (Method::DELETE, "/pages/p"),
+        (Method::GET, "/admin/dump"),
+        (Method::POST, "/admin/restore"),
+        (Method::POST, "/forms/q/links"),
+    ] {
+        let res = asked(method.clone(), path, Some(&dashboard)).await;
+        assert_eq!(res.status(), 401, "{method} {path}");
     }
 }
 
