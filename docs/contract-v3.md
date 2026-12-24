@@ -362,7 +362,8 @@ read, `details` points to the field with a JSON Pointer, such as `/id`,
   `brew services`, records each 4xx or 5xx response as
   `<request_id> <status> <code> <method> "<path>"`. Serfa omits
   the query string so page keys stay out of the log, and escapes
-  the path so a request cannot forge an entry. An MCP tool error
+  the path so a request cannot forge an entry. It cuts the method and
+  the path to 256 bytes each, with a `…` after a cut. An MCP tool error
   returned inside a `200` response gets
   `<request_id> <status> <code> tool error`. An internal error's
   cause follows with the same `request_id`. JSON-RPC errors the SDK
@@ -455,3 +456,6 @@ See the [v2 open questions](contract-v2.md#open-questions).
   that also preserves this order.
 - The `GET /questions` response grows as the database grows because
   Serfa keeps all data. Measure it before adding a summary view.
+- **Quotas and rate limiting (#17).** Resolved in
+  [contract v8](contract-v8.md#limits): a form bounds what it takes from its
+  link.
