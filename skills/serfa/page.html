@@ -67,9 +67,9 @@ function authorization(action, questionId, payload) {
 
 const fmt = d => new Date(d).toLocaleString('fr-FR');
 
-// Hosted by serfa at /questions/<id>/page, the page finds its form in its own URL.
+// Hosted by serfa at /forms/<id>/page, the page finds its form in its own URL.
 // serfa answers its own origin only (contract v2): the page works nowhere else.
-const hosted = location.pathname.match(/^\/questions\/([^/]+)\/page$/);
+const hosted = location.pathname.match(/^\/forms\/([^/]+)\/page$/);
 const api = location.origin;
 const id = hosted && decodeURIComponent(hosted[1]);
 // An error is {code, message, request_id, details} (docs/errors.md).
@@ -85,7 +85,7 @@ else showForm(id).catch(err => app.replaceChildren(el('p', { className: 'msg bad
   textContent: err.refused ? err.message : `serfa injoignable sur ${api} : ${err.message}` })));
 
 async function showForm(id, confirmation) {
-  const res = await fetch(`${api}/questions/${encodeURIComponent(id)}`);
+  const res = await fetch(`${api}/forms/${encodeURIComponent(id)}`);
   if (!res.ok) throw Object.assign(new Error(errorText((await res.json()).error)), { refused: true });
   const q = await res.json();
   const s = q.schema;
@@ -127,7 +127,7 @@ async function showForm(id, confirmation) {
     msg.textContent = 'Envoi en cours…';
     let out;
     try {
-      const r = await fetch(`${api}/questions/${encodeURIComponent(id)}/answers`, {
+      const r = await fetch(`${api}/forms/${encodeURIComponent(id)}/answers`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) {
         const refusal = await r.json().catch(() => ({}));
@@ -182,7 +182,7 @@ function closedBanner(c) {
   return el('div', { className: 'closed', role: 'alert' },
     el('span', { className: 'state' }, ...(by ? ['Archivé, remplacé par ', el('b', { textContent: by })] : ['Archivé'])),
     c.comment ? el('blockquote', { textContent: c.comment }) : null,
-    by ? el('p', {}, el('a', { href: `/questions/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` })) : null,
+    by ? el('p', {}, el('a', { href: `/forms/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` })) : null,
     el('p', { className: 'muted', textContent: 'Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.' }));
 }
 

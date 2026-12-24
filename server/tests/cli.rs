@@ -163,7 +163,7 @@ async fn list_and_show() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     let text = stdout(&o);
     let key = serfa::token::question_key(&srv.token, "logo");
-    let page = format!("Page: http://{}/questions/logo/page?key={key}", srv.addr);
+    let page = format!("Page: http://{}/forms/logo/page?key={key}", srv.addr);
     for part in [
         "logo · Logo color · created ",
         "Questions\n  color*   one of: blue, red   The main color\n",
@@ -205,7 +205,7 @@ async fn exit_codes() {
     let o = srv.cli(&["show", "nope", "--json"]).await;
     assert_eq!(exit(&o), 3);
     let e: Value = serde_json::from_str(&stderr(&o)).unwrap();
-    assert_eq!(e["error"]["code"], "question_not_found");
+    assert_eq!(e["error"]["code"], "form_not_found");
     assert!(e["error"]["request_id"].is_string());
     assert!(o.stdout.is_empty());
 
@@ -548,7 +548,7 @@ async fn ask() {
         .await;
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     let key = serfa::token::question_key(&srv.token, "pick");
-    let link = format!("http://{}/questions/pick/page?key={key}", srv.addr);
+    let link = format!("http://{}/forms/pick/page?key={key}", srv.addr);
     assert_eq!(stdout(&o), format!("created pick\npage: {link}\n"));
     assert_eq!(app.serfa.page("pick").unwrap(), "<p>pick</p>");
     let stored = app.serfa.get("pick").unwrap().schema.0;
@@ -625,7 +625,7 @@ async fn ask() {
     assert!(app.serfa.get("bad").is_err(), "nothing created");
 
     // A page the server would refuse is refused before the question is
-    // created: a script that runs ask again gets no question_exists.
+    // created: a script that runs ask again gets no form_exists.
     let empty = dir.join("empty.html");
     std::fs::write(&empty, "").unwrap();
     let empty = empty.display().to_string();
@@ -656,7 +656,7 @@ async fn upload() {
     let (one, two) = (file("1.html", b"<p>one</p>"), file("2.html", b"<p>two</p>"));
     let link = |id: &str| {
         let key = serfa::token::question_key(&srv.token, id);
-        format!("http://{}/questions/{id}/page?key={key}", srv.addr)
+        format!("http://{}/forms/{id}/page?key={key}", srv.addr)
     };
 
     let o = srv.cli(&["upload", "logo", &one]).await;
@@ -692,7 +692,7 @@ async fn upload() {
     let o = srv.cli(&["upload", "nope", &one, "--json"]).await;
     assert_eq!(exit(&o), 3, "{}", stderr(&o));
     let e: Value = serde_json::from_str(&stderr(&o)).unwrap();
-    assert_eq!(e["error"]["code"], "question_not_found");
+    assert_eq!(e["error"]["code"], "form_not_found");
     assert_eq!(stdout(&o), "");
     assert!(app.serfa.get("nope").is_err());
 
@@ -963,7 +963,7 @@ async fn watch_ends_when_serfa_stops() {
     );
 }
 
-/// `serfa dashboard` prints the link; its key opens `GET /questions`, and
+/// `serfa dashboard` prints the link; its key opens `GET /forms`, and
 /// nothing else. It asks the server nothing.
 #[tokio::test]
 async fn dashboard() {
@@ -981,8 +981,8 @@ async fn dashboard() {
         let url = format!("http://{}{path}", srv.addr);
         client.get(url).bearer_auth(key).send()
     };
-    assert_eq!(get("/questions").await.unwrap().status(), 200);
-    assert_eq!(get("/questions/logo").await.unwrap().status(), 401);
+    assert_eq!(get("/forms").await.unwrap().status(), 200);
+    assert_eq!(get("/forms/logo").await.unwrap().status(), 401);
 
     // Not localhost: the browser resolves it again, and may reach a
     // squatter on the address that did not prove itself (#17).
@@ -1158,11 +1158,7 @@ async fn dump_and_restore() {
             res.text().await.unwrap()
         }
     };
-    for path in [
-        "/questions/logo",
-        "/questions/older",
-        "/questions/logo/page",
-    ] {
+    for path in ["/forms/logo", "/forms/older", "/forms/logo/page"] {
         assert_eq!(
             body(&empty.addr, &empty.token, path).await,
             body(&srv.addr, &srv.token, path).await,
@@ -1178,14 +1174,17 @@ async fn dump_and_restore() {
     let o = empty.cli(&["restore", &copy, "--json"]).await;
     let r: Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(
-        (r["questions"].clone(), r["pages"].clone()),
+        (r["forms"].clone(), r["pages"].clone()),
         (json!(2), json!(1))
     );
     let json_copy = srv.dir.path().join("copy2.db").display().to_string();
     let o = srv.cli(&["dump", &json_copy, "--json"]).await;
     let d: Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(d["file"], json_copy);
-    assert_eq!(d["answers"], 2);
+    assert_eq!(
+        (d["forms"].clone(), d["answers"].clone()),
+        (json!(2), json!(2))
+    );
 
     // Not a file: 2, never read.
     assert_eq!(exit(&empty.cli(&["restore", "/dev/zero"]).await), 2);
@@ -1577,9 +1576,9 @@ async fn localhost_stays_on_the_address_that_proved_itself() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     assert!(stdout(&o).contains("logo"), "{}", stdout(&o));
     // The trap is set: resolved again, localhost reaches the squatter.
-    let url = format!("http://localhost:{port}/questions");
+    let url = format!("http://localhost:{port}/forms");
     assert_eq!(reqwest::get(url).await.unwrap().text().await.unwrap(), "[]");
-    assert!(seen.lock().unwrap().contains("GET /questions"));
+    assert!(seen.lock().unwrap().contains("GET /forms"));
 }
 
 /// The families swapped: serfa proves itself on the family the system
@@ -1619,7 +1618,7 @@ async fn localhost_stays_on_a_serfa_that_stopped() {
     assert!(stderr(&o).contains("does not answer"), "{}", stderr(&o));
     assert_eq!(stdout(&o), "");
     // The trap is set: resolved again, localhost falls back to the squatter.
-    let url = format!("http://localhost:{port}/questions");
+    let url = format!("http://localhost:{port}/forms");
     assert_eq!(reqwest::get(url).await.unwrap().text().await.unwrap(), "[]");
 }
 
@@ -1869,6 +1868,34 @@ async fn a_refusal_without_a_body_is_the_token_refused() {
     assert_eq!(exit(&o), 7, "{}", stderr(&o));
     assert!(
         stderr(&o).contains("serfa refused the token"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// Updated but not restarted, the serfa that runs does not know the routes
+/// of the command: the error says to restart it.
+#[tokio::test]
+async fn an_unknown_route_says_to_restart_serfa() {
+    let srv = start(|_, _| {}).await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let token = srv.token.clone();
+    std::thread::spawn(move || {
+        prove(&listener, &token);
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+        let body = r#"{"error":{"code":"route_not_found","message":"no such route"}}"#;
+        let len = body.len();
+        let reply = format!(
+            "HTTP/1.1 404 Not Found\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}"
+        );
+        let _ = stream.write_all(reply.as_bytes());
+    });
+    let o = srv.cli(&["list", "--addr", &addr]).await;
+    assert_eq!(exit(&o), 1, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("restart serfa): no such route"),
         "{}",
         stderr(&o)
     );

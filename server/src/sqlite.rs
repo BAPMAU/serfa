@@ -509,10 +509,19 @@ fn invalid_text(index: usize, why: &'static str) -> rusqlite::Error {
     )
 }
 
+/// How the base writes the provenance the contract calls `form_key` since v7:
+/// its first name, which the tables check.
+const STORED_FORM_KEY: &str = "question_key";
+
 fn answer_provenance(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnswerProvenance> {
     let index = row.as_ref().column_index("provenance")?;
     let value: String = row.get(index)?;
-    AnswerProvenance::parse(&value).ok_or_else(|| {
+    let parsed = if value == STORED_FORM_KEY {
+        Some(AnswerProvenance::QuestionKey)
+    } else {
+        AnswerProvenance::parse(&value)
+    };
+    parsed.ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             index,
             rusqlite::types::Type::Text,
@@ -557,7 +566,10 @@ impl Store for SqliteStore {
                 a.valid,
                 encode_errors(&a.errors),
                 a.created_at.0,
-                a.provenance.as_str(),
+                match a.provenance {
+                    AnswerProvenance::QuestionKey => STORED_FORM_KEY,
+                    other => other.as_str(),
+                },
             ],
         )
         .map(|_| ())

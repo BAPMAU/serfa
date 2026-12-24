@@ -1,4 +1,4 @@
-//! HTTP adapter: the routes of contract v2 under `/questions`, and the guards
+//! HTTP adapter: the routes of contract v2 under `/forms`, and the guards
 //! in front of the whole server (loopback, origin, token).
 
 use std::collections::BTreeSet;
@@ -26,10 +26,10 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::error::{ApiError, Code, RequestId, panic_message};
 use crate::{AnswerView, App, ClosureView, QuestionView, blocking};
 
-/// The largest body of `POST /questions/{id}/answers`.
+/// The largest body of `POST /forms/{id}/answers`.
 pub const MAX_ANSWER_BODY: usize = 1 << 20;
 
-/// The largest body of `POST /questions`.
+/// The largest body of `POST /forms`.
 pub const MAX_QUESTION_BODY: usize = 1 << 20;
 
 /// The largest copy `POST /admin/restore` takes: the whole base, pages
@@ -41,18 +41,18 @@ pub fn router(app: App) -> Router {
         .route("/", get(dashboard))
         .route("/proof", get(proof))
         .route(
-            "/questions",
+            "/forms",
             get(list)
                 .post(create)
                 .layer(DefaultBodyLimit::max(MAX_QUESTION_BODY)),
         )
-        .route("/questions/{id}", get(question))
+        .route("/forms/{id}", get(question))
         .route(
-            "/questions/{id}/answers",
+            "/forms/{id}/answers",
             post(add_answer).layer(DefaultBodyLimit::max(MAX_ANSWER_BODY)),
         )
         .route(
-            "/questions/{id}/links",
+            "/forms/{id}/links",
             post(link).layer(DefaultBodyLimit::max(MAX_QUESTION_BODY)),
         )
         .route(
@@ -63,8 +63,8 @@ pub fn router(app: App) -> Router {
             "/reopenings",
             post(reopen).layer(DefaultBodyLimit::max(MAX_ANSWER_BODY)),
         )
-        .route("/questions/{id}/page", get(page).put(set_page))
-        .route("/questions/{id}/events", get(events))
+        .route("/forms/{id}/page", get(page).put(set_page))
+        .route("/forms/{id}/events", get(events))
         .route("/pages", get(crate::pages::list))
         .route(
             "/pages/",
@@ -91,7 +91,7 @@ async fn no_method() -> ApiError {
     ApiError::new(Code::MethodNotAllowed, "method not allowed on this route")
 }
 
-/// The dashboard: a page without any data, which reads `GET /questions`
+/// The dashboard: a page without any data, which reads `GET /forms`
 /// with the key it finds in the fragment of its link (`/#key=…`).
 async fn dashboard() -> Response {
     (
@@ -508,11 +508,11 @@ pub const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// The page link of a question, with its key: the same for `PUT …/page`,
-/// `GET /questions` and `serfa show`.
+/// `GET /forms` and `serfa show`.
 pub fn page_link(host: &str, token: &str, id: &str) -> String {
     let key = crate::token::question_key(token, id);
     let id = utf8_percent_encode(id, SEGMENT);
-    format!("http://{host}/questions/{id}/page?key={key}")
+    format!("http://{host}/forms/{id}/page?key={key}")
 }
 
 pub(crate) fn host(headers: &HeaderMap) -> &str {
@@ -813,7 +813,7 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
     match restored {
         Ok(Ok(r)) => {
             let body = serde_json::json!({
-                "questions": r.counts.questions,
+                "forms": r.counts.questions,
                 "answers": r.counts.answers,
                 "pages": r.counts.pages,
                 "backup": r.backup.to_string_lossy(),
@@ -833,12 +833,12 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 /// A page holds the key of its own question instead, in the `serfa_key`
 /// cookie: the browser sends a cookie to every port of the host, and the
 /// token must stay in its file. The page link
-/// `GET /questions/{id}/page?key=…`, given by `PUT /questions/{id}/page`,
+/// `GET /forms/{id}/page?key=…`, given by `PUT /forms/{id}/page`,
 /// sets that cookie.
 ///
 /// The dashboard page at `/` opens without anything: it holds no data. It
 /// sends the dashboard key as `Authorization: Bearer`, which opens
-/// `GET /questions`, `POST /closures` and `POST /reopenings` only.
+/// `GET /forms`, `POST /closures` and `POST /reopenings` only.
 /// `GET /proof` opens without anything too: a client calls it before it sends the token.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method(), req.uri().path());
@@ -847,7 +847,7 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
     {
         return next.run(req).await;
     }
-    let dashboard_route = method == Method::GET && path == "/questions"
+    let dashboard_route = method == Method::GET && path == "/forms"
         || method == Method::POST && matches!(path, "/closures" | "/reopenings");
     let dashboard = crate::token::dashboard_key(&token);
     let bearers: Vec<&str> = header_values(req.headers(), header::AUTHORIZATION)
@@ -909,11 +909,11 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
     next.run(req).await
 }
 
-/// For the routes a page uses (`GET /questions/{id}`, `GET …/page`,
+/// For the routes a page uses (`GET /forms/{id}`, `GET …/page`,
 /// `GET …/events`, `POST …/answers`): the id as it appears in the path, and
 /// the `key` of a page link.
 fn page_route(req: &Request) -> Option<(&str, Option<&str>)> {
-    let rest = req.uri().path().strip_prefix("/questions/")?;
+    let rest = req.uri().path().strip_prefix("/forms/")?;
     let (id, route) = rest.split_once('/').unwrap_or((rest, ""));
     let page = match (req.method().as_str(), route) {
         ("GET", "page") => true,
@@ -967,7 +967,7 @@ async fn transition(app: &App, id: String, path: &str, relayed: Relayed) -> Resp
             let link = has_page.then(|| {
                 let key = crate::token::question_key(&app.token, &by);
                 format!(
-                    "/questions/{}/page?key={key}",
+                    "/forms/{}/page?key={key}",
                     utf8_percent_encode(&by, SEGMENT)
                 )
             });
@@ -1070,7 +1070,7 @@ fn relay(page: &str, raw_id: &str, key: &str) -> Response {
 /// caches and of the `Referer` of the next page.
 fn transition_response(raw_id: &str, key: &str, html: String) -> Response {
     let cookie = format!(
-        "serfa_key={key}; HttpOnly; SameSite=Strict; Path=/questions/{}",
+        "serfa_key={key}; HttpOnly; SameSite=Strict; Path=/forms/{}",
         raw_id.replace(';', "%3B")
     );
     (

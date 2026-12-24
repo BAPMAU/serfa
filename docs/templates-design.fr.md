@@ -10,8 +10,8 @@ Le **schéma JSON** définit la réponse attendue. La **page HTML** présente la
    serfa ask q1 --schema examples/quickstart/schema.json --page skills/serfa/page.html
    ```
 
-2. **Ouvrir la page** avec le lien privé affiché après `page:`. [Serfa](../server/src/http.rs) échange la clé contre un cookie et recharge la page sans la clé. Le script lit `q1` dans l’URL et charge la question avec `GET /questions/q1`.
-3. **Choisir « jeudi » puis « Envoyer ».** Le formulaire envoie `{"answer":{"jour":"jeudi"},"comment":""}` à `POST /questions/q1/answers`, affiche le résultat et actualise [l’historique](../examples/quickstart/question.png).
+2. **Ouvrir la page** avec le lien privé affiché après `page:`. [Serfa](../server/src/http.rs) échange la clé contre un cookie et recharge la page sans la clé. Le script lit `q1` dans l’URL et charge la question avec `GET /forms/q1`.
+3. **Choisir « jeudi » puis « Envoyer ».** Le formulaire envoie `{"answer":{"jour":"jeudi"},"comment":""}` à `POST /forms/q1/answers`, affiche le résultat et actualise [l’historique](../examples/quickstart/question.png).
 4. **Relire la réponse** avec `serfa show q1 --json` ou suivre les envois avec [`serfa watch q1 --json`](cli.md). Avant de poursuivre, vérifiez que la dernière réponse est valide et contient `answer.jour`. Le [serveur](../core/src/lib.rs) conserve les réponses non conformes avec `valid: false` et leurs erreurs. Un commentaire seul peut être valide.
 
 Depuis la [version 0.1.1](releases/v0.1.1.md), le [tableau de bord](dashboard.md) s’ouvre sur **À traiter**. Cet onglet regroupe les questions sans réponse ou dont la dernière réponse est non conforme. Les autres figurent dans **Répondues**. La liste s’actualise à votre retour.

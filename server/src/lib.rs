@@ -251,7 +251,7 @@ pub struct QuestionView {
     /// Absent when the question never reopened.
     #[serde(skip_serializing_if = "Option::is_none")]
     reopened_at: Option<String>,
-    /// Only `GET /questions` sets it: the page link, `null` without a page.
+    /// Only `GET /forms` sets it: the page link, `null` without a page.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_url: Option<Option<String>>,
 }

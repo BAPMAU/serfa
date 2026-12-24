@@ -22,7 +22,7 @@ checks. Use this document for decisions that require reviewer judgment.
   `std::io::Read` on a pipe or a socket.
 - **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
   verify `test`, `rust`, `macos`, `cargo-audit`, and `npm-audit`.
-- **Observable behavior.** [Contract v6](docs/contract-v6.md) links to
+- **Observable behavior.** [Contract v7](docs/contract-v7.md) links to
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a
   pull request changes the behavior they describe.
@@ -46,7 +46,7 @@ checks. Use this document for decisions that require reviewer judgment.
   an Axum extension for a handler, test every branch that reaches the
   handler. A missing extension can make Axum return a plain-text 500
   instead of the format in [the error contract](docs/errors.md). See
-  #90 and `POST /questions//answers`.
+  #90 and `POST /forms//answers`.
 - **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
   the manual [mutation workflow](.github/workflows/mutation.yml) to find
   changes missed by tests. It can remove branches and replace operators.

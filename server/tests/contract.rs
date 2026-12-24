@@ -39,7 +39,7 @@ async fn start(db: &Path) -> Server {
 
 impl Server {
     async fn post(&self, id: &str, body: &'static str) -> StatusCode {
-        let url = format!("{}/questions/{id}/answers", self.url);
+        let url = format!("{}/forms/{id}/answers", self.url);
         self.http
             .post(url)
             .body(body)
@@ -50,7 +50,7 @@ impl Server {
     }
 
     async fn put_page(&self, id: &str, body: String) -> StatusCode {
-        let url = format!("{}/questions/{id}/page", self.url);
+        let url = format!("{}/forms/{id}/page", self.url);
         self.http.put(url).body(body).send().await.unwrap().status()
     }
 
@@ -77,7 +77,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     create(&srv, "q").await;
     let page = srv
         .http
-        .put(format!("{}/questions/q/page", srv.url))
+        .put(format!("{}/forms/q/page", srv.url))
         .body("<p>Question</p>")
         .send()
         .await
@@ -97,7 +97,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
         .split(';')
         .next()
         .unwrap();
-    let answers_url = format!("{}/questions/q/answers", srv.url);
+    let answers_url = format!("{}/forms/q/answers", srv.url);
     let reply = srv
         .anon
         .post(&answers_url)
@@ -111,7 +111,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     assert_eq!(error["error"]["details"][0]["path"], "/provenance");
 
     for (client, with_cookie, expected) in [
-        (&srv.anon, true, "question_key"),
+        (&srv.anon, true, "form_key"),
         (&srv.http, false, "account_token"),
         (&srv.http, true, "account_token"),
     ] {
@@ -142,7 +142,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
         .unwrap();
     assert_eq!(res.status(), 201);
     let answer: Value = res.json().await.unwrap();
-    assert_eq!(answer["provenance"], "question_key");
+    assert_eq!(answer["provenance"], "form_key");
     // The dashboard key opens the listing only, never a write.
     let res = srv
         .anon
@@ -153,15 +153,10 @@ async fn answer_provenance_comes_from_the_verified_credential() {
         .await
         .unwrap();
     assert_eq!(res.status(), 401);
-    let expected = [
-        "question_key",
-        "account_token",
-        "account_token",
-        "question_key",
-    ];
+    let expected = ["form_key", "account_token", "account_token", "form_key"];
     let read: Value = srv
         .http
-        .get(format!("{}/questions/q", srv.url))
+        .get(format!("{}/forms/q", srv.url))
         .send()
         .await
         .unwrap()
@@ -186,7 +181,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     // An empty id is outside the page routes: the token still authorizes it.
     let res = srv
         .http
-        .post(format!("{}/questions//answers", srv.url))
+        .post(format!("{}/forms//answers", srv.url))
         .body(r#"{"comment":"an answer"}"#)
         .send()
         .await
@@ -204,14 +199,21 @@ async fn answer_provenance_comes_from_the_verified_credential() {
         .unwrap();
     let legacy = dir.path().join("legacy.db");
     std::fs::write(&legacy, &dump).unwrap();
-    rusqlite::Connection::open(&legacy)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE closures; DROP TABLE follows; DROP TABLE supersedes;
+    let base = rusqlite::Connection::open(&legacy).unwrap();
+    // The base keeps the name it had before contract v7: no migration, and
+    // a copy made by an earlier serfa restores.
+    let stored: String = base
+        .query_row("SELECT provenance FROM answers ORDER BY seq", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, "question_key");
+    base.execute_batch(
+        "DROP TABLE closures; DROP TABLE follows; DROP TABLE supersedes;
              ALTER TABLE questions DROP COLUMN reopened_at;
              ALTER TABLE answers DROP COLUMN provenance; PRAGMA user_version = 2;",
-        )
-        .unwrap();
+    )
+    .unwrap();
     let legacy_dump = std::fs::read(&legacy).unwrap();
     let res = srv
         .http
@@ -223,7 +225,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     assert_eq!(res.status(), 200);
 
     let provenances = async |srv: &Server| {
-        let (status, q) = srv.get_json("/questions/q").await;
+        let (status, q) = srv.get_json("/forms/q").await;
         assert_eq!(status, 200, "{q}");
         q["answers"]
             .as_array()
@@ -234,12 +236,7 @@ async fn answer_provenance_comes_from_the_verified_credential() {
     };
     assert_eq!(
         provenances(&srv).await,
-        [
-            "question_key",
-            "account_token",
-            "account_token",
-            "question_key"
-        ]
+        ["form_key", "account_token", "account_token", "form_key"]
     );
     let res = srv
         .http
@@ -269,7 +266,7 @@ async fn question_answer_flow() {
 
     let ask = async |id: &str, schema: Value| {
         let body = json!({"id": id, "schema": schema});
-        srv.post_json("/questions", body).await
+        srv.post_json("/forms", body).await
     };
     let refused = async |id: &str, schema: Value, status: u16, code: &str| {
         let (got, e) = ask(id, schema.clone()).await;
@@ -291,7 +288,7 @@ async fn question_answer_flow() {
         json!({"id": "q1", "schema": schema, "created_at": created_at, "answers": []})
     );
     // Questions are immutable: same id is refused.
-    refused("q1", json!({}), 409, "question_exists").await;
+    refused("q1", json!({}), 409, "form_exists").await;
     // An invalid schema is refused.
     refused("q2", json!({"type": 42}), 422, "schema_invalid").await;
     // A schema cannot reach the server's files nor the network.
@@ -316,7 +313,7 @@ async fn question_answer_flow() {
     assert_eq!(srv.post("q1", "not json").await, 400);
 
     // Read everything back.
-    let (status, q) = srv.get_json("/questions/q1").await;
+    let (status, q) = srv.get_json("/forms/q1").await;
     assert_eq!(status, 200, "{q}");
     let answers = q["answers"].as_array().unwrap();
     assert_eq!(answers.len(), 4, "{q}");
@@ -348,7 +345,7 @@ async fn question_answer_flow() {
              "created_at": at(3), "provenance": "account_token"},
         ]})
     );
-    let (status, e) = srv.get_json("/questions/nope").await;
+    let (status, e) = srv.get_json("/forms/nope").await;
     assert_eq!(status, 404, "{e}");
 
     // Property order is kept as sent (the form shows fields in that order).
@@ -356,7 +353,7 @@ async fn question_answer_flow() {
     assert_eq!(ask("ordered", ordered).await.0, 201);
     let body = srv
         .http
-        .get(format!("{}/questions/ordered", srv.url))
+        .get(format!("{}/forms/ordered", srv.url))
         .send()
         .await
         .unwrap();
@@ -367,7 +364,7 @@ async fn question_answer_flow() {
     );
 
     // The list gives the same questions, newest first, with the page link.
-    let (_, all) = srv.get_json("/questions").await;
+    let (_, all) = srv.get_json("/forms").await;
     let all = all.as_array().unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(all[0]["id"], "ordered");
@@ -425,13 +422,13 @@ async fn token() {
     let bearer = |t: &str| Some(("Authorization", format!("Bearer {t}")));
     let wrong = "0".repeat(64);
     let routes = [
-        (Method::GET, "/questions"),
-        (Method::GET, "/questions/q"),
-        (Method::POST, "/questions/q/answers"),
-        (Method::PUT, "/questions/q/page"),
-        (Method::GET, "/questions/q/page"),
-        (Method::GET, "/questions/q/events"),
-        (Method::POST, "/questions"),
+        (Method::GET, "/forms"),
+        (Method::GET, "/forms/q"),
+        (Method::POST, "/forms/q/answers"),
+        (Method::PUT, "/forms/q/page"),
+        (Method::GET, "/forms/q/page"),
+        (Method::GET, "/forms/q/events"),
+        (Method::POST, "/forms"),
         (Method::GET, "/nowhere"),
     ];
     for (method, path) in &routes {
@@ -480,7 +477,7 @@ async fn token() {
     let put = async |id: &str| -> String {
         let r = srv
             .http
-            .put(format!("{}/questions/{id}/page", srv.url))
+            .put(format!("{}/forms/{id}/page", srv.url))
             .body("<p>x</p>")
             .send()
             .await
@@ -491,11 +488,11 @@ async fn token() {
     };
     let url = put("q").await;
     let (page, key) = url.split_once("?key=").unwrap();
-    assert_eq!(page, format!("{}/questions/q/page", srv.url));
+    assert_eq!(page, format!("{}/forms/q/page", srv.url));
     assert!(!url.contains(&srv.token), "the token went into the link");
-    let link = |k: &str| format!("/questions/q/page?key={k}");
+    let link = |k: &str| format!("/forms/q/page?key={k}");
     assert_eq!(send(&Method::GET, &link(&wrong), None).await.status(), 401);
-    let token_link = format!("/questions/q/page?token={}", srv.token);
+    let token_link = format!("/forms/q/page?token={}", srv.token);
     assert_eq!(send(&Method::GET, &token_link, None).await.status(), 401);
     let r = send(&Method::GET, &link(key), None).await;
     assert_eq!(r.status(), 200);
@@ -503,11 +500,11 @@ async fn token() {
     let cookie = r.headers()["set-cookie"].to_str().unwrap().to_owned();
     assert_eq!(
         cookie,
-        format!("serfa_key={key}; HttpOnly; SameSite=Strict; Path=/questions/q")
+        format!("serfa_key={key}; HttpOnly; SameSite=Strict; Path=/forms/q")
     );
     let relay = r.text().await.unwrap();
     assert!(
-        relay.contains(r#"content="0; url=/questions/q/page""#),
+        relay.contains(r#"content="0; url=/forms/q/page""#),
         "{relay}"
     );
 
@@ -516,17 +513,17 @@ async fn token() {
     create(&srv, "a-b").await;
     let url = put("a%2Db").await;
     let (page, spaced) = url.split_once("?key=").unwrap();
-    assert_eq!(page, format!("{}/questions/a-b/page", srv.url));
+    assert_eq!(page, format!("{}/forms/a-b/page", srv.url));
     let r = send(
         &Method::GET,
-        &format!("/questions/a%2Db/page?key={spaced}"),
+        &format!("/forms/a%2Db/page?key={spaced}"),
         None,
     )
     .await;
     assert_eq!(r.status(), 200);
     let r = send(
         &Method::GET,
-        "/questions/a%2Db",
+        "/forms/a%2Db",
         Some(("Cookie", format!("serfa_key={spaced}"))),
     )
     .await;
@@ -534,17 +531,17 @@ async fn token() {
 
     // The key opens the routes the page uses, for its question only.
     let with_key = || Some(("Cookie", format!("theme=dark; serfa_key={key}")));
-    let r = send(&Method::GET, "/questions/q/page", with_key()).await;
+    let r = send(&Method::GET, "/forms/q/page", with_key()).await;
     assert_eq!(r.text().await.unwrap(), "<p>x</p>");
     for (method, path, code) in [
-        (Method::GET, "/questions/q", 200),
-        (Method::POST, "/questions/q/answers", 201),
-        (Method::GET, "/questions/q/events", 200),
-        (Method::GET, "/questions/other", 401),
-        (Method::POST, "/questions/other/answers", 401),
-        (Method::GET, "/questions", 401),
-        (Method::PUT, "/questions/q/page", 401),
-        (Method::POST, "/questions", 401),
+        (Method::GET, "/forms/q", 200),
+        (Method::POST, "/forms/q/answers", 201),
+        (Method::GET, "/forms/q/events", 200),
+        (Method::GET, "/forms/other", 401),
+        (Method::POST, "/forms/other/answers", 401),
+        (Method::GET, "/forms", 401),
+        (Method::PUT, "/forms/q/page", 401),
+        (Method::POST, "/forms", 401),
     ] {
         let r = send(&method, path, with_key()).await;
         assert_eq!(r.status(), code, "{method} {path} with the key of q");
@@ -552,7 +549,7 @@ async fn token() {
     // The page posts from serfa's own origin.
     let r = srv
         .anon
-        .post(format!("{}/questions/q/answers", srv.url))
+        .post(format!("{}/forms/q/answers", srv.url))
         .header("Cookie", format!("serfa_key={key}"))
         .header("Origin", &srv.url)
         .header("Content-Type", "text/plain;charset=UTF-8")
@@ -599,7 +596,7 @@ async fn dashboard() {
     assert_eq!(key, serfa::token::question_key(&srv.token, ""));
     assert_ne!(key, srv.token);
     let empty = json!({"id": "", "schema": {}});
-    let (status, _) = srv.post_json("/questions", empty).await;
+    let (status, _) = srv.post_json("/forms", empty).await;
     assert_eq!(status, 400, "the empty id must be refused");
 
     // Newest first, each with its page link, the one the PUT gave, or null.
@@ -608,7 +605,7 @@ async fn dashboard() {
     }
     let r = srv
         .http
-        .put(format!("{}/questions/a-b/page", srv.url))
+        .put(format!("{}/forms/a-b/page", srv.url))
         .body("<p>x</p>")
         .send()
         .await
@@ -617,7 +614,7 @@ async fn dashboard() {
     let list = async |auth: &str| {
         let r = srv
             .anon
-            .get(format!("{}/questions", srv.url))
+            .get(format!("{}/forms", srv.url))
             .header("Authorization", format!("Bearer {auth}"))
             .send()
             .await
@@ -634,16 +631,16 @@ async fn dashboard() {
         assert!(qs[0].as_object().unwrap().contains_key("page_url"));
         assert_eq!(qs[0]["answers"], json!([]), "the full question");
     }
-    // Only GET /questions lists page_url.
+    // Only GET /forms lists page_url.
     let r = srv
         .http
-        .get(format!("{}/questions/a-b", srv.url))
+        .get(format!("{}/forms/a-b", srv.url))
         .send()
         .await
         .unwrap();
     assert!(r.json::<Value>().await.unwrap().get("page_url").is_none());
 
-    // The dashboard key opens GET /questions and nothing else.
+    // The dashboard key opens GET /forms and nothing else.
     let send = async |method: Method, path: &str, header: (&str, String)| {
         srv.anon
             .request(method, format!("{}{path}", srv.url))
@@ -656,12 +653,12 @@ async fn dashboard() {
     };
     let bearer = || ("Authorization", format!("Bearer {key}"));
     for (method, path) in [
-        (Method::GET, "/questions/first"),
-        (Method::GET, "/questions/a-b/page"),
-        (Method::GET, "/questions/first/events"),
-        (Method::POST, "/questions/first/answers"),
-        (Method::PUT, "/questions/first/page"),
-        (Method::POST, "/questions"),
+        (Method::GET, "/forms/first"),
+        (Method::GET, "/forms/a-b/page"),
+        (Method::GET, "/forms/first/events"),
+        (Method::POST, "/forms/first/answers"),
+        (Method::PUT, "/forms/first/page"),
+        (Method::POST, "/forms"),
         (Method::GET, "/nowhere"),
     ] {
         assert_eq!(
@@ -671,26 +668,23 @@ async fn dashboard() {
         );
     }
     let cookie = ("Cookie", format!("serfa_key={key}"));
-    assert_eq!(
-        send(Method::GET, "/questions/first", cookie.clone()).await,
-        401
-    );
-    assert_eq!(send(Method::GET, "/questions", cookie).await, 401);
-    let link = format!("/questions/a-b/page?key={key}");
+    assert_eq!(send(Method::GET, "/forms/first", cookie.clone()).await, 401);
+    assert_eq!(send(Method::GET, "/forms", cookie).await, 401);
+    let link = format!("/forms/a-b/page?key={key}");
     assert_eq!(
         send(Method::GET, &link, ("Accept", "*/*".into())).await,
         401
     );
-    let link = format!("/questions//page?key={key}");
+    let link = format!("/forms//page?key={key}");
     assert_eq!(
         send(Method::GET, &link, ("Accept", "*/*".into())).await,
         401
     );
-    // Only the exact GET /questions takes the key, and only the exact GET /
+    // Only the exact GET /forms takes the key, and only the exact GET /
     // opens without anything.
     for (method, path) in [
-        (Method::HEAD, "/questions"),
-        (Method::GET, "/questions/"),
+        (Method::HEAD, "/forms"),
+        (Method::GET, "/forms/"),
         (Method::GET, "/%71uestions"),
     ] {
         assert_eq!(
@@ -724,7 +718,7 @@ async fn no_cors() {
     for origin in ["null", "http://127.0.0.1:8765", "http://localhost:3000"] {
         for method in [Method::OPTIONS, Method::GET] {
             for url in [
-                format!("{}/questions/q", srv.url),
+                format!("{}/forms/q", srv.url),
                 format!("{}/pages", srv.url),
                 page.clone(),
             ] {
@@ -761,7 +755,7 @@ async fn loopback_only() {
     assert_eq!(mode & 0o777, 0o700);
 
     // DNS rebinding: a remote host name pointing at 127.0.0.1 is refused.
-    let url = format!("{}/questions/q", srv.url);
+    let url = format!("{}/forms/q", srv.url);
     let r = srv
         .http
         .get(&url)
@@ -835,9 +829,9 @@ async fn host_is_a_strict_authority() {
     create(&srv, "q").await;
     let routes = || {
         [
-            srv.http.get(format!("{}/questions", srv.url)),
+            srv.http.get(format!("{}/forms", srv.url)),
             srv.http
-                .post(format!("{}/questions/q/answers", srv.url))
+                .post(format!("{}/forms/q/answers", srv.url))
                 .body(r#"{"comment":"x"}"#),
         ]
     };
@@ -902,7 +896,7 @@ async fn a_refused_host_is_cut_and_escaped() {
         ),
     ] {
         let res = Client::new()
-            .get(format!("{url}/questions"))
+            .get(format!("{url}/forms"))
             .header("host", HeaderValue::from_str(host).unwrap())
             .send()
             .await
@@ -921,7 +915,7 @@ async fn a_refused_host_is_cut_and_escaped() {
     }
     let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
     assert!(
-        log.contains(" 403 forbidden_origin GET \"/questions\""),
+        log.contains(" 403 forbidden_origin GET \"/forms\""),
         "{log}"
     );
     assert!(!log.contains(&long[..65]) && !log.contains('\t'), "{log}");
@@ -958,8 +952,8 @@ async fn a_target_in_absolute_form_is_refused() {
         response
     };
     for target in [
-        "http://example.com/questions".to_owned(),
-        format!("http://{host}/questions"),
+        "http://example.com/forms".to_owned(),
+        format!("http://{host}/forms"),
     ] {
         let response = send(&target).await;
         assert!(
@@ -971,7 +965,7 @@ async fn a_target_in_absolute_form_is_refused() {
             "{target}: {response}"
         );
     }
-    let response = send("/questions").await;
+    let response = send("/forms").await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
 }
 
@@ -985,7 +979,7 @@ async fn page() {
     let get = async |id: &str| {
         let r = srv
             .http
-            .get(format!("{}/questions/{id}/page", srv.url))
+            .get(format!("{}/forms/{id}/page", srv.url))
             .send()
             .await
             .unwrap();
@@ -1017,7 +1011,7 @@ async fn page() {
     // The page is stored but stays out of the question JSON.
     let q = srv
         .http
-        .get(format!("{}/questions/q", srv.url))
+        .get(format!("{}/forms/q", srv.url))
         .send()
         .await
         .unwrap();
@@ -1043,7 +1037,7 @@ async fn events() {
 
     let r = srv
         .http
-        .get(format!("{}/questions/nope/events", srv.url))
+        .get(format!("{}/forms/nope/events", srv.url))
         .send()
         .await
         .unwrap();
@@ -1102,7 +1096,7 @@ impl Events {
     async fn open(srv: &Server, query: &str) -> Self {
         let res = srv
             .http
-            .get(format!("{}/questions/q/events{query}", srv.url))
+            .get(format!("{}/forms/q/events{query}", srv.url))
             .send()
             .await
             .unwrap();
@@ -1140,7 +1134,7 @@ impl Events {
 /// Creates a question with an empty schema.
 async fn create(srv: &Server, id: &str) {
     let body = json!({"id": id, "schema": {}});
-    let (status, q) = srv.post_json("/questions", body).await;
+    let (status, q) = srv.post_json("/forms", body).await;
     assert_eq!(status, 201, "{q}");
 }
 
@@ -1174,7 +1168,7 @@ async fn proof() {
     // A proof opens nothing.
     let r = srv
         .anon
-        .get(format!("{}/questions", srv.url))
+        .get(format!("{}/forms", srv.url))
         .bearer_auth(&proof)
         .send()
         .await
@@ -1230,26 +1224,26 @@ async fn error_contract() {
     }
     let url = |path: &str| format!("{}{path}", srv.url);
 
-    let res = srv.http.get(url("/questions/nope")).send().await.unwrap();
-    check(res, 404, "question_not_found").await;
-    let res = srv.http.get(url("/questions/q/page")).send().await.unwrap();
+    let res = srv.http.get(url("/forms/nope")).send().await.unwrap();
+    check(res, 404, "form_not_found").await;
+    let res = srv.http.get(url("/forms/q/page")).send().await.unwrap();
     check(res, 404, "page_not_found").await;
     let res = srv.http.get(url("/nowhere")).send().await.unwrap();
     check(res, 404, "route_not_found").await;
-    let res = srv.http.delete(url("/questions/q")).send().await.unwrap();
+    let res = srv.http.delete(url("/forms/q")).send().await.unwrap();
     assert!(res.headers().contains_key("allow"), "{:?}", res.headers());
     check(res, 405, "method_not_allowed").await;
-    let res = srv.http.post(url("/questions/q/answers")).body("{").send();
+    let res = srv.http.post(url("/forms/q/answers")).body("{").send();
     check(res.await.unwrap(), 400, "request_invalid").await;
-    let res = srv.http.post(url("/questions/q/answers")).body("{}").send();
+    let res = srv.http.post(url("/forms/q/answers")).body("{}").send();
     check(res.await.unwrap(), 422, "answer_empty").await;
-    let res = srv.http.put(url("/questions/q/page")).body("").send();
+    let res = srv.http.put(url("/forms/q/page")).body("").send();
     check(res.await.unwrap(), 400, "request_invalid").await;
-    let res = srv.anon.get(url("/questions")).send().await.unwrap();
+    let res = srv.anon.get(url("/forms")).send().await.unwrap();
     check(res, 401, "unauthorized").await;
     let res = srv
         .http
-        .post(url("/questions/q/answers"))
+        .post(url("/forms/q/answers"))
         .header("origin", "http://evil.example");
     check(
         res.body("{}").send().await.unwrap(),
@@ -1263,23 +1257,23 @@ async fn error_contract() {
     // limit and its Connection: close are tested in http_inputs.)
     let res = srv
         .http
-        .put(url("/questions/q/page"))
+        .put(url("/forms/q/page"))
         .body("x".repeat((1 << 20) + 1))
         .send();
     check(res.await.unwrap(), 413, "payload_too_large").await;
 
     // Two requests, two ids.
-    let a = srv.http.get(url("/questions/nope")).send().await.unwrap();
-    let b = srv.http.get(url("/questions/nope")).send().await.unwrap();
+    let a = srv.http.get(url("/forms/nope")).send().await.unwrap();
+    let b = srv.http.get(url("/forms/nope")).send().await.unwrap();
     let (a, b) = (
-        check(a, 404, "question_not_found").await,
-        check(b, 404, "question_not_found").await,
+        check(a, 404, "form_not_found").await,
+        check(b, 404, "form_not_found").await,
     );
     assert_ne!(a["error"]["request_id"], b["error"]["request_id"]);
 
     // What a creation refuses.
     for (body, status, code) in [
-        (json!({"id": "q", "schema": {}}), 409, "question_exists"),
+        (json!({"id": "q", "schema": {}}), 409, "form_exists"),
         (json!({"id": "", "schema": {}}), 400, "request_invalid"),
         (
             json!({"id": "s", "schema": {"type": 42}}),
@@ -1287,7 +1281,7 @@ async fn error_contract() {
             "schema_invalid",
         ),
     ] {
-        let res = srv.http.post(url("/questions")).body(body.to_string());
+        let res = srv.http.post(url("/forms")).body(body.to_string());
         check(res.send().await.unwrap(), status, code).await;
     }
 }
@@ -1298,7 +1292,7 @@ async fn http_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
     create(&srv, "q").await;
-    let answers = format!("{}/questions/q/answers", srv.url);
+    let answers = format!("{}/forms/q/answers", srv.url);
 
     async fn refused(res: reqwest::Response, status: u16, code: &str, path: Option<&str>) {
         assert_eq!(res.status(), status, "{code} {path:?}");
@@ -1362,7 +1356,7 @@ async fn http_inputs() {
     refused(res, 413, "payload_too_large", None).await;
     let res = srv
         .http
-        .get(format!("{}/questions/q", srv.url))
+        .get(format!("{}/forms/q", srv.url))
         .send()
         .await
         .unwrap();
@@ -1377,17 +1371,17 @@ async fn http_inputs() {
     // Rejections before the handler use the error contract too.
     let res = srv
         .http
-        .get(format!("{}/questions/q/events?after=x", srv.url))
+        .get(format!("{}/forms/q/events?after=x", srv.url))
         .send();
     refused(res.await.unwrap(), 400, "request_invalid", None).await;
-    let res = srv.http.get(format!("{}/questions/%FF", srv.url)).send();
+    let res = srv.http.get(format!("{}/forms/%FF", srv.url)).send();
     refused(res.await.unwrap(), 400, "request_invalid", None).await;
     // A preflight carries no token: 401, and the browser sends nothing.
     let res = srv.anon.request(Method::OPTIONS, &answers).send();
     refused(res.await.unwrap(), 401, "unauthorized", None).await;
     let res = srv
         .http
-        .get(format!("{}/questions/q/events?after=1&after=2", srv.url))
+        .get(format!("{}/forms/q/events?after=1&after=2", srv.url))
         .send();
     refused(res.await.unwrap(), 400, "request_invalid", Some("/after")).await;
 }
@@ -1407,7 +1401,7 @@ async fn internal_error_hides_its_cause() {
 
     let res = srv
         .http
-        .get(format!("{}/questions/q", srv.url))
+        .get(format!("{}/forms/q", srv.url))
         .send()
         .await
         .unwrap();
@@ -1434,7 +1428,7 @@ async fn id_rule() {
     let srv = start(&db).await;
     for id in ["a/b", "..", "50%", "a b", "é"] {
         let body = json!({"id": id, "schema": {}});
-        let (status, body) = srv.post_json("/questions", body).await;
+        let (status, body) = srv.post_json("/forms", body).await;
         assert_eq!(status, 400, "{id}: {body}");
         assert_eq!(body["error"]["code"], "request_invalid", "{body}");
         assert_eq!(body["error"]["details"][0]["path"], "/id", "{body}");
@@ -1447,7 +1441,7 @@ async fn id_rule() {
             [],
         )
         .unwrap();
-    let url = format!("{}/questions/a%20b", srv.url);
+    let url = format!("{}/forms/a%20b", srv.url);
     assert_eq!(srv.http.get(&url).send().await.unwrap().status(), 200);
     let res = srv
         .http
@@ -1655,7 +1649,7 @@ async fn storage() {
     let srv = start(&v0).await;
     let res = srv
         .http
-        .get(format!("{}/questions/old", srv.url))
+        .get(format!("{}/forms/old", srv.url))
         .send()
         .await
         .unwrap();
@@ -1721,7 +1715,7 @@ fn a_bad_token_says_how_to_restart() {
 /// A degraded serfa answers every request 503 storage_unavailable, a read
 /// as a write, without the base's path.
 async fn degraded(srv: &Server) {
-    for (method, path) in [(Method::GET, "/questions"), (Method::POST, "/questions")] {
+    for (method, path) in [(Method::GET, "/forms"), (Method::POST, "/forms")] {
         let res = srv
             .http
             .request(method, format!("{}{path}", srv.url))
@@ -1739,12 +1733,12 @@ async fn degraded(srv: &Server) {
     }
 }
 
-/// `POST /questions`, Bearer only.
+/// `POST /forms`, Bearer only.
 #[tokio::test]
 async fn create_over_http() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
-    let url = format!("{}/questions", srv.url);
+    let url = format!("{}/forms", srv.url);
     let post = async |client: &Client, body: String| {
         let res = client.post(&url).body(body).send().await.unwrap();
         let status = res.status().as_u16();
@@ -1772,7 +1766,7 @@ async fn create_over_http() {
 
     // Every refusal, with its code and the faulty part.
     for (body, status, code, path) in [
-        (r#"{"id":"q1","schema":{}}"#, 409, "question_exists", None),
+        (r#"{"id":"q1","schema":{}}"#, 409, "form_exists", None),
         (
             r#"{"id":"q2","schema":{"type":42}}"#,
             422,
@@ -1887,7 +1881,7 @@ async fn dump_and_restore() {
     for id in ["kept", "dropped"] {
         let res = srv
             .http
-            .post(url("/questions"))
+            .post(url("/forms"))
             .body(created(id))
             .send()
             .await
@@ -1902,7 +1896,7 @@ async fn dump_and_restore() {
     let read = async |id: &str| {
         let res = srv
             .http
-            .get(url(&format!("/questions/{id}")))
+            .get(url(&format!("/forms/{id}")))
             .send()
             .await
             .unwrap();
@@ -1934,7 +1928,7 @@ async fn dump_and_restore() {
     );
     let res = srv
         .http
-        .post(url("/questions"))
+        .post(url("/forms"))
         .body(created("later"))
         .send()
         .await
@@ -1942,7 +1936,7 @@ async fn dump_and_restore() {
     assert_eq!(res.status(), 201);
     let events = srv
         .http
-        .get(url("/questions/kept/events"))
+        .get(url("/forms/kept/events"))
         .send()
         .await
         .unwrap();
@@ -1950,18 +1944,13 @@ async fn dump_and_restore() {
     let res = restore(copy.to_vec()).await.unwrap();
     assert_eq!(res.status(), 200);
     let restored: Value = res.json().await.unwrap();
-    assert_eq!(restored["questions"], 2);
+    assert_eq!(restored["forms"], 2);
     assert_eq!(restored["answers"], 1);
     assert_eq!(restored["pages"], 1);
     // Byte for byte, the stored JSON included.
     assert_eq!(read("kept").await.1, kept);
     assert_eq!(read("later").await.0, 404, "absent from the copy: gone");
-    let res = srv
-        .http
-        .get(url("/questions/kept/page"))
-        .send()
-        .await
-        .unwrap();
+    let res = srv.http.get(url("/forms/kept/page")).send().await.unwrap();
     assert_eq!(res.text().await.unwrap(), "<p>kept</p>");
     // The open stream closes once its answers are sent.
     let streamed = tokio::time::timeout(std::time::Duration::from_secs(5), events.text())
@@ -1984,7 +1973,7 @@ async fn dump_and_restore() {
     // base must close without replaying that answer from the replacement.
     let caught_up = srv
         .http
-        .get(url("/questions/kept/events?after=1"))
+        .get(url("/forms/kept/events?after=1"))
         .send()
         .await
         .unwrap();
@@ -2125,7 +2114,7 @@ async fn dump_and_restore() {
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
     let res = srv
         .http
-        .post(url("/questions"))
+        .post(url("/forms"))
         .body(created("fresh"))
         .send()
         .await
@@ -2133,7 +2122,7 @@ async fn dump_and_restore() {
     assert_eq!(res.status(), 201);
     let res = srv
         .http
-        .post(url("/questions"))
+        .post(url("/forms"))
         .body(created("old"))
         .send()
         .await
@@ -2254,7 +2243,7 @@ async fn dump_and_restore() {
     );
     let res = restore(legacy).await.unwrap();
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
-    let res = srv.http.get(url("/questions")).send().await.unwrap();
+    let res = srv.http.get(url("/forms")).send().await.unwrap();
     let listed: Value = res.json().await.unwrap();
     assert!(
         listed
@@ -2322,7 +2311,7 @@ async fn dump_and_restore() {
         e["error"]["message"].as_str().unwrap().contains("UTF-16"),
         "{e}"
     );
-    let res = srv.http.get(url("/questions")).send().await.unwrap();
+    let res = srv.http.get(url("/forms")).send().await.unwrap();
     assert_eq!(res.status(), 200, "the list still reads");
     // The .bak files are 0600 from the start; no temporary file is left.
     for entry in std::fs::read_dir(dir.path()).unwrap() {
@@ -2384,6 +2373,39 @@ async fn mcp_is_gone() {
     }
 }
 
+/// Contract v7 names a form `form`: the addresses under `/questions` are
+/// unknown routes, and a page link made before v7 opens nothing.
+#[tokio::test]
+async fn the_addresses_before_v7_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    for (method, path) in [
+        (Method::GET, "/questions"),
+        (Method::POST, "/questions"),
+        (Method::GET, "/questions/q"),
+        (Method::POST, "/questions/q/answers"),
+        (Method::POST, "/questions/q/links"),
+        (Method::PUT, "/questions/q/page"),
+        (Method::GET, "/questions/q/page"),
+        (Method::GET, "/questions/q/events"),
+    ] {
+        let url = format!("{}{path}", srv.url);
+        let code = async |req: reqwest::RequestBuilder| {
+            let res = req.body("{}").send().await.unwrap();
+            let status = res.status().as_u16();
+            let body: Value = res.json().await.unwrap();
+            (status, body["error"]["code"].as_str().unwrap().to_owned())
+        };
+        let answered = code(srv.http.request(method.clone(), &url)).await;
+        assert_eq!(answered, (404, "route_not_found".into()), "{method} {path}");
+        let key = serfa::token::question_key(&srv.token, "q");
+        let old_link = format!("{url}?key={key}");
+        let answered = code(srv.anon.request(method, old_link)).await;
+        assert_eq!(answered, (401, "unauthorized".into()), "{path}");
+    }
+}
+
 /// The log gives a degraded serfa's cause under the request id the client
 /// got (`docs/errors.md`).
 #[tokio::test]
@@ -2392,7 +2414,7 @@ async fn the_log_names_each_refusal() {
     std::fs::write(dir.path().join("token"), "not a token").unwrap();
     let (_degraded, url, _) = binary(dir.path()).await;
     let res = Client::new()
-        .get(format!("{url}/questions"))
+        .get(format!("{url}/forms"))
         .send()
         .await
         .unwrap();
@@ -2415,7 +2437,7 @@ async fn a_refused_answer_body_says_why() {
     let srv = start(&dir.path().join("serfa.db")).await;
     create(&srv, "q").await;
     let post = async |body: &'static str| -> Value {
-        let url = format!("{}/questions/q/answers", srv.url);
+        let url = format!("{}/forms/q/answers", srv.url);
         let res = srv.http.post(url).body(body).send().await.unwrap();
         assert_eq!(res.status(), 400, "{body}");
         res.json().await.unwrap()
@@ -2785,7 +2807,7 @@ async fn the_log_names_what_serfa_cannot_remove() {
 async fn schema_validation() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
-    let questions = format!("{}/questions", srv.url);
+    let questions = format!("{}/forms", srv.url);
     let ask = async |id: &str, schema: Value| {
         let body = json!({"id": id, "schema": schema}).to_string();
         let res = srv.http.post(&questions).body(body).send().await.unwrap();
@@ -3048,7 +3070,7 @@ async fn sigterm_stops_cleanly() {
     let http = Client::new();
     let bearer = format!("Bearer {token}");
     let res = http
-        .get(format!("{url}/questions/nope?key=secretkey"))
+        .get(format!("{url}/forms/nope?key=secretkey"))
         .header("Authorization", &bearer)
         .send()
         .await
@@ -3062,7 +3084,7 @@ async fn sigterm_stops_cleanly() {
     // A question and its open events stream.
     let body = json!({"id": "q", "schema": {}}).to_string();
     let res = http
-        .post(format!("{url}/questions"))
+        .post(format!("{url}/forms"))
         .header("Authorization", &bearer)
         .body(body)
         .send()
@@ -3070,7 +3092,7 @@ async fn sigterm_stops_cleanly() {
         .unwrap();
     assert_eq!(res.status(), 201);
     let mut events = http
-        .get(format!("{url}/questions/q/events"))
+        .get(format!("{url}/forms/q/events"))
         .header("Authorization", &bearer)
         .send()
         .await
@@ -3093,7 +3115,7 @@ async fn sigterm_stops_cleanly() {
     let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
     assert!(
         log.contains(&format!(
-            "{request_id} 404 question_not_found GET \"/questions/nope\""
+            "{request_id} 404 form_not_found GET \"/forms/nope\""
         )),
         "{log}"
     );
@@ -3196,15 +3218,12 @@ async fn the_log_is_private_and_bounded() {
     std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     let (_serfa, url, _) = binary(dir.path()).await;
-    let r = reqwest::get(format!("{url}/questions")).await.unwrap();
+    let r = reqwest::get(format!("{url}/forms")).await.unwrap();
     assert_eq!(r.status(), 401);
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(mode(&log), 0o600);
     assert!(text.contains("log turned over"), "{text}");
-    assert!(
-        text.contains(" 401 unauthorized GET \"/questions\""),
-        "{text}"
-    );
+    assert!(text.contains(" 401 unauthorized GET \"/forms\""), "{text}");
     assert!(!text.contains("xxx"), "{text}");
     assert_eq!(mode(&old), 0o600);
     let kept = std::fs::read_to_string(&old).unwrap();
@@ -3234,7 +3253,7 @@ fn half_sent(url: &str, token: &str, id: &str) -> std::net::TcpStream {
     let bound = Some(std::time::Duration::from_secs(10));
     stream.set_read_timeout(bound).unwrap();
     let head = format!(
-        "PUT /questions/{id}/page HTTP/1.1\r\nhost: {addr}\r\nauthorization: Bearer {token}\r\ncontent-length: 8\r\n\r\n<p>x"
+        "PUT /forms/{id}/page HTTP/1.1\r\nhost: {addr}\r\nauthorization: Bearer {token}\r\ncontent-length: 8\r\n\r\n<p>x"
     );
     stream.write_all(head.as_bytes()).unwrap();
     stream
@@ -3251,7 +3270,7 @@ async fn sigterm_with_requests_under_way() {
     let http = Client::new();
     for id in ["ends", "stalls"] {
         let res = http
-            .post(format!("{url}/questions"))
+            .post(format!("{url}/forms"))
             .bearer_auth(&token)
             .body(json!({"id": id, "schema": {}}).to_string())
             .send()
@@ -3431,7 +3450,7 @@ async fn concurrent_writes() {
     let dir = tempfile::tempdir().unwrap();
     let srv = start(&dir.path().join("serfa.db")).await;
     create(&srv, "q").await;
-    let url = format!("{}/questions/q/answers", srv.url);
+    let url = format!("{}/forms/q/answers", srv.url);
     let posts = (0..50).map(|n| {
         let (http, url) = (srv.http.clone(), url.clone());
         tokio::spawn(async move {
@@ -3444,7 +3463,7 @@ async fn concurrent_writes() {
     }
     let q: Value = srv
         .http
-        .get(format!("{}/questions/q", srv.url))
+        .get(format!("{}/forms/q", srv.url))
         .send()
         .await
         .unwrap()
@@ -3463,7 +3482,7 @@ async fn concurrent_writes() {
     assert_eq!(comments.len(), 50, "each answer once");
 
     let creates = (0..20).map(|n| {
-        let (http, url) = (srv.http.clone(), format!("{}/questions", srv.url));
+        let (http, url) = (srv.http.clone(), format!("{}/forms", srv.url));
         tokio::spawn(async move {
             let body = json!({"id": "same", "schema": {"title": format!("t{n}")}}).to_string();
             http.post(url)
@@ -3501,19 +3520,13 @@ async fn go_poc_defects() {
     let db = dir.path().join("data").join("serfa.db");
     let srv = start(&db).await;
     create(&srv, "q1").await;
-    let questions = format!("{}/questions", srv.url);
+    let questions = format!("{}/forms", srv.url);
 
     // 1. DNS rebinding: a site whose name points at 127.0.0.1 reads nothing,
     // on any route, even with the token. And no route opens without it.
     let r = srv.anon.get(&questions).send().await.unwrap();
     assert_eq!(r.status(), 401);
-    for path in [
-        "/questions",
-        "/questions/q1",
-        "/",
-        "/pages",
-        "/p/no-key/q1/",
-    ] {
+    for path in ["/forms", "/forms/q1", "/", "/pages", "/p/no-key/q1/"] {
         let r = srv
             .http
             .get(format!("{}{path}", srv.url))
@@ -3870,7 +3883,7 @@ async fn standalone_page_is_sandboxed() {
         assert!(!h.contains_key("access-control-allow-origin"));
     }
     for (method, path) in [
-        (Method::POST, "/questions/demo/answers"),
+        (Method::POST, "/forms/demo/answers"),
         (Method::PUT, "/pages/demo"),
         (Method::DELETE, "/pages/demo"),
     ] {
@@ -3922,9 +3935,9 @@ async fn standalone_page_keys() {
         401
     );
     for (method, path) in [
-        (Method::GET, "/questions"),
-        (Method::GET, "/questions/same"),
-        (Method::POST, "/questions"),
+        (Method::GET, "/forms"),
+        (Method::GET, "/forms/same"),
+        (Method::POST, "/forms"),
         (Method::GET, "/pages"),
         (Method::PUT, "/pages/same"),
         (Method::DELETE, "/pages/same"),
@@ -4102,7 +4115,7 @@ async fn a_page_that_shows_nothing_is_refused() {
     let srv = start(&dir.path().join("serfa.db")).await;
     create(&srv, "q").await;
     let put = async |html: &str| {
-        let url = format!("{}/questions/q/page", srv.url);
+        let url = format!("{}/forms/q/page", srv.url);
         srv.http
             .put(url)
             .body(html.to_owned())
@@ -4127,7 +4140,7 @@ async fn a_page_that_shows_nothing_is_refused() {
         put("<body><script>go()</script></body>").await.status(),
         200
     );
-    let page = srv.http.get(format!("{}/questions/q/page", srv.url)).send();
+    let page = srv.http.get(format!("{}/forms/q/page", srv.url)).send();
     assert_eq!(
         page.await.unwrap().text().await.unwrap(),
         "<body><script>go()</script></body>"
@@ -4170,11 +4183,11 @@ async fn closing_a_question() {
         (res.status().as_u16(), res.json::<Value>().await.unwrap())
     };
     let get = async |id: &str| -> Value {
-        let res = srv.http.get(url(&format!("/questions/{id}"))).send().await;
+        let res = srv.http.get(url(&format!("/forms/{id}"))).send().await;
         res.unwrap().json().await.unwrap()
     };
     for id in ["v0", "v1", "other", "kept"] {
-        let (status, q) = post("/questions", json!({"id": id, "schema": {}})).await;
+        let (status, q) = post("/forms", json!({"id": id, "schema": {}})).await;
         assert_eq!(status, 201, "{q}");
         // Open and alone: v4's fields, nothing more.
         assert!(
@@ -4186,17 +4199,13 @@ async fn closing_a_question() {
 
     // A question replaces v1, which it closes, and follows v0.
     let (status, v2) = post(
-        "/questions",
+        "/forms",
         json!({"id": "v2", "schema": {}, "supersedes": ["v1"], "follows": ["v0"]}),
     )
     .await;
     assert_eq!(status, 201, "{v2}");
     // null counts as absent.
-    let (status, q) = post(
-        "/questions",
-        json!({"id": "n", "schema": {}, "follows": null}),
-    )
-    .await;
+    let (status, q) = post("/forms", json!({"id": "n", "schema": {}, "follows": null})).await;
     assert_eq!(status, 201, "{q}");
     assert_eq!(
         v2["links"],
@@ -4222,7 +4231,7 @@ async fn closing_a_question() {
     );
     let all: Vec<Value> = srv
         .http
-        .get(url("/questions"))
+        .get(url("/forms"))
         .send()
         .await
         .unwrap()
@@ -4239,21 +4248,15 @@ async fn closing_a_question() {
         json!({"ids": ["v1"], "reason": "superseded", "superseded_by": "v0"}),
     ] {
         let (status, e) = post("/closures", body).await;
-        assert_eq!(
-            (status, &e["error"]["code"]),
-            (409, &json!("question_closed"))
-        );
+        assert_eq!((status, &e["error"]["code"]), (409, &json!("form_closed")));
     }
     let (status, e) = post(
-        "/questions",
+        "/forms",
         json!({"id": "v3", "schema": {}, "supersedes": ["v1"]}),
     )
     .await;
-    assert_eq!(
-        (status, &e["error"]["code"]),
-        (409, &json!("question_closed"))
-    );
-    assert_eq!(get("v3").await["error"]["code"], "question_not_found");
+    assert_eq!((status, &e["error"]["code"]), (409, &json!("form_closed")));
+    assert_eq!(get("v3").await["error"]["code"], "form_not_found");
 
     // Several at once, or none: an unknown id closes nothing.
     let (status, e) = post(
@@ -4263,7 +4266,7 @@ async fn closing_a_question() {
     .await;
     assert_eq!(
         (status, &e["error"]["code"]),
-        (404, &json!("question_not_found"))
+        (404, &json!("form_not_found"))
     );
     assert!(get("kept").await.get("closure").is_none());
     let (status, closed) = post(
@@ -4354,7 +4357,7 @@ async fn closing_a_question() {
         start.elapsed()
     );
     // Null counts as absent for the optional fields.
-    let (status, q) = post("/questions", json!({"id": "nulls", "schema": {}})).await;
+    let (status, q) = post("/forms", json!({"id": "nulls", "schema": {}})).await;
     assert_eq!(status, 201, "{q}");
     let (status, closed) = post(
         "/closures",
@@ -4372,14 +4375,14 @@ async fn closing_a_question() {
         json!({"id": "v4", "schema": {}, "follows": "v0"}),
         json!({"id": "v4", "schema": {}, "supersedes": [1]}),
     ] {
-        let (status, e) = post("/questions", body.clone()).await;
+        let (status, e) = post("/forms", body.clone()).await;
         assert_eq!(status, 400, "{body}: {e}");
     }
 
     // An answer to a closed question is an answer like any other.
     let res = srv
         .http
-        .post(url("/questions/v1/answers"))
+        .post(url("/forms/v1/answers"))
         .body(r#"{"comment":"too late"}"#)
         .send()
         .await
@@ -4391,7 +4394,7 @@ async fn closing_a_question() {
     assert_eq!(answers[1], stored);
 
     // A link after the fact: a link only, nothing closes.
-    let (status, q) = post("/questions/v2/links", json!({"follows": ["other", "v0"]})).await;
+    let (status, q) = post("/forms/v2/links", json!({"follows": ["other", "v0"]})).await;
     assert_eq!(status, 200, "{q}");
     assert_eq!(
         q["links"],
@@ -4401,12 +4404,12 @@ async fn closing_a_question() {
             {"id": "other", "relation": "follows", "state": "cancelled"},
         ])
     );
-    let (status, e) = post("/questions/v2/links", json!({"follows": ["nope"]})).await;
+    let (status, e) = post("/forms/v2/links", json!({"follows": ["nope"]})).await;
     assert_eq!(
         (status, &e["error"]["code"]),
-        (404, &json!("question_not_found"))
+        (404, &json!("form_not_found"))
     );
-    let (status, _) = post("/questions/nope/links", json!({"follows": ["v0"]})).await;
+    let (status, _) = post("/forms/nope/links", json!({"follows": ["v0"]})).await;
     assert_eq!(status, 404);
     for body in [
         json!({}),
@@ -4415,13 +4418,13 @@ async fn closing_a_question() {
         json!({"x": ["v0"]}),
         json!({"follows": ["v0"], "x": 1}),
     ] {
-        let (status, e) = post("/questions/v2/links", body.clone()).await;
+        let (status, e) = post("/forms/v2/links", body.clone()).await;
         assert_eq!(status, 400, "{body}: {e}");
     }
     // A member sent twice is refused, not the last one kept.
     let res = srv
         .http
-        .post(url("/questions/v2/links"))
+        .post(url("/forms/v2/links"))
         .header("content-type", "application/json")
         .body(r#"{"follows":["v0"],"follows":["other"]}"#)
         .send()
@@ -4434,7 +4437,7 @@ async fn closing_a_question() {
     // A question that replaces one and follows another, closed in its turn,
     // superseded with a comment; closed again, it is refused.
     let (status, m2) = post(
-        "/questions",
+        "/forms",
         json!({"id": "m2", "schema": {}, "supersedes": ["v0"], "follows": ["v2"]}),
     )
     .await;
@@ -4463,18 +4466,15 @@ async fn closing_a_question() {
         json!({"ids": ["m2"], "reason": "cancelled", "superseded_by": null, "comment": null}),
     )
     .await;
-    assert_eq!(
-        (status, &e["error"]["code"]),
-        (409, &json!("question_closed"))
-    );
+    assert_eq!((status, &e["error"]["code"]), (409, &json!("form_closed")));
     // A closed question follows another; a list is a list.
-    let (status, q) = post("/questions/kept/links", json!({"follows": ["v2"]})).await;
+    let (status, q) = post("/forms/kept/links", json!({"follows": ["v2"]})).await;
     assert_eq!(status, 200, "{q}");
     assert_eq!(
         q["links"],
         json!([{"id": "v2", "relation": "follows", "state": "open"}])
     );
-    let (status, e) = post("/questions/kept/links", json!({"follows": "v2"})).await;
+    let (status, e) = post("/forms/kept/links", json!({"follows": "v2"})).await;
     assert_eq!(status, 400, "{e}");
     assert_eq!(e["error"]["details"][0]["path"], "/follows");
     let q = get("v1").await;
@@ -4495,7 +4495,7 @@ async fn reopening_a_question() {
         (res.status().as_u16(), res.json::<Value>().await.unwrap())
     };
     let get = async |id: &str| -> Value {
-        let res = srv.http.get(url(&format!("/questions/{id}"))).send().await;
+        let res = srv.http.get(url(&format!("/forms/{id}"))).send().await;
         res.unwrap().json().await.unwrap()
     };
     for id in ["v1", "a", "b", "open"] {
@@ -4503,7 +4503,7 @@ async fn reopening_a_question() {
     }
     assert_eq!(srv.post("v1", r#"{"comment":"before"}"#).await, 201);
     let (status, _) = post(
-        "/questions",
+        "/forms",
         json!({"id": "v2", "schema": {}, "supersedes": ["v1"]}),
     )
     .await;
@@ -4542,7 +4542,7 @@ async fn reopening_a_question() {
         get("v2").await["links"],
         json!([{"id": "v1", "relation": "supersedes", "state": "open"}])
     );
-    let res = srv.http.get(url("/questions")).send().await.unwrap();
+    let res = srv.http.get(url("/forms")).send().await.unwrap();
     let all: Vec<Value> = res.json().await.unwrap();
     let listed = all.iter().find(|q| q["id"] == "v1").unwrap();
     assert_eq!(listed["reopened_at"], v1["reopened_at"]);
@@ -4565,8 +4565,8 @@ async fn reopening_a_question() {
 
     // All of them or none: an open question, an unknown one.
     for (ids, status, code) in [
-        (json!(["a", "open"]), 409, "question_open"),
-        (json!(["a", "nope"]), 404, "question_not_found"),
+        (json!(["a", "open"]), 409, "form_open"),
+        (json!(["a", "nope"]), 404, "form_not_found"),
         (json!(["a", "a"]), 400, "request_invalid"),
         (json!([]), 400, "request_invalid"),
     ] {
@@ -4684,10 +4684,10 @@ async fn the_dashboard_key_closes_questions() {
     assert_eq!(res.status(), 403);
     // Nothing else opens to it: the other writes, a question.
     for (method, path, body) in [
-        (Method::POST, "/questions", r#"{"id":"d","schema":{}}"#),
-        (Method::POST, "/questions/v2/links", r#"{"follows":["a"]}"#),
-        (Method::POST, "/questions/v2/answers", r#"{"comment":"x"}"#),
-        (Method::GET, "/questions/v2", ""),
+        (Method::POST, "/forms", r#"{"id":"d","schema":{}}"#),
+        (Method::POST, "/forms/v2/links", r#"{"follows":["a"]}"#),
+        (Method::POST, "/forms/v2/answers", r#"{"comment":"x"}"#),
+        (Method::GET, "/forms/v2", ""),
         (Method::GET, "/admin/dump", ""),
     ] {
         let res = srv
@@ -4721,7 +4721,7 @@ async fn the_dashboard_key_closes_questions() {
     }
     let q: Value = srv
         .http
-        .get(url("/questions/v2"))
+        .get(url("/forms/v2"))
         .send()
         .await
         .unwrap()
@@ -4814,7 +4814,7 @@ async fn the_page_link_of_a_closed_question_says_so() {
     ] {
         let res = srv
             .http
-            .post(url("/questions"))
+            .post(url("/forms"))
             .json(&json!({"id": id, "schema": schema}))
             .send()
             .await
@@ -4842,7 +4842,7 @@ async fn the_page_link_of_a_closed_question_says_so() {
     close(json!({"ids": ["gone"], "reason": "superseded", "superseded_by": "bare"})).await;
     let link = |id: &str| {
         url(&format!(
-            "/questions/{id}/page?key={}",
+            "/forms/{id}/page?key={}",
             serfa::token::question_key(&srv.token, id)
         ))
     };
@@ -4856,7 +4856,7 @@ async fn the_page_link_of_a_closed_question_says_so() {
     let (headers, html) = open("old").await;
     let cookie = headers["set-cookie"].to_str().unwrap();
     assert!(
-        cookie.starts_with("serfa_key=") && cookie.contains("Path=/questions/old"),
+        cookie.starts_with("serfa_key=") && cookie.contains("Path=/forms/old"),
         "{cookie}"
     );
     assert_eq!(headers["cache-control"], "no-store");
@@ -4873,12 +4873,12 @@ async fn the_page_link_of_a_closed_question_says_so() {
     assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
     assert!(html.contains("Archivé, remplacé par <b>new</b>"), "{html}");
     let to_new = format!(
-        r#"href="/questions/new/page?key={}">Ouvrir new</a>"#,
+        r#"href="/forms/new/page?key={}">Ouvrir new</a>"#,
         serfa::token::question_key(&srv.token, "new")
     );
     assert!(html.contains(&to_new), "{html}");
     assert!(
-        html.contains(r#"href="/questions/old/page">Répondre quand même</a>"#),
+        html.contains(r#"href="/forms/old/page">Répondre quand même</a>"#),
         "{html}"
     );
     assert!(
@@ -4889,7 +4889,7 @@ async fn the_page_link_of_a_closed_question_says_so() {
     // Answer anyway: the cookie opens the page.
     let page = srv
         .anon
-        .get(url("/questions/old/page"))
+        .get(url("/forms/old/page"))
         .header("Cookie", cookie.split(';').next().unwrap())
         .send()
         .await
@@ -4927,14 +4927,14 @@ async fn the_page_link_of_a_closed_question_says_so() {
     // An open question: the transition page of v2, as it was.
     let (headers, html) = open("open").await;
     assert!(
-        html.contains(r#"<meta http-equiv="refresh" content="0; url=/questions/open/page">"#),
+        html.contains(r#"<meta http-equiv="refresh" content="0; url=/forms/open/page">"#),
         "{html}"
     );
     assert!(headers.get("content-security-policy").is_none());
     // A wrong key opens nothing, closed or not.
     let res = srv
         .anon
-        .get(url("/questions/old/page?key=00"))
+        .get(url("/forms/old/page?key=00"))
         .send()
         .await
         .unwrap();
@@ -4992,7 +4992,7 @@ async fn closures_survive_migration_dump_and_restore() {
     assert_eq!(res.status(), 200);
     let res = srv
         .http
-        .post(format!("{}/questions/b/links", srv.url))
+        .post(format!("{}/forms/b/links", srv.url))
         .json(&json!({"follows": ["c"]}))
         .send()
         .await
@@ -5012,7 +5012,7 @@ async fn closures_survive_migration_dump_and_restore() {
     }
     let read = async |srv: &Server| -> String {
         srv.http
-            .get(format!("{}/questions", srv.url))
+            .get(format!("{}/forms", srv.url))
             .send()
             .await
             .unwrap()
@@ -5226,7 +5226,7 @@ async fn a_page_over_the_limit_is_too_large_even_if_blank() {
     ] {
         let res = srv
             .http
-            .put(format!("{}/questions/q/page", srv.url))
+            .put(format!("{}/forms/q/page", srv.url))
             .body(html)
             .send()
             .await
@@ -5237,7 +5237,7 @@ async fn a_page_over_the_limit_is_too_large_even_if_blank() {
     }
     let res = srv
         .http
-        .put(format!("{}/questions/q/page", srv.url))
+        .put(format!("{}/forms/q/page", srv.url))
         .body(" ".repeat(1 << 20))
         .send()
         .await
@@ -5264,14 +5264,14 @@ async fn page_analysis_leaves_the_server_responsive() {
     );
     let put = srv
         .http
-        .put(format!("{}/questions/q/page", srv.url))
+        .put(format!("{}/forms/q/page", srv.url))
         .body(html)
         .send();
     let mut put = std::pin::pin!(put);
     let wait = |ms| std::time::Duration::from_millis(ms);
     let analyzing = tokio::time::timeout(wait(500), &mut put).await;
     assert!(analyzing.is_err(), "the analysis ended too soon");
-    let list = srv.http.get(format!("{}/questions", srv.url)).send();
+    let list = srv.http.get(format!("{}/forms", srv.url)).send();
     let res = tokio::time::timeout(wait(5000), list).await;
     assert_eq!(res.expect("served in time").unwrap().status(), 200);
     let analyzing = tokio::time::timeout(wait(100), &mut put).await;
@@ -5295,7 +5295,7 @@ async fn the_quickstart_page_is_published() {
     assert!(String::from_utf8_lossy(&html).contains("<meta charset"));
     let res = srv
         .http
-        .put(format!("{}/questions/q/page", srv.url))
+        .put(format!("{}/forms/q/page", srv.url))
         .body(html.clone())
         .send()
         .await

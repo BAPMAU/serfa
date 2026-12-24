@@ -28,9 +28,9 @@ sequenceDiagram
   B->>S: GET / (the fragment stays in the browser)
   S-->>B: 200, dashboard page
   B->>B: Save the key in localStorage and remove the fragment
-  B->>S: GET /questions (Authorization: Bearer <dashboard key>)
+  B->>S: GET /forms (Authorization: Bearer <dashboard key>)
   S-->>B: 200, newest questions first, with page_url
-  B->>S: On row click, GET /questions/{id}/page?key=… (contract v2)
+  B->>S: On row click, GET /forms/{id}/page?key=… (contract v2)
 ```
 
 ## Dashboard key
@@ -60,7 +60,7 @@ accordingly.
   by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
   persisted across browser sessions.
 - **Sending the key.** The dashboard sends it in
-  `Authorization: Bearer <dashboard key>` only on `GET /questions`,
+  `Authorization: Bearer <dashboard key>` only on `GET /forms`,
   `POST /closures`, and `POST /reopenings`. The key alone grants no access
   to individual questions, pages, or other writes. It closes
   questions, one or several at once, with the provenance `dashboard_key`,
@@ -80,11 +80,11 @@ accordingly.
 | Route | Access | Behavior |
 |---|---|---|
 | `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no question data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
-| `GET /questions` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /questions/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure`, `links`, and `reopened_at`. |
+| `GET /forms` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure`, `links`, and `reopened_at`. |
 | `POST /closures` | Bearer or dashboard key | Closes one or several questions, all or none ([contract v5](contract-v5.md#http-routes)). |
 | `POST /reopenings` | Bearer or dashboard key | Reopens one or several questions, all or none ([contract v5](contract-v5.md#reopening)). |
 
-`GET /questions` still returns full questions, including schemas and
+`GET /forms` still returns full questions, including schemas and
 answers, as in `serfa list --json`. The dashboard builds the rows from
 them. Each load downloads everything. The payload was 4 KB for 12
 questions and could reach a few MB after thousands, since Serfa keeps all
@@ -188,14 +188,14 @@ An empty `À traiter` tab, with questions elsewhere, shows `Inbox zéro`.
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | Authentication | A dashboard key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach another account's server on another port with a key that can read every question and enable replies, close to the rejected idea of putting the account token in a cookie. A single-use code would require server state and a command for each open, for little benefit over a fragment that stays in the browser. |
-| Row and API | Keep the prototype row and the shape of `GET /questions`. Return the newest questions first and add `page_url`. The page computes the status and count. | A summary API would add a second question representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
+| Row and API | Keep the prototype row and the shape of `GET /forms`. Return the newest questions first and add `page_url`. The page computes the status and count. | A summary API would add a second question representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
 
 ## Prototype browser checks
 
 The prototype ran in the built-in browser against the Rust server from
 `main` with disposable data. Before `/` and the dashboard key existed,
 a temporary proxy implemented the two new routes on one origin. It
-served the page, accepted the key on `GET /questions`, reversed the
+served the page, accepted the key on `GET /forms`, reversed the
 order, added `page_url`, and forwarded other requests unchanged.
 
 - Without a key, the page asks for the link.
@@ -255,5 +255,5 @@ Milestone 4.
 
 | Issue | Scope | Depends on |
 |---|---|---|
-| #33 | `GET /` and the page, dashboard key, ordered `GET /questions` with `page_url`, and contract | #13 |
+| #33 | `GET /` and the page, dashboard key, ordered `GET /forms` with `page_url`, and contract | #13 |
 | #34 | `serfa dashboard` prints the link | #33, #25 |
