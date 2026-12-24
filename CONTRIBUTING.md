@@ -128,9 +128,9 @@ Keep any npm advisory visible in the workflow result until it is resolved.
 
 ## Upgrade jsonschema
 
-Serfa recompiles a question's schema when it receives an answer.
+Serfa recompiles a form's schema when it receives an answer.
 Changing the `jsonschema` version can affect how future answers to existing
-questions are judged. Stored verdicts stay the same. Run the
+forms are judged. Stored verdicts stay the same. Run the
 [verdict comparison tool](tools/verdicts) for every upgrade of
 `jsonschema` or `referencing`. The Dependabot configuration groups their
 version updates, while an advisory might update just one package.
@@ -144,7 +144,7 @@ It runs both against the
 and `tools/verdicts/cases`. It runs each case as written under the
 2020-12 default without `$schema`, then replaces `$schema` with the
 meta-schema URL for 2019-09, draft-07, draft-06, and draft-04. It does this
-regardless of the case's `compatibility` because a question can use any
+regardless of the case's `compatibility` because a form can use any
 supported draft. The output shows each change to schema acceptance or
 answer validation with the draft, file, and description. The comparison
 tool uses a separate workspace outside the standard CI build.
