@@ -221,7 +221,8 @@ created. Whitespace outside the JSON specification invalidates a schema.
 
 With `--page`, the CLI then uploads raw HTML up to 1 MiB. An agent can
 start from `skills/serfa/page.html` for values or `briefing.html` for a
-decision.
+decision. A page that calls the addresses of before contract v7 gives the
+[warning of `upload`](#upload-id-pagehtml).
 
 ```text
 created logo-color-20261103-2215
@@ -271,6 +272,18 @@ http://127.0.0.1:7777/forms/logo-color-20261103-2215/page?key=…
 | Missing file, or not a regular file | Exit code `2` |
 | Closed form | The page is replaced, exit code `0`. The form stays closed. |
 | Connection lost after the page left | Exit code `6`: `the page may have been uploaded: check with serfa show <id>`. Sending it again is safe. |
+
+**Old addresses.** The addresses of a form changed from `/questions/…` to
+`/forms/…` with [contract v7](contract-v7.md#what-was-made-before-v7). When a
+script of the page still calls the old ones, `upload` and `ask --page` say so on
+standard error, in both output modes, and send the page as it is:
+
+```text
+warning: page.html: its script calls /questions/…, which is /forms/… since contract v7: correct it and send the page again
+```
+
+The addresses of other sites, and the text outside the scripts, give no
+warning. A page that builds the address in another way is not recognized.
 
 The answers stay. A page already open in a browser shows the new one once
 reloaded. To publish a page without a form, use
@@ -653,7 +666,7 @@ the mapping to HTTP and CLI. This table groups it by exit code.
 | `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
 | `3` | Form or page not found | `form_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
-| `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open` |
+| `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open`, `form_full` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
 | `8` | `watch` only: the form closed, its closure printed last. Not an error. | |
