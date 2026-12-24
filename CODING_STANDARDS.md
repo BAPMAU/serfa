@@ -56,7 +56,9 @@ checks. Use this document for decisions that require reviewer judgment.
   a constant, as `MAX_FIELDS` in `server/src/http.rs` and `MAX_ERRORS` in
   `server/src/schema.rs` do. The pull request that introduces the output
   gives its worst case, measured on a disposable instance: size sent, size
-  returned, peak memory. [SECURITY.md](SECURITY.md) says who can send what.
+  returned, peak memory. [The probe](tools/worst-case/probe.py) measures them
+  before and after the change, on the requests you give it.
+  [SECURITY.md](SECURITY.md) says who can send what.
 - **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
   the manual [mutation workflow](.github/workflows/mutation.yml) to find
   changes missed by tests. It can remove branches and replace operators.
