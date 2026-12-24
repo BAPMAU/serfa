@@ -13,8 +13,10 @@ class Serfa < Formula
     ENV["SERFA_VERSION"] = version.to_s
     system "cargo", "install", *std_cargo_args(path: "server")
 
-    # Preserve the relative links between the skill, contracts and references.
+    # Preserve the relative links between the skill, glossary, contracts and references.
     pkgshare.install "skills"
+    # Absent from 0.1.1.
+    pkgshare.install "GLOSSARY.md" if File.exist?("GLOSSARY.md")
     (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end

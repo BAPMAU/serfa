@@ -181,7 +181,7 @@ pub fn show(q: &Question, page: Option<String>, tz: &TimeZone) -> String {
     out.push_str("\n\n");
     match schema.get("properties").and_then(Value::as_object) {
         Some(props) if schema.get("type").is_none_or(|t| t == "object") => {
-            out.push_str("Fields");
+            out.push_str("Questions");
             let required: Vec<&str> = items(schema.get("required").unwrap_or(&Value::Null))
                 .filter_map(Value::as_str)
                 .collect();
@@ -588,7 +588,7 @@ two\u{7f}"
             r#"logo-color · Logo color · created 2026-11-03 22:15
 The color the logo will use everywhere.
 
-Fields
+Questions
   color*   one of: blue, red, green   The main color
   note     string                     Anything to add
 
@@ -620,7 +620,7 @@ Page: http://h/questions/logo-color/page?key=k"#
         let q = json!({"id": "q", "schema": schema, "created_at": "x", "answers": []});
         let text = show(&question(q), None, &TimeZone::UTC);
         assert!(text.contains("\n\nSchema\n  {\n"), "{text}");
-        assert!(!text.contains("Fields"), "{text}");
+        assert!(!text.contains("Questions"), "{text}");
     }
 
     /// A field that takes several types names each of them.

@@ -999,7 +999,7 @@ fn banner(
 ) -> String {
     let (state, open) = match &successor {
         Some((by, link)) => (
-            format!("Archivée, remplacée par <b>{}</b>", escape(by)),
+            format!("Archivé, remplacé par <b>{}</b>", escape(by)),
             link.as_ref().map(|link| {
                 format!(
                     r#"<a class="go primary" href="{}">Ouvrir {}</a>"#,
@@ -1008,7 +1008,7 @@ fn banner(
                 )
             }),
         ),
-        None => ("Archivée".to_owned(), None),
+        None => ("Archivé".to_owned(), None),
     };
     let comment = match closure.comment.as_str() {
         "" => String::new(),
@@ -1241,7 +1241,7 @@ fn question_in(body: &[u8]) -> Result<(String, Json, Links), ApiError> {
         ApiError::new(Code::RequestInvalid, "unreadable body: send a JSON object")
             .detail("", e.to_string())
     })?;
-    let mut error = ApiError::new(Code::RequestInvalid, "invalid question");
+    let mut error = ApiError::new(Code::RequestInvalid, "invalid form");
     let (mut id, mut schema, mut links) = (None, None, Links::default());
     let mut seen = BTreeSet::new();
     for (name, value) in fields {
@@ -1301,7 +1301,7 @@ fn question_in(body: &[u8]) -> Result<(String, Json, Links), ApiError> {
 
 /// A list of question ids, as JSON text.
 fn id_list(raw: &str) -> Result<Vec<String>, &'static str> {
-    serde_json::from_str(raw).map_err(|_| "must be an array of question ids")
+    serde_json::from_str(raw).map_err(|_| "must be an array of form ids")
 }
 
 /// The reason of a closure, from its two fields, `None` when absent:

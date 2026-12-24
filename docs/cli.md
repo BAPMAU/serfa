@@ -148,7 +148,7 @@ With `--json`, returns an array of question objects including answers.
 logo-color-20261103-2215 · Logo color · created 2026-11-03 22:15
 The color the logo will use everywhere.
 
-Fields
+Questions
   color*   one of: blue, red, green     The main color
   note     string                       Anything to add
 
@@ -461,7 +461,7 @@ running server's API.
 
 ```text
 serfa dump ~/serfa-2026-11-04.db
-dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
+dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 ```
 
 - **`dump`.** The server creates a consistent copy with `VACUUM INTO` in
@@ -529,7 +529,7 @@ dumped 42 questions, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 
   ```text
   serfa restore ~/serfa-cleaned.db
-  restored 30 questions, 41 answers, 9 pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
+  restored 30 forms, 41 answers, 9 pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
   ```
 
   Questions that are absent from the backup are removed and their IDs

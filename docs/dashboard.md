@@ -4,9 +4,9 @@ Use the dashboard as an inbox: it opens on the questions still to answer,
 and empties to `Inbox zéro` once each has a valid answer or is archived.
 Serfa serves it at `/`. Four tabs split the questions: `À traiter` (no
 answer yet, or a last answer that does not match the schema),
-`Répondues`, `Archivées` (closed, cancelled or superseded, see
+`Répondus`, `Archivés` (closed, cancelled or superseded, see
 [Archiving questions](#archiving-questions)), and `Tout`, each with its
-count. A closed question leaves `À traiter` and `Répondues`, and goes back
+count. A closed question leaves `À traiter` and `Répondus`, and goes back
 to one of them when it reopens. The browser tab title carries the count to answer,
 for example `(3) serfa`. Rows are grouped by the date the question last
 moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
@@ -98,7 +98,7 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 ## Question row
 
 ```text
-● Rétention des réponses : 90 jours ?                        [Répondre]
+● Rétention des réponses : 90 jours ?                    [Répondre | ⌄]
   non conforme · 1 réponse · réponse il y a 2 h · retention-90j
 ```
 
@@ -106,19 +106,22 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
   It links to `page_url`, as does the button: `Répondre` in the inbox,
   `Voir` once answered. A question without a page appears in gray
   without a link and shows `sans page`.
+- **Menu.** The arrow of the button opens the other actions: `Archiver`,
+  or `Rouvrir` on an archived row. On a phone, the button goes below the
+  text, which takes the whole width.
 - **Status.** The latest answer determines the status. In the current
-  UI, `en attente` means no answer yet, `répondue` means a valid answer
+  UI, `en attente` means no answer yet, `répondu` means a valid answer
   or a comment only, and `non conforme` means `valid: false`.
 - **Other fields.** Each row shows the number of answers, the time since
-  the question last moved (`posée` without an answer, then `réponse` or
-  `répondue` with the time of the last answer, as in `il y a 2 h`,
+  the question last moved (`créé` without an answer, then `réponse` or
+  `répondu` with the time of the last answer, as in `il y a 2 h`,
   meaning “2 hours ago”), and the question ID. A question that reopened
-  since its last answer shows `rouverte` and that time.
-- **Closed question.** The status reads `archivée`. The closure comment
+  since its last answer shows `rouvert` and that time.
+- **Closed question.** The status reads `archivé`. The closure comment
   follows the ID, between `«` and `»`. The row dates from its closure
-  (`archivée il y a 2 h`), whatever was answered since, and its button
+  (`archivé il y a 2 h`), whatever was answered since, and its button
   reads `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
-- **Superseded question.** `remplacée par →` follows the status, with the
+- **Superseded question.** `remplacé par →` follows the status, with the
   successor's ID, linked to its page when the list has one. The link shows
   whether the question is closed or reopened.
 - **Untrusted content (#17).** IDs, titles, and other data come from
@@ -130,17 +133,17 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 
 The dashboard says `Archiver` where the CLI and the contract say `close`
 with `cancelled`: in an inbox, it also fits a question already answered.
-Each open row has a checkbox and an `Archiver` button. Picking a question
+Each open row has a checkbox, and `Archiver` in its menu. Picking a question
 opens a bar above the list: the count picked, an optional comment,
 `Archiver` and `Annuler`, and a reminder that an agent waiting for the
-answer stops. The row button picks its question alone. `Archiver`, or Enter
+answer stops. The menu picks its question alone. `Archiver`, or Enter
 in the comment, cancels every picked question at once with that one
 comment, through `POST /closures` with the dashboard key
 ([contract v5](contract-v5.md#http-routes)).
 
 ```text
-[2 sélectionnées] [Plus utile après la réunion      ] [Archiver] [Annuler]
-☑ ● Langue de la doc publique                     [Archiver] [Répondre]
+[2 sélectionnés] [Plus utile après la réunion      ] [Archiver] [Annuler]
+☑ ● Langue de la doc publique                            [Répondre | ⌄]
 ```
 
 The server closes all the picked questions or none. On a refusal, for
@@ -149,7 +152,7 @@ example a question closed meanwhile in another tab, the bar shows
 reloads. The dashboard only cancels: superseding a question with another
 goes through `serfa close --superseded-by`.
 
-An archived row has a `Rouvrir` button instead, which reopens that question
+The menu of an archived row has `Rouvrir` instead, which reopens that question
 through `POST /reopenings`. The agent that waited for the answer left at
 the closure, and serfa cannot call it back. A notice says so and gives a
 message to paste to it, with a `Copier` button. An answer sent just before
@@ -158,8 +161,8 @@ has the agent read the question again, handle the answers it has not
 handled, then watch after the answers it read, if it still needs one.
 
 ```text
-« Langue de la doc publique » est rouverte. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.
-[La question Serfa langue-doc est rouverte. Relis-la avec serfa show langue-doc --json et traite les
+« Langue de la doc publique » est rouvert. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.
+[Le formulaire Serfa langue-doc est rouvert. Relis-le avec serfa show langue-doc --json et traite les
  réponses que tu n’as pas encore traitées. S’il te faut encore une réponse, reprends l’attente avec
  serfa watch langue-doc --after N --json, où N est le nombre de réponses relues.] [Copier] [Fermer]
 ```
@@ -243,7 +246,7 @@ render as plain text. Search filters correctly: `couleur` works,
 `retention` matches `Rétention`, `POC` works, and an absent term gives
 `Aucun résultat.`. A question without a page is gray and has no link.
 Clicking a row passes through the v2 transition page to the question.
-After submitting an answer, the row shows `répondue`. A wrong key clears
+After submitting an answer, the row shows `répondu`. A wrong key clears
 the stored one.
 
 ## Implementation issues

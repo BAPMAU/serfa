@@ -272,11 +272,11 @@ pub fn parse(
         Some("list") => Name::List,
         Some("show") => match words.next() {
             Some(id) => Name::Show(id),
-            None => return usage("show needs a question id".into()),
+            None => return usage("show needs a form id".into()),
         },
         Some("answer") => {
             let Some(id) = words.next() else {
-                return usage("answer needs a question id".into());
+                return usage("answer needs a form id".into());
             };
             let (value, comment) = (words.next(), own.remove("comment"));
             if value.is_none() && comment.is_none() {
@@ -314,7 +314,7 @@ pub fn parse(
         },
         Some("watch") => {
             let Some(id) = words.next() else {
-                return usage("watch needs a question id".into());
+                return usage("watch needs a form id".into());
             };
             let after = match own.remove("after").map(|n| n.parse()) {
                 None => 0,
@@ -333,7 +333,7 @@ pub fn parse(
         }
         Some("ask") => {
             let Some(id) = words.next() else {
-                return usage("ask needs a question id".into());
+                return usage("ask needs a form id".into());
             };
             let Some(schema) = own.remove("schema") else {
                 return usage("ask needs --schema <file | ->".into());
@@ -351,7 +351,7 @@ pub fn parse(
         }
         Some("upload") => {
             let (Some(id), Some(page)) = (words.next(), words.next()) else {
-                return usage("upload needs a question id and an HTML file".into());
+                return usage("upload needs a form id and an HTML file".into());
             };
             Name::Upload {
                 id,
@@ -361,7 +361,7 @@ pub fn parse(
         Some("close") => {
             let ids: Vec<String> = words.by_ref().collect();
             if ids.is_empty() {
-                return usage("close needs a question id".into());
+                return usage("close needs a form id".into());
             }
             Name::Close {
                 ids,
@@ -372,13 +372,13 @@ pub fn parse(
         Some("reopen") => {
             let ids: Vec<String> = words.by_ref().collect();
             if ids.is_empty() {
-                return usage("reopen needs a question id".into());
+                return usage("reopen needs a form id".into());
             }
             Name::Reopen(ids)
         }
         Some("link") => {
             let Some(id) = words.next() else {
-                return usage("link needs a question id".into());
+                return usage("link needs a form id".into());
             };
             let Some(follows) = own.remove("follows") else {
                 return usage("link needs --follows <id,…>".into());
@@ -497,7 +497,7 @@ impl Command {
                         "ids": ids, "reason": "cancelled", "comment": comment.unwrap_or_default(),
                     }),
                 };
-                let lost = "the questions may have been closed: check with serfa show";
+                let lost = "the forms may have been closed: check with serfa show";
                 let closed = client
                     .post("/closures", body.to_string().into_bytes(), lost)
                     .await?;
@@ -510,7 +510,7 @@ impl Command {
             }
             Name::Reopen(ids) => {
                 let body = serde_json::json!({ "ids": ids }).to_string();
-                let lost = "the questions may have been reopened: check with serfa show";
+                let lost = "the forms may have been reopened: check with serfa show";
                 let reopened = client.post("/reopenings", body.into_bytes(), lost).await?;
                 if self.json {
                     return out(&text::json_safe(&client::check_body(reopened)?));
@@ -553,7 +553,7 @@ impl Command {
                 }
                 out(&text::visible(
                     &format!(
-                        "dumped {} questions, {} answers, {} pages to {}",
+                        "dumped {} forms, {} answers, {} pages to {}",
                         counts.questions,
                         counts.answers,
                         counts.pages,
@@ -572,7 +572,7 @@ impl Command {
                 let r: admin::Restored = client::parse_body(&restored)?;
                 out(&text::visible(
                     &format!(
-                        "restored {} questions, {} answers, {} pages; the previous base is in {}",
+                        "restored {} forms, {} answers, {} pages; the previous base is in {}",
                         r.questions, r.answers, r.pages, r.backup
                     ),
                     false,
@@ -595,8 +595,7 @@ impl Command {
                 };
                 let html = page.as_deref().map(read_page).transpose()?;
                 let body = question_body(&id, &schema, &supersedes, &follows)?;
-                let lost =
-                    format!("the question may have been created: check with serfa show {id}");
+                let lost = format!("the form may have been created: check with serfa show {id}");
                 let created = client
                     .post("/questions", body, &text::visible(&lost, false))
                     .await?;
@@ -731,7 +730,7 @@ fn question_body(
     let max = crate::http::MAX_QUESTION_BODY;
     if body.len() > max {
         return Err(Failure::invalid(format!(
-            "the question, schema and id together, is larger than the {max} bytes serfa takes"
+            "the form, schema and id together, is larger than the {max} bytes serfa takes"
         )));
     }
     Ok(body)

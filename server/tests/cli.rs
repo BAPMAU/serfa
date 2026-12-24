@@ -166,7 +166,7 @@ async fn list_and_show() {
     let page = format!("Page: http://{}/questions/logo/page?key={key}", srv.addr);
     for part in [
         "logo · Logo color · created ",
-        "Fields\n  color*   one of: blue, red   The main color\n",
+        "Questions\n  color*   one of: blue, red   The main color\n",
         "Answers (2)\n  1  ",
         "  valid\n     {\"color\": \"blue\"}\n     comment: fine by me\n  2  ",
         "  invalid: /color ",
@@ -198,7 +198,7 @@ async fn exit_codes() {
     let o = srv.cli(&["show", "nope"]).await;
     assert_eq!(exit(&o), 3);
     assert!(
-        stderr(&o).starts_with("serfa: question not found"),
+        stderr(&o).starts_with("serfa: form not found"),
         "{}",
         stderr(&o)
     );
@@ -1110,7 +1110,7 @@ async fn dump_and_restore() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        format!("dumped 2 questions, 2 answers, 1 pages to {copy}\n")
+        format!("dumped 2 forms, 2 answers, 1 pages to {copy}\n")
     );
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "it holds everything");
@@ -1140,7 +1140,7 @@ async fn dump_and_restore() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     let text = stdout(&o);
     assert!(
-        text.starts_with("restored 2 questions, 2 answers, 1 pages; the previous base is in "),
+        text.starts_with("restored 2 forms, 2 answers, 1 pages; the previous base is in "),
         "{text}"
     );
     let backup = text.trim_end().rsplit(' ').next().unwrap();

@@ -1,7 +1,7 @@
 // The status of a dashboard row is the last answer's (docs/dashboard.md, « Question row », #78),
 // and so is its place: a question stays in the inbox until its last answer is valid.
 // The page's own script runs in a vm with a stand-in document: no browser to start.
-// A comment-only answer arrives `valid: true` (server/tests/contract.rs), so it shows « répondue ».
+// A comment-only answer arrives `valid: true` (server/tests/contract.rs), so it shows « répondu ».
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -28,9 +28,9 @@ test('the dashboard renders the status of the last answer, and keeps unanswered 
   const question = { id: 'status', schema: { type: 'integer' }, answers: [], created_at: new Date().toISOString() };
   for (const [answer, expected, inbox] of [
     [null, 'en attente', true],
-    [{ answer: 1, valid: true }, 'répondue', false],
+    [{ answer: 1, valid: true }, 'répondu', false],
     [{ answer: false, valid: false }, 'non conforme', true],
-    [{ comment: 'précision', valid: true }, 'répondue', false],
+    [{ comment: 'précision', valid: true }, 'répondu', false],
   ]) {
     if (answer) question.answers.push(answer);
     const body = row(question).children.find(child => child.className === 'body');
@@ -40,7 +40,7 @@ test('the dashboard renders the status of the last answer, and keeps unanswered 
   }
 });
 
-// Contract v5: a closed question leaves the inbox and the answered tab for « Archivées », says why, and
+// Contract v5: a closed question leaves the inbox and the answered tab for « Archivés », says why, and
 // dates from its closure: an answer sent since does not move it. Reopened, it goes back where its answers
 // put it, dated from its reopening.
 test('a closed question is archived, and a reopened one goes back to its tab', async () => {
@@ -65,21 +65,22 @@ test('a closed question is archived, and a reopened one goes back to its tab', a
   assert.equal(closed(q), true);
   assert.deepEqual(['todo', 'done', 'closed', 'all'].map(v => tab(v)(q)), [false, false, true, true]);
   assert.equal(when(q), closure.closed_at, 'an answer does not move a closed question');
-  assert.equal(texts(q)[0], 'archivée');
-  assert.match(texts(q).at(-1), /· archivée il y a /);
+  assert.equal(texts(q)[0], 'archivé');
+  assert.match(texts(q).at(-1), /· archivé il y a /);
   assert.match(texts(q).at(-1), /« plus utile »/);
   // A closed question can only reopen: no checkbox, no « Archiver ».
-  const kids = row(q).children;
+  const all = n => [n, ...(n.children ?? []).flatMap(all)];
+  const kids = all(row(q));
   assert.ok(!kids.some(c => c.type === 'checkbox' || c.textContent === 'Archiver'));
   assert.ok(kids.some(c => c.textContent === 'Rouvrir'));
 
   // The link shows whatever the state: it says nothing of it.
   const links = [{ id: 'v2', relation: 'superseded_by', state: 'open' }, { id: 'v0', relation: 'follows', state: 'open' }];
   const superseded = { ...q, answers: [], links, closure: { ...closure, reason: 'superseded', superseded_by: 'v2', comment: undefined } };
-  assert.deepEqual(texts(superseded).slice(0, 3), ['archivée', ' · remplacée par → ', 'v2']);
+  assert.deepEqual(texts(superseded).slice(0, 3), ['archivé', ' · remplacé par → ', 'v2']);
   const { closure: _, ...reopened } = { ...superseded, reopened_at: '2026-12-03T10:00:00Z' };
-  assert.deepEqual(texts(reopened).slice(0, 3), ['en attente', ' · remplacée par → ', 'v2']);
-  assert.match(texts(reopened).at(-1), /· rouverte il y a /);
+  assert.deepEqual(texts(reopened).slice(0, 3), ['en attente', ' · remplacé par → ', 'v2']);
+  assert.match(texts(reopened).at(-1), /· rouvert il y a /);
   assert.deepEqual(['todo', 'done', 'closed'].map(v => tab(v)(reopened)), [true, false, false]);
   assert.equal(when(reopened), reopened.reopened_at);
   // Answered while it was closed: answered. An answer since the reopening dates it.
@@ -90,7 +91,7 @@ test('a closed question is archived, and a reopened one goes back to its tab', a
 
   const open = { id: 'new', schema: {}, created_at: '2026-12-01T10:00:00Z', answers: [] };
   assert.deepEqual(['todo', 'done', 'closed'].map(v => tab(v)(open)), [true, false, false]);
-  const openKids = row(open).children;
+  const openKids = all(row(open));
   assert.ok(openKids.some(c => c.type === 'checkbox'));
   assert.ok(openKids.some(c => c.textContent === 'Archiver'));
   assert.ok(!openKids.some(c => c.textContent === 'Rouvrir'));

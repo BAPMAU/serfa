@@ -6,8 +6,8 @@
 <title>Envoi des emails · serfa</title>
 <!--
   Example briefing page for serfa (see "Example pages" in SKILL.md): a decision the human makes cold, with context,
-  diagrams, options with tradeoffs, a recommendation and a default. Its question is briefing.json.
-  Copy it to dir/id.html, the private folder of SKILL.md (Working files), and rewrite the content of the main element for your question; keep the script.
+  diagrams, options with tradeoffs, a recommendation and a default. Its form is briefing.json.
+  Copy it to dir/id.html, the private folder of SKILL.md (Working files), and rewrite the content of the main element for your form; keep the script.
 -->
 <style>
   :root {
@@ -126,12 +126,18 @@
   .closed blockquote { margin: 10px 0 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; }
   .closed p { margin: 10px 0 0; } .closed a { color: var(--accent); } .closed .note { color: var(--muted); font-size: 14px; }
   #fallback { display: none; margin-top: 20px; }
-  @media (max-width: 700px) { main { padding-top: 24px; } h1 { font-size: 25px; } }
+  @media (max-width: 700px) {
+    main { padding-top: 24px; } h1 { font-size: 25px; }
+    table { display: block; overflow-x: auto; } th, td { padding: 8px; }
+    footer.bar div { flex-wrap: wrap; gap: 4px 10px; padding: 10px 16px; }
+    #progress { white-space: nowrap; } #progress a { margin-left: 4px; } footer.bar button { flex: auto; padding: 10px 12px; }
+    #status { order: -1; flex-basis: 100%; } #status:empty { display: none; }
+  }
 </style>
 </head>
 <body>
 <main>
-  <!-- Content: rewrite everything in this main element for your question. Each section.q[data-key] is one property
+  <!-- Content: rewrite everything in this main element for your form. Each section.q[data-key] is one property
        of the schema; its inputs are named after the key and their values are the schema's values.
        A diagram is a pre.mermaid with Mermaid source inside: write the less-than sign as &lt; and the ampersand as &amp;.
        Keep what the script reads: the h1, #qid, form#form and the #fallback block with its #fallback-text. -->
@@ -286,7 +292,7 @@
 // - It shows the outcome of every POST, valid: false and its errors included.
 // - Opened anywhere else, or when serfa refuses, it falls back to a text to copy into the conversation.
 const MERMAID = { src: 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js', // pinned and checked by SRI:
-  integrity: 'sha384-HHW54r639fK42Ip0coGF3mz8oSiGn0eEoWNTLs75X7H63pLSDBa0Tqs0RwGmLlXE' };  // the page can read every question
+  integrity: 'sha384-HHW54r639fK42Ip0coGF3mz8oSiGn0eEoWNTLs75X7H63pLSDBa0Tqs0RwGmLlXE' };  // the page can read every form
 // This template is uploaded alone: keep the copy control self-contained.
 function authorization(action, questionId, payload) {
   const section = document.createElement('section');
@@ -295,7 +301,7 @@ function authorization(action, questionId, payload) {
   const text = document.createElement('textarea');
   text.className = 'authorization-text'; text.readOnly = true; text.rows = 6;
   text.setAttribute('aria-label', 'Autorisation à copier');
-  text.value = `J’autorise l’action suivante : ${action}\nQuestion Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
+  text.value = `J’autorise l’action suivante : ${action}\nFormulaire Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
   const copy = document.createElement('button');
   copy.type = 'button'; copy.textContent = 'Copier l’autorisation';
   copy.onclick = async () => {
@@ -332,15 +338,15 @@ if (id) fetch(base).then(r => r.json()).then(q => {
   if (closed) document.querySelector('h1').after(closedBanner(q.closure));
 }).catch(() => {});
 
-// A closed question (contract v5): cancelled, or superseded by another one, linked to its page.
+// A closed form (contract v5): cancelled, or superseded by another one, linked to its page.
 // The person can still answer here; the answer is kept.
 function closedBanner(c) {
   const box = Object.assign(document.createElement('div'), { className: 'closed' });
   box.setAttribute('role', 'alert');
   const by = c.reason === 'superseded' && c.superseded_by;
   const state = Object.assign(document.createElement('span'), { className: 'state' });
-  if (by) state.append('Archivée, remplacée par ', Object.assign(document.createElement('b'), { textContent: by }));
-  else state.textContent = 'Archivée';
+  if (by) state.append('Archivé, remplacé par ', Object.assign(document.createElement('b'), { textContent: by }));
+  else state.textContent = 'Archivé';
   box.append(state);
   if (c.comment) box.append(Object.assign(document.createElement('blockquote'), { textContent: c.comment }));
   if (by) {
@@ -408,7 +414,7 @@ function collect() {
   if (text('note')) { notes.push(text('note')); lines.push('', 'Remarque : ' + text('note')); }
   const out = { comment: notes.join('\n') };
   if (Object.keys(answer).length) out.answer = answer;
-  out.text = [`Réponses — ${document.querySelector('h1').textContent}${id ? ` (question serfa ${id})` : ''}`, '', ...lines,
+  out.text = [`Réponses — ${document.querySelector('h1').textContent}${id ? ` (formulaire serfa ${id})` : ''}`, '', ...lines,
     '', 'answer: ' + JSON.stringify(out.answer ?? null)].join('\n');
   return out;
 }
@@ -479,9 +485,9 @@ async function submit() {
       body: JSON.stringify({ answer: c.answer, comment: c.comment }) }).catch(() => null); // null: serfa unreachable
     if (r) {
       const out = await r.json().catch(() => ({}));
-      // An answer to a closed question is kept, but nobody waits for it (contract v5). Read again: it may have closed since.
+      // An answer to a closed form is kept, but nobody waits for it (contract v5). Read again: it may have closed since.
       if (r.ok) closed = await fetch(base).then(r => r.json()).then(q => !!q.closure).catch(() => closed);
-      const alone = closed ? '\nQuestion archivée : personne n’est prévenu.' : '';
+      const alone = closed ? '\nFormulaire archivé : personne n’est prévenu.' : '';
       if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n') + alone);
       if (r.ok && closed) return say('wait', 'Réponse enregistrée.' + alone);
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {

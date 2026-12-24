@@ -12,10 +12,10 @@ share="$stage/serfa/share/serfa"
 
 install -D -m 755 "$binary" "$stage/serfa/bin/serfa"
 install -D -m 644 packaging/linux/serfa.service "$stage/serfa/share/systemd/user/serfa.service"
-# Committed files only. The skill, the contracts and the references keep
+# Committed files only. The skill, the glossary, the contracts and the references keep
 # their relative links.
 mkdir -p "$share"
-git archive HEAD LICENSE skills 'docs/contract-v*.md' docs/cli.md docs/dashboard.md \
+git archive HEAD LICENSE GLOSSARY.md skills 'docs/contract-v*.md' docs/cli.md docs/dashboard.md \
   docs/errors.md docs/linux.md docs/adr/0001-reecriture-rust.md | tar -x -C "$share"
 
 # Files only: an entry for bin/ or share/ would reset the mode of the folders
