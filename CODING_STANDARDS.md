@@ -60,6 +60,8 @@ checks. Use this document for decisions that require reviewer judgment.
   and check what a dependency builds before it returns. The pull request
   that introduces the output gives its worst case, measured on a disposable
   instance: size sent, size returned, peak memory.
+  [The probe](tools/worst-case/probe.py) measures them before and after the
+  change, on the requests you give it.
   [SECURITY.md](SECURITY.md) says who can send what.
 - **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
   the manual [mutation workflow](.github/workflows/mutation.yml) to find
