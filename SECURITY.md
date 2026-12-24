@@ -2,17 +2,15 @@
 
 ## Supported versions
 
-Until the first stable release, security fixes go to `main`. Use the latest
-build of `main` through Homebrew `--HEAD` or build it from source. Security
-fixes cover the current Rust build.
+Security fixes land on `main` and ship in the next
+[release](https://github.com/BAPMAU/serfa/releases). Earlier releases do not
+receive them: [update](README.md#update) to the latest one.
 
 ## Report a vulnerability privately
 
-Open the [repository security advisories](https://github.com/BAPMAU/serfa/security/advisories)
-and choose **Report a vulnerability**. If the button is unavailable, contact
-the maintainer through a private channel you already use. Keep the details
-confidential until disclosure is coordinated. Use the private channel for the
-report and any follow-up.
+Open a [private report](https://github.com/BAPMAU/serfa/security/advisories/new)
+on GitHub. Only you and the maintainers can read it. Use it for any follow-up,
+and keep the details confidential until disclosure is coordinated.
 
 Include the version from `serfa --version`, the commit if known, your operating
 system, the relevant browser version, basic reproduction steps
