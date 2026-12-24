@@ -1446,10 +1446,10 @@ fn move_pages(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A page made before contract v7, its scripts calling `/forms/…` instead of
-/// `/questions/…`, written as text or as a regular expression. What the page
-/// says outside its scripts stays, and so does the address of another site,
-/// such as `https://stackoverflow.com/questions/1`.
+/// Moves a page made before contract v7 to its addresses: in its scripts,
+/// `/questions/`, written as text or as a regular expression, becomes
+/// `/forms/`. What the page says outside its scripts stays, and so does the
+/// address of another site, such as `https://stackoverflow.com/questions/1`.
 fn with_new_addresses(page: &str) -> String {
     // Lowering ASCII keeps every length: both are cut at the same places.
     let lower = page.to_ascii_lowercase();

@@ -31,12 +31,14 @@ It moves to the new names when the updated serfa first opens the database.
   `/forms/`: the page reads its form and saves answers as before. The text
   outside the scripts stays, and so do the addresses of other sites. A page
   that builds the address in another way is not recognized: send it again with
-  `serfa upload`. The same goes for a page already open in a browser during the
-  update: open it again from its link or the inbox.
+  `serfa upload`.
 - **Page links.** `GET /questions/{id}/page?key=…` redirects (`307`) to
   `/forms/{id}/page?key=…`, which checks the key. A link lives in
   conversations and emails, where serfa cannot rewrite it, so this redirect
   stays.
+- **Browser tabs.** A form's page left open during the update, or found again in
+  the history without its key, gets `401`: open it from its link or the inbox.
+  An inbox left open loses its key: run `serfa dashboard` again.
 - **The other old addresses** are gone: `404 route_not_found` to a client that
   sends the token, `401 unauthorized` otherwise.
 - **Answers.** Those sent from a page show `form_key`.

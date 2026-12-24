@@ -14,14 +14,14 @@ session.
 - **Give the person context.** Use a form generated from a JSON Schema or
   include explanations and tradeoffs on a custom HTML page.
 - **Resume with the answer.** Serfa checks the submitted data against the
-  schema and saves the question, answer, and validation result in local
+  schema and saves the form, answer, and validation result in local
   SQLite. A script can wait for a reply or read saved answers from the
   command line.
 
-A question defines what answers Serfa expects. Its optional question page
-lets a person respond in the browser. The dashboard lists questions and
+A form defines what answers Serfa expects. Its optional page
+lets a person respond in the browser. The dashboard lists forms and
 links to their pages. A standalone page publishes HTML and assets at its
-own URL without creating a question.
+own URL without creating a form.
 
 [Try the quick start](#quick-start) to submit a decision and read it back as JSON.
 
@@ -87,8 +87,8 @@ example uses a fresh database.
    serfa_demo_pid=$!
    ```
 
-2. Create the question with the [example schema](examples/quickstart/schema.json)
-   and the [generic form](skills/serfa/page.html) included with Serfa.
+2. Create the form with the [example schema](examples/quickstart/schema.json)
+   and the [generic page](skills/serfa/page.html) included with Serfa.
 
    ```sh
    serfa ask q1 --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db" \
@@ -105,20 +105,20 @@ example uses a fresh database.
    serfa show q1 --json --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
    ```
 
-   The question object includes an `answers` array. The submitted answer
+   The form object includes an `answers` array. The submitted answer
    contains `"answer": {"jour": "jeudi"}` and `"valid": true`. The workflow
    can use that value to continue.
 
-5. To see the question and its status in the dashboard, open the link from
+5. To see the form and its status in the dashboard, open the link from
    this command.
 
    ```sh
    serfa dashboard --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
    ```
 
-| Question page | Dashboard |
+| Form page | Dashboard |
 | --- | --- |
-| ![Release notes form with a saved answer](examples/quickstart/question.png) | ![Dashboard with the answered question, just reopened, and the message to paste to its agent](examples/quickstart/dashboard.png) |
+| ![Release notes form with a saved answer](examples/quickstart/form.png) | ![Dashboard with the answered form, just reopened, and the message to paste to its agent](examples/quickstart/dashboard.png) |
 
 You can also add another answer from the terminal while the demo runs.
 
@@ -138,7 +138,7 @@ running and follow that example first.
 [systemd user service](docs/linux.md#install). They default to
 `http://127.0.0.1:7777` and `~/.serfa/serfa.db`.
 
-A question, dashboard, or standalone page link grants access to its content.
+A form, dashboard, or standalone page link grants access to its content.
 Keep these links private. See the [security policy](SECURITY.md) for what each
 link opens and the [CLI reference](docs/cli.md#dump-file-and-restore-file-23)
 for SQLite backups and restores.
@@ -170,7 +170,7 @@ When you finish the example, stop the server with `kill "$serfa_demo_pid"`.
 
 ## Command line
 
-Use `serfa list` to find questions, `serfa show <id>` to read one, and
+Use `serfa list` to find forms, `serfa show <id>` to read one, and
 `serfa watch <id> --json` to stream its answers as they arrive.
 For [bounded agent waits](docs/cli.md#bounded-waits-for-agents), add
 `--cycle 1` to return on the first answer, on closure (exit `8`), or after
@@ -179,13 +179,13 @@ For [bounded agent waits](docs/cli.md#bounded-waits-for-agents), add
 Use `serfa answer <id> <json>` to submit an answer, or `serfa answer <id> -`
 to read the JSON from standard input. Add `--comment` to explain it.
 
-To correct a question's page, send the new file with
+To correct a form's page, send the new file with
 `serfa upload <id> <page.html>`: the link and the answers stay.
-To change its schema, create a question with a new ID. With
+To change its schema, create a form with a new ID. With
 `serfa ask <new-id> --schema <file> --supersedes <id>`, it also closes the
-old one. Use `serfa close <id>` to cancel a question nobody needs answered, and
-`serfa link <id> --follows <id>` to connect related questions. A closed
-question stays readable and still takes answers, but no workflow waits for
+old one. Use `serfa close <id>` to cancel a form nobody needs answered, and
+`serfa link <id> --follows <id>` to connect related forms. A closed
+form stays readable and still takes answers, but no workflow waits for
 them. `serfa reopen <id>` reopens it: start `serfa watch` again to receive
 its answers. See [contract v5](docs/contract-v5.md).
 
@@ -196,7 +196,7 @@ Check these fields before using an answer in a workflow.
 - **`valid`** is the validation result. An answer that breaks the schema is
   saved with `valid: false` and its `errors`.
 - **`provenance`** is the credential Serfa verified when it stored the
-  answer: `form_key` for the question page link, `account_token` for a
+  answer: `form_key` for the form page link, `account_token` for a
   client with your token, such as the CLI, or `unknown` for an answer that
   predates the field. It identifies neither the author nor whether a person
   answered. See [answer provenance](docs/contract-v4.md#answer-provenance-17).
@@ -206,10 +206,10 @@ See the [CLI reference](docs/cli.md) for commands, formats, and exit codes.
 ## Agent skill
 
 See the [one-page guide to HTML forms and design (in French)](docs/templates-design.fr.md)
-for examples of customizing the question page.
+for examples of customizing the form page.
 
 An agent uses Serfa through the `serfa` command line. The
-[Serfa skill](skills/serfa/SKILL.md) explains how it creates a question,
+[Serfa skill](skills/serfa/SKILL.md) explains how it creates a form,
 uploads its page, and waits for an answer. After a Homebrew installation,
 link the skill to Claude Code. The [Linux guide](docs/linux.md#install) gives
 the command for the archive installation.
@@ -228,7 +228,7 @@ ln -sfn "$(brew --prefix)/opt/serfa/share/serfa/skills/serfa" ~/.codex/skills/se
 
 Start a fresh session after changing skill discovery. See the
 [decision workflow troubleshooting guide](docs/decision-workflow.md) if the
-agent skips Serfa or a resumed session repeats a question.
+agent skips Serfa or a resumed session asks the same form again.
 
 From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
 
@@ -272,14 +272,16 @@ works: leave it in place.
 ## Reference and contribution
 
 - [CLI reference](docs/cli.md)
-- [Question, dashboard, and HTTP contracts](docs/contract-v3.md)
+- [Form, dashboard, and HTTP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
-- [Closing, reopening, and linking questions contract](docs/contract-v5.md)
+- [Closing, reopening, and linking forms contract](docs/contract-v5.md)
 - [Current contract](docs/contract-v7.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License
 
 The [MIT license](LICENSE) covers the entire repository, including code,
-examples, and media. The Cargo metadata declares the same license.
+examples, and media, except the [code of conduct](CODE_OF_CONDUCT.md), which
+is adapted from the Contributor Covenant and credits its source. The Cargo
+metadata declares the same license.
 Copyright © 2026 BAPMAU SAS.
