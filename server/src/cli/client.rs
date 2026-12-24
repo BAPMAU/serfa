@@ -307,10 +307,10 @@ pub(super) fn names_localhost(addr: &str) -> bool {
     addr == "localhost" || addr.starts_with("localhost:")
 }
 
-/// `/questions/{id}{rest}`, the id percent-encoded as the server expects.
+/// `/forms/{id}{rest}`, the id percent-encoded as the server expects.
 pub fn question_path(id: &str, rest: &str) -> String {
     let id = utf8_percent_encode(id, crate::http::SEGMENT);
-    format!("/questions/{id}{rest}")
+    format!("/forms/{id}{rest}")
 }
 
 /// A body the server sent on success, read as `T`.
@@ -488,16 +488,22 @@ impl Failure {
             }
             return unexpected(&format!("HTTP {status}"));
         };
-        let exit = body
+        let code = body
             .pointer("/error/code")
             .and_then(Value::as_str)
-            .and_then(Code::parse)
-            .map_or(1, Code::exit_code);
-        Self {
-            exit,
+            .and_then(Code::parse);
+        let failure = Self {
+            exit: code.map_or(1, Code::exit_code),
             error: body,
             json: false,
+        };
+        // After an update, the server that still runs has other routes.
+        if code == Some(Code::RouteNotFound) {
+            return failure.context(&format!(
+                "the running serfa is another version than this command, restart it ({SERVICE} restart serfa)"
+            ));
         }
+        failure
     }
 
     /// The same error, its message preceded by `context`.
@@ -576,11 +582,11 @@ mod tests {
     fn a_deep_error_body_keeps_its_code() {
         let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
         let body = format!(
-            r#"{{"error":{{"code":"question_not_found","message":"m","request_id":"r","details":[{{"path":"","message":{deep}}}]}}}}"#
+            r#"{{"error":{{"code":"form_not_found","message":"m","request_id":"r","details":[{{"path":"","message":{deep}}}]}}}}"#
         );
         assert!(serde_json::from_str::<Value>(&body).is_err());
         let v = serde_json::from_str::<Shallow>(&body).unwrap().value();
-        assert_eq!(v["error"]["code"], "question_not_found");
+        assert_eq!(v["error"]["code"], "form_not_found");
     }
 
     /// A newline in a server's message cannot forge a line of its own.

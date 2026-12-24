@@ -196,7 +196,7 @@ Check these fields before using an answer in a workflow.
 - **`valid`** is the validation result. An answer that breaks the schema is
   saved with `valid: false` and its `errors`.
 - **`provenance`** is the credential Serfa verified when it stored the
-  answer: `question_key` for the question page link, `account_token` for a
+  answer: `form_key` for the question page link, `account_token` for a
   client with your token, such as the CLI, or `unknown` for an answer that
   predates the field. It identifies neither the author nor whether a person
   answered. See [answer provenance](docs/contract-v4.md#answer-provenance-17).
@@ -275,7 +275,7 @@ works: leave it in place.
 - [Question, dashboard, and HTTP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
 - [Closing, reopening, and linking questions contract](docs/contract-v5.md)
-- [Current contract](docs/contract-v6.md)
+- [Current contract](docs/contract-v7.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

@@ -19,8 +19,3 @@ _Avoid_: field, which stays the word for a member of a JSON object
 What one submission of a form sends, for all its questions. A form can receive
 several; the latest one counts unless the form says otherwise.
 _Avoid_: response
-
-## In the HTTP API
-
-Routes, JSON keys and error codes call a form `question`: `/questions/{id}`,
-`question_closed`, `question_key`.

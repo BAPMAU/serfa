@@ -281,7 +281,7 @@ addEventListener('hashchange', () => location.reload());
 const noKey = () => list.replaceChildren(el('p', { className: 'msg', textContent: 'Ouvre le dashboard par le lien que donne serfa dashboard.' }));
 
 async function load(key) {
-  const res = await fetch('/questions', { headers: { Authorization: `Bearer ${key}` } });
+  const res = await fetch('/forms', { headers: { Authorization: `Bearer ${key}` } });
   if (res.status === 401) { localStorage.removeItem('serfa_dashboard_key'); return noKey(); }
   if (!res.ok) throw new Error(`${res.status} · ${(await res.json().catch(() => ({}))).error?.message ?? res.statusText}`);
   questions = await res.json();

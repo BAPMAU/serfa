@@ -1,5 +1,5 @@
 //! `serfa watch`: the answers of a question as they come, one line each,
-//! read from `GET /questions/{id}/events` (Server-Sent Events).
+//! read from `GET /forms/{id}/events` (Server-Sent Events).
 
 use jiff::tz::TimeZone;
 use tokio::signal::unix::{SignalKind, signal};

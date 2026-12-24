@@ -39,8 +39,9 @@ CREATE INDEX IF NOT EXISTS answers_by_question ON answers(question_id, seq);
 /// A new version is one more step, the earlier ones untouched: [`shape`]
 /// compares a copy with the text they wrote. The step is a constant,
 /// appended to the batch of [`prepare`], with a branch on the version in
-/// [`check`], [`shape`] and [`copy_rows`].
-const SCHEMA_VERSION: i64 = 5;
+/// [`check`], [`shape`] and [`copy_rows`]. Schema 6 changes no table, only
+/// what the pages say: [`with_new_addresses`].
+const SCHEMA_VERSION: i64 = 6;
 
 const PAGES_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS standalone_pages (
@@ -509,10 +510,19 @@ fn invalid_text(index: usize, why: &'static str) -> rusqlite::Error {
     )
 }
 
+/// How the base writes the provenance the contract calls `form_key` since v7:
+/// its first name, which the tables check.
+const STORED_FORM_KEY: &str = "question_key";
+
 fn answer_provenance(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnswerProvenance> {
     let index = row.as_ref().column_index("provenance")?;
     let value: String = row.get(index)?;
-    AnswerProvenance::parse(&value).ok_or_else(|| {
+    let parsed = if value == STORED_FORM_KEY {
+        Some(AnswerProvenance::QuestionKey)
+    } else {
+        AnswerProvenance::parse(&value)
+    };
+    parsed.ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             index,
             rusqlite::types::Type::Text,
@@ -557,7 +567,10 @@ impl Store for SqliteStore {
                 a.valid,
                 encode_errors(&a.errors),
                 a.created_at.0,
-                a.provenance.as_str(),
+                match a.provenance {
+                    AnswerProvenance::QuestionKey => STORED_FORM_KEY,
+                    other => other.as_str(),
+                },
             ],
         )
         .map(|_| ())
@@ -883,6 +896,13 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
             let created_at: String = r.get(2).map_err(unreadable)?;
             let page: Option<String> = r.get(3).map_err(unreadable)?;
             let reopened_at: Option<String> = r.get(4).map_err(unreadable)?;
+            let page = page.map(|p| {
+                if format < 6 {
+                    with_new_addresses(&p)
+                } else {
+                    p
+                }
+            });
             question_row(&id, &schema, &created_at, page.as_deref())
                 .and_then(|()| reopened_at.as_deref().map_or(Ok(()), instant))
                 .map_err(|why| Refused::Invalid(format!("form {id:?}: {why}")))?;
@@ -1386,18 +1406,81 @@ fn prepare(conn: &Connection) -> std::result::Result<(), (String, &'static str)>
     let version = version(conn)?;
     if version < SCHEMA_VERSION {
         // Each ALTER runs once: only on a base older than its version.
-        let mut steps = format!("BEGIN; {SCHEMA} {PAGES_SCHEMA}");
+        let mut steps = format!("{SCHEMA} {PAGES_SCHEMA}");
         if version < 3 {
             steps.push_str(ANSWER_PROVENANCE_SCHEMA);
         }
         if version < 4 {
             steps.push_str(CLOSURES_SCHEMA);
         }
-        steps.push_str(REOPENING_SCHEMA);
-        steps.push_str(&format!("PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"));
-        conn.execute_batch(&steps).map_err(failed)?;
+        if version < 5 {
+            steps.push_str(REOPENING_SCHEMA);
+        }
+        let migrate = || {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(&steps)?;
+            move_pages(&tx)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()
+        };
+        migrate().map_err(failed)?;
     }
     Ok(())
+}
+
+/// Schema 6: the stored pages call the addresses of contract v7.
+fn move_pages(conn: &Connection) -> rusqlite::Result<()> {
+    let rows: Vec<i64> = conn
+        .prepare("SELECT rowid FROM questions WHERE page IS NOT NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut read = conn.prepare("SELECT page FROM questions WHERE rowid = ?1")?;
+    let mut write = conn.prepare("UPDATE questions SET page = ?2 WHERE rowid = ?1")?;
+    for row in rows {
+        let page: String = read.query_row([row], |r| r.get(0))?;
+        let moved = with_new_addresses(&page);
+        if moved != page {
+            write.execute(params![row, moved])?;
+        }
+    }
+    Ok(())
+}
+
+/// A page made before contract v7, its scripts calling `/forms/…` instead of
+/// `/questions/…`, written as text or as a regular expression. What the page
+/// says outside its scripts stays, and so does the address of another site,
+/// such as `https://stackoverflow.com/questions/1`.
+fn with_new_addresses(page: &str) -> String {
+    // Lowering ASCII keeps every length: both are cut at the same places.
+    let lower = page.to_ascii_lowercase();
+    let (mut rest, mut lower) = (page, lower.as_str());
+    let mut out = String::with_capacity(page.len());
+    while !rest.is_empty() {
+        for (next, in_script) in [("<script", false), ("</script", true)] {
+            let at = lower.find(next).unwrap_or(lower.len());
+            let (part, after) = rest.split_at(at);
+            if in_script {
+                let part = move_address(part, "/questions/", "/forms/");
+                out.push_str(&move_address(&part, r"\/questions\/", r"\/forms\/"));
+            } else {
+                out.push_str(part);
+            }
+            (rest, lower) = (after, lower.split_at(at).1);
+        }
+    }
+    out
+}
+
+/// `text` with `old` replaced by `new`, except after a host or a folder.
+fn move_address(text: &str, old: &str, new: &str) -> String {
+    let mut parts = text.split(old);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let inside = out.ends_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
+        out.push_str(if inside { old } else { new });
+        out.push_str(part);
+    }
+    out
 }
 
 /// The lock file beside the base, locked for the life of the process.

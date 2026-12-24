@@ -74,7 +74,7 @@ impl AnswerProvenance {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AccountToken => "account_token",
-            Self::QuestionKey => "question_key",
+            Self::QuestionKey => "form_key",
             Self::Unknown => "unknown",
         }
     }
@@ -234,7 +234,7 @@ pub const MAX_COMMENT_BYTES: usize = 64 << 10;
 pub const MAX_REFERENCES: usize = 1000;
 
 /// The deepest nesting of arrays and objects in an answer or a schema. A
-/// client reading `GET /questions` parses a few levels more around it, and
+/// client reading `GET /forms` parses a few levels more around it, and
 /// common parsers stop at 128: half leaves room.
 pub const MAX_JSON_DEPTH: usize = 64;
 
@@ -940,7 +940,7 @@ mod tests {
     fn a_provenance_keeps_its_contract_name() {
         for (provenance, name) in [
             (AnswerProvenance::AccountToken, "account_token"),
-            (AnswerProvenance::QuestionKey, "question_key"),
+            (AnswerProvenance::QuestionKey, "form_key"),
             (AnswerProvenance::Unknown, "unknown"),
         ] {
             assert_eq!(provenance.as_str(), name);
@@ -1521,7 +1521,7 @@ mod tests {
                 (name, Some(p))
             );
         }
-        assert_eq!(ClosureProvenance::parse("question_key"), None);
+        assert_eq!(ClosureProvenance::parse("form_key"), None);
         for (r, name) in [
             (Relation::SupersededBy, "superseded_by"),
             (Relation::Supersedes, "supersedes"),

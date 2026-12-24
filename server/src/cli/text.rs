@@ -584,7 +584,7 @@ two\u{7f}"
     fn show_lays_out_fields_answers_and_page() {
         let text = show(
             &question(sample()),
-            Some("http://h/questions/logo-color/page?key=k".into()),
+            Some("http://h/forms/logo-color/page?key=k".into()),
             &TimeZone::UTC,
         );
         assert_eq!(
@@ -604,7 +604,7 @@ Answers (2)
   2  2026-11-03 22:40  invalid: /color "pink" is not one of ["blue","red","green"]
      {"color": "pink"}
 
-Page: http://h/questions/logo-color/page?key=k"#
+Page: http://h/forms/logo-color/page?key=k"#
         );
     }
 
