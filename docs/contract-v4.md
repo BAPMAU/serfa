@@ -29,8 +29,15 @@ its body appears later. The error advises moving scripts and styles into
 separate files. This bounds the blank-page check; it does not validate the
 rest of a large entry point. Pages up to 1 MiB retain the full-file check.
 The check, here and on `PUT /questions/{id}/page`, stops at the first
-confirmed body content. A page it cannot judge within 2 seconds or
-524,288 parsed nodes is accepted: it was not shown to be blank.
+confirmed body content. A page it cannot judge within 524,288 parsed nodes
+or 33,554,432 units of parsing work is accepted: it was not shown to be
+blank. For each token, one unit is an element the parser holds open or may
+reopen, or an attribute of it; 64 comparisons between the attributes of one
+tag also count as one. An ordinary page stays far below: only thousands of
+nested elements, or tens of thousands of attributes in one tag, reach that
+bound before any body content. Both bounds depend on the page alone, so a
+page gets the same verdict on a busy machine. As a safety net, an analysis
+that still runs after 30 seconds stops, and the page is accepted.
 Serfa accepts only regular files and ignores directory entries. Each file
 path must be unique, relative, encoded in UTF-8, and at most 256 bytes.
 Empty segments, `.`, `..`, backslashes, and control characters are
