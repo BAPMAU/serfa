@@ -44,18 +44,18 @@ impl Server {
         self.http.request(method, url).header("Host", host)
     }
 
-    /// The same, with the token.
-    fn account(&self, method: Method, host: &str, path: &str) -> RequestBuilder {
+    /// The same from the owner of this serfa, with the token.
+    fn owner(&self, method: Method, host: &str, path: &str) -> RequestBuilder {
         self.anon(method, host, path).bearer_auth(&self.token)
     }
 
     /// The form `id` with a page, made from this machine; the page link.
     async fn form(&self, id: &str) -> String {
         let body = json!({"id": id, "schema": {"type": "object"}}).to_string();
-        let made = self.account(Method::POST, &self.addr, "/forms").body(body);
+        let made = self.owner(Method::POST, &self.addr, "/forms").body(body);
         assert_eq!(made.send().await.unwrap().status(), 201);
         let put = self
-            .account(Method::PUT, &self.addr, &format!("/forms/{id}/page"))
+            .owner(Method::PUT, &self.addr, &format!("/forms/{id}/page"))
             .body("<p>Form</p>");
         url(put.send().await.unwrap()).await
     }
@@ -70,7 +70,7 @@ impl Server {
         tar.append_data(&mut header, "index.html", &html[..])
             .unwrap();
         let put = self
-            .account(Method::PUT, &self.addr, &format!("/pages/{id}"))
+            .owner(Method::PUT, &self.addr, &format!("/pages/{id}"))
             .header("Content-Type", "application/x-tar")
             .body(tar.into_inner().unwrap());
         url(put.send().await.unwrap()).await
@@ -108,7 +108,7 @@ async fn every_link_starts_with_the_public_address() {
     path(&form);
     path(&page);
     for (route, field, link) in [("/forms", "page_url", &form), ("/pages", "url", &page)] {
-        let res = srv.account(Method::GET, &srv.addr, route).send().await;
+        let res = srv.owner(Method::GET, &srv.addr, route).send().await;
         let body: Value = res.unwrap().json().await.unwrap();
         assert_eq!(body[0][field], **link, "{body}");
     }
@@ -180,8 +180,8 @@ async fn a_host_close_to_the_public_one_is_refused() {
     srv.form("q").await;
     let routes = |host: &str| {
         [
-            srv.account(Method::GET, host, "/forms"),
-            srv.account(Method::POST, host, "/forms/q/answers")
+            srv.owner(Method::GET, host, "/forms"),
+            srv.owner(Method::POST, host, "/forms/q/answers")
                 .body(r#"{"comment":"x"}"#),
             srv.anon(Method::GET, host, "/"),
         ]
@@ -226,7 +226,7 @@ async fn a_host_close_to_the_public_one_is_refused() {
             assert!(status.is_success(), "{host}: {status}");
         }
     }
-    let twice = srv.account(Method::GET, HOST, "/forms");
+    let twice = srv.owner(Method::GET, HOST, "/forms");
     let twice = twice.header("Host", HOST).send().await.unwrap();
     assert_eq!(twice.status(), 403);
 }
@@ -241,7 +241,7 @@ async fn a_write_from_another_origin_is_refused() {
     let local = format!("http://{}", srv.addr);
     let write = async |host: &str, origin: &str| {
         let post = srv
-            .account(Method::POST, host, "/forms/q/answers")
+            .owner(Method::POST, host, "/forms/q/answers")
             .header("Origin", origin)
             .body(r#"{"comment":"x"}"#);
         post.send().await.unwrap().status().as_u16()
@@ -284,10 +284,10 @@ async fn the_headers_of_a_proxy_open_nothing() {
             .header("Tailscale-User-Name", "Me")
     };
     // Not another `Host`.
-    let req = proxied(srv.account(Method::GET, "evil.example", "/forms"));
+    let req = proxied(srv.owner(Method::GET, "evil.example", "/forms"));
     assert_eq!(req.send().await.unwrap().status(), 403);
     // Not another `Origin`.
-    let req = proxied(srv.account(Method::POST, &srv.addr, "/forms/q/answers"))
+    let req = proxied(srv.owner(Method::POST, &srv.addr, "/forms/q/answers"))
         .header("Origin", ORIGIN)
         .body(r#"{"comment":"x"}"#);
     assert_eq!(req.send().await.unwrap().status(), 403);
@@ -311,7 +311,7 @@ async fn without_a_public_address_nothing_changes() {
     let srv = start(&dir.path().join("serfa.db"), None).await;
     let link = srv.form("q").await;
     assert!(link.starts_with(&format!("http://{}/", srv.addr)), "{link}");
-    let req = srv.account(Method::GET, HOST, "/forms");
+    let req = srv.owner(Method::GET, HOST, "/forms");
     assert_eq!(req.send().await.unwrap().status(), 403);
     let proof = format!("/proof?challenge={}", "ab".repeat(32));
     let res = srv.anon(Method::GET, &srv.addr, &proof).send().await;
