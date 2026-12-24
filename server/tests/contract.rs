@@ -1470,7 +1470,7 @@ async fn storage() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 
     // A second serfa on the same base starts degraded.
     let second = start(&db).await;
@@ -2046,7 +2046,7 @@ async fn dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 
     // A copy edited by hand, as the cleanup of docs/cli.md does with
     // sqlite3, whose foreign keys are off by default.
@@ -2302,7 +2302,7 @@ async fn dump_and_restore() {
         for sql in ddl {
             to.execute_batch(&sql).unwrap();
         }
-        to.execute_batch("PRAGMA user_version = 5;").unwrap();
+        to.execute_batch("PRAGMA user_version = 6;").unwrap();
     }
     let res = restore(std::fs::read(&utf16).unwrap()).await.unwrap();
     assert_eq!(res.status(), 400);
@@ -2387,7 +2387,6 @@ async fn the_addresses_before_v7_are_gone() {
         (Method::POST, "/questions/q/answers"),
         (Method::POST, "/questions/q/links"),
         (Method::PUT, "/questions/q/page"),
-        (Method::GET, "/questions/q/page"),
         (Method::GET, "/questions/q/events"),
     ] {
         let url = format!("{}{path}", srv.url);
@@ -2400,10 +2399,94 @@ async fn the_addresses_before_v7_are_gone() {
         let answered = code(srv.http.request(method.clone(), &url)).await;
         assert_eq!(answered, (404, "route_not_found".into()), "{method} {path}");
         let key = serfa::token::question_key(&srv.token, "q");
-        let old_link = format!("{url}?key={key}");
-        let answered = code(srv.anon.request(method, old_link)).await;
+        let answered = code(srv.anon.request(method, format!("{url}?key={key}"))).await;
         assert_eq!(answered, (401, "unauthorized".into()), "{path}");
     }
+}
+
+/// A page link made before contract v7 leads to the new one, which still
+/// checks its key: the redirect opens nothing by itself.
+#[tokio::test]
+async fn a_page_link_made_before_v7_leads_to_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let id = "q.1";
+    create(&srv, id).await;
+    let path = "q.1/page";
+    let key = serfa::token::question_key(&srv.token, id);
+    let still = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (query, status) in [
+        (format!("?key={key}"), 200),
+        ("?key=wrong".into(), 401),
+        (String::new(), 401),
+    ] {
+        let old = format!("{}/questions/{path}{query}", srv.url);
+        let res = still.get(&old).send().await.unwrap();
+        assert_eq!(res.status(), 307, "{old}");
+        assert_eq!(
+            res.headers()["location"],
+            format!("/forms/{path}{query}").as_str()
+        );
+        let followed = srv.anon.get(&old).send().await.unwrap();
+        assert_eq!(followed.status(), status, "{old}");
+        assert_eq!(followed.headers().contains_key("set-cookie"), status == 200);
+    }
+}
+
+/// A page stored before contract v7 calls the new addresses once its base is
+/// opened, or its copy restored. Only its scripts change.
+#[tokio::test]
+async fn a_page_made_before_v7_calls_the_new_addresses() {
+    let old = r#"<!doctype html><p>POST /questions/{id}/answers</p>
+<SCRIPT>const id = location.pathname.match(/^\/questions\/(.+)\/page$/)[1];
+fetch(`/questions/${id}/answers`); fetch(`${base}/questions/${id}`);
+const elsewhere = ["https://stackoverflow.com/questions/1", "docs/questions/", "https:\/\/a.b\/questions\/2"];
+</SCRIPT><p>İ /questions/ é</p><script>"/questions/" // never closed"#;
+    let new = r#"<!doctype html><p>POST /questions/{id}/answers</p>
+<SCRIPT>const id = location.pathname.match(/^\/forms\/(.+)\/page$/)[1];
+fetch(`/forms/${id}/answers`); fetch(`${base}/forms/${id}`);
+const elsewhere = ["https://stackoverflow.com/questions/1", "docs/questions/", "https:\/\/a.b\/questions\/2"];
+</SCRIPT><p>İ /questions/ é</p><script>"/forms/" // never closed"#;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("serfa.db");
+    drop(serfa::sqlite::SqliteStore::open(&base).unwrap());
+    let sql = rusqlite::Connection::open(&base).unwrap();
+    let insert = "INSERT INTO questions (id, schema, created_at, page) VALUES (?1, '{}', '2026-12-20T10:00:00Z', ?2)";
+    sql.execute(insert, ["old", old]).unwrap();
+    sql.execute(insert, rusqlite::params!["none", None::<String>])
+        .unwrap();
+    sql.execute_batch("PRAGMA user_version = 5; PRAGMA journal_mode = DELETE;")
+        .unwrap();
+    drop(sql);
+    let copy = std::fs::read(&base).unwrap();
+    let page = async |srv: &Server| {
+        let res = srv.http.get(format!("{}/forms/old/page", srv.url)).send();
+        res.await.unwrap().text().await.unwrap()
+    };
+
+    let opened = start(&base).await;
+    assert_eq!(page(&opened).await, new);
+
+    let other = dir.path().join("other").join("serfa.db");
+    let restored = start(&other).await;
+    let restore = format!("{}/admin/restore", restored.url);
+    let res = restored.http.post(restore).body(copy).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(page(&restored).await, new);
+
+    // A page sent since then is kept as it is when the base opens again.
+    let put = format!("{}/forms/old/page", restored.url);
+    let res = restored.http.put(put).body(old).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let dump = format!("{}/admin/dump", restored.url);
+    let res = restored.http.get(dump).send().await.unwrap();
+    let sent = res.bytes().await.unwrap();
+    let last = dir.path().join("last.db");
+    std::fs::write(&last, sent).unwrap();
+    assert_eq!(page(&start(&last).await).await, old);
 }
 
 /// The log gives a degraded serfa's cause under the request id the client
@@ -2603,12 +2686,12 @@ fn a_restore_names_a_newer_serfa() {
             Ok(_) => panic!("{sql}: restored"),
         }
     };
-    let newer = "made by a newer serfa (schema 6, this one knows 5); upgrade serfa";
+    let newer = "made by a newer serfa (schema 7, this one knows 6); upgrade serfa";
     for sql in [
-        "PRAGMA user_version = 6;",
-        "CREATE TABLE tags (x TEXT); PRAGMA user_version = 6;",
-        "ALTER TABLE questions ADD COLUMN tag TEXT; PRAGMA user_version = 6;",
-        "DROP TABLE supersedes; PRAGMA user_version = 6;",
+        "PRAGMA user_version = 7;",
+        "CREATE TABLE tags (x TEXT); PRAGMA user_version = 7;",
+        "ALTER TABLE questions ADD COLUMN tag TEXT; PRAGMA user_version = 7;",
+        "DROP TABLE supersedes; PRAGMA user_version = 7;",
     ] {
         assert_eq!(refused(&dump, sql), newer, "{sql}");
     }
@@ -4981,7 +5064,7 @@ async fn closures_survive_migration_dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5, "migrated at its opening");
+    assert_eq!(version, 6, "migrated at its opening");
     let res = srv
         .http
         .post(format!("{}/closures", srv.url))
@@ -5041,7 +5124,7 @@ async fn closures_survive_migration_dump_and_restore() {
     assert_eq!(restore(copy.clone()).await.status(), 200);
     assert_eq!(read(&other).await, before);
     // A copy of schema 3 restores as it was, nothing closed; then the
-    // copy of schema 5 again.
+    // latest copy again.
     assert_eq!(restore(v3_copy).await.status(), 200);
     let older = read(&other).await;
     assert!(

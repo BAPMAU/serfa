@@ -25,29 +25,41 @@ The other routes, keys, and codes had no such name: they do not change.
 
 ## What was made before v7
 
-- **Page links.** The old addresses are gone. A link under `/questions/`
-  answers `401 unauthorized` in a browser, and `404 route_not_found` to a
-  client that sends the token.
-- **Pages.** A page stored before v7 calls the old addresses. Opened through
-  its new link, it no longer reads its form nor saves an answer. For a form
-  that still waits for an answer, send its page again with `serfa upload`,
-  written for the new addresses.
-- **Answers.** They all stay, and `serfa show` reads them. Those sent from a
-  page show `form_key`.
-- **Copies.** `serfa restore` reads a copy made by an earlier `serfa dump`.
+It moves to the new names when the updated serfa first opens the database.
+
+- **Pages.** In the scripts of each form's page, `/questions/` becomes
+  `/forms/`: the page reads its form and saves answers as before. The text
+  outside the scripts stays, and so do the addresses of other sites. A page
+  that builds the address in another way is not recognized: send it again with
+  `serfa upload`. The same goes for a page already open in a browser during the
+  update: open it again from its link or the inbox.
+- **Page links.** `GET /questions/{id}/page?key=…` redirects (`307`) to
+  `/forms/{id}/page?key=…`, which checks the key. A link lives in
+  conversations and emails, where serfa cannot rewrite it, so this redirect
+  stays.
+- **The other old addresses** are gone: `404 route_not_found` to a client that
+  sends the token, `401 unauthorized` otherwise.
+- **Answers.** Those sent from a page show `form_key`.
+- **Copies.** `serfa restore` reads a copy made by an earlier `serfa dump`, and
+  moves its pages in the same way.
 - **A serfa not restarted.** After an update, a command tells you to restart
   the serfa that still runs with the old routes.
+
+The database moves to schema 6, in one transaction. An earlier serfa refuses it,
+as after any schema change: to go back, keep a copy made with `serfa dump`
+before the update.
 
 ## What keeps its name
 
 The database keeps its tables and columns, such as `questions` and
-`question_id`, and the value `question_key`: nothing migrates. They show only
-in the file of `serfa dump`, opened with `sqlite3`.
+`question_id`, and the value `question_key`. They show only in the file of
+`serfa dump`, opened with `sqlite3`.
 
 ## Decisions (24 December 2026)
 
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | Addresses, keys, and codes | All say `form` | Keeping `question` there, explained in the glossary: every client would have lived with two words for one thing. |
-| Links and pages made before | They break | |
-| Database | Unchanged | Renaming the tables: a migration, and copies that no longer restore, for names no client reads. |
+| Pages made before | Rewritten once, in the database | Letting them break: their forms could no longer be read or answered. Keeping the old routes for them: two addresses for each form, with no end date. |
+| Links made before | Redirected | Letting them break, though they are the one thing serfa cannot rewrite. |
+| Tables and columns | Unchanged | Renaming them too: a rewrite of the whole schema for names no client reads. |

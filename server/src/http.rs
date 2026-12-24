@@ -65,6 +65,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/forms/{id}/page", get(page).put(set_page))
         .route("/forms/{id}/events", get(events))
+        .route("/questions/{id}/page", get(old_link).fallback(no_route))
         .route("/pages", get(crate::pages::list))
         .route(
             "/pages/",
@@ -539,6 +540,14 @@ async fn page(
     }
 }
 
+/// A page link made before contract v7 lives where serfa cannot rewrite it:
+/// a conversation, an email. It leads to the new one, which checks its key.
+async fn old_link(uri: axum::http::Uri) -> axum::response::Redirect {
+    let target = uri.path_and_query().map_or("", |p| p.as_str());
+    let rest = target.strip_prefix("/questions").unwrap_or_default();
+    axum::response::Redirect::temporary(&format!("/forms{rest}"))
+}
+
 #[derive(Deserialize)]
 struct After {
     #[serde(default)]
@@ -840,10 +849,12 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 /// sends the dashboard key as `Authorization: Bearer`, which opens
 /// `GET /forms`, `POST /closures` and `POST /reopenings` only.
 /// `GET /proof` opens without anything too: a client calls it before it sends the token.
+/// So does a page link made before contract v7: it only redirects.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method(), req.uri().path());
     if method == Method::GET && (path == "/" || path == "/proof")
         || matches!(*method, Method::GET | Method::HEAD) && path.starts_with("/p/")
+        || method == Method::GET && is_old_link(path)
     {
         return next.run(req).await;
     }
@@ -907,6 +918,13 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
         req.extensions_mut().insert(provenance);
     }
     next.run(req).await
+}
+
+/// `/questions/{id}/page`: [`old_link`] redirects it, whoever asks.
+fn is_old_link(path: &str) -> bool {
+    path.strip_prefix("/questions/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(id, route)| !id.is_empty() && route == "page")
 }
 
 /// For the routes a page uses (`GET /forms/{id}`, `GET …/page`,
