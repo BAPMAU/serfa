@@ -49,6 +49,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo build --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # Its own workspace, which compiles server/src/schema.rs and bounds.rs.
+      - run: cargo check --locked --manifest-path tools/verdicts/Cargo.toml
 
   # The code under cfg(target_os = "macos") only compiles here.
   macos:

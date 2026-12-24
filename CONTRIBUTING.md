@@ -56,6 +56,7 @@ git ls-files -z | xargs -0 -I{} find {} -size +512k | awk '{ print } END { exit 
 cargo fmt --check
 cargo build --locked
 cargo clippy --all-targets --locked -- -D warnings
+cargo check --locked --manifest-path tools/verdicts/Cargo.toml
 ```
 
 The `macos` job runs the commands below on macOS arm64, the only runner
@@ -191,7 +192,8 @@ meta-schema URL for 2019-09, draft-07, draft-06, and draft-04. It does this
 regardless of the case's `compatibility` because a form can use any
 supported draft. The output shows each change to schema acceptance or
 answer validation with the draft, file, and description. The comparison
-tool uses a separate workspace outside the standard CI build.
+tool uses a separate workspace. The `rust` job checks that both sides
+compile, but does not run the comparison.
 
 1. In `old/Cargo.toml`, pin the exact `jsonschema` and `referencing` versions
    from the `main` lockfile. In `new/Cargo.toml`, set the candidate versions.
