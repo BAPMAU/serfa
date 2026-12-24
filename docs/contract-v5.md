@@ -81,7 +81,7 @@ questions. MCP has no tool for it.
   them. A client that walks links keeps track of the questions it has
   seen.
 
-## Question view
+## Form view
 
 V5 adds three fields to the question, in MCP, HTTP, and the CLI's
 `--json`. Each is absent when it would say nothing.
