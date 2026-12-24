@@ -31,7 +31,7 @@ messages, and the underlying cause stay in the log under that ID.
 
 - **HTTP.** The status is listed in the table, and the body is the error
   object with `Content-Type: application/json`. A `401` also sends
-  `WWW-Authenticate: Bearer`.
+  `WWW-Authenticate: Bearer`, and a `429` sends `Retry-After`.
 - **Skill pages.** `page.html` and `briefing.html` show the message and
   each detail as `path: message`. For an internal error, they also show
   the `request_id`.
@@ -60,10 +60,11 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `form_exists` | 409 | 5 | The ID is already in use. Questions are immutable. |
 | `form_closed` | 409 | 5 | The question to close or supersede is closed already ([contract v5](contract-v5.md#closure)). |
 | `form_open` | 409 | 5 | The question to reopen is open already ([contract v5](contract-v5.md#reopening)). |
+| `form_full` | 409 | 5 | The form keeps as many answers from its link as it can, in number or in size ([contract v8](contract-v8.md)). The account token still answers it. |
 | `payload_too_large` | 413 | 4 | Body or page exceeds the size limit |
 | `schema_invalid` | 422 | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
 | `answer_empty` | 422 | 4 | Missing both `answer` and `comment` |
-| `rate_limited` | 429 | 6 | Reserved. Serfa currently enforces no rate limit (#17). |
+| `rate_limited` | 429 | 6 | The form took 30 answers from its link within a minute ([contract v8](contract-v8.md)). `Retry-After` gives the seconds to wait. |
 | `internal` | 500 | 1 | Serfa failed. See the log for the cause. |
 | `storage_unavailable` | 503 | 6 | Database busy or disk full. Retry later. If an unreadable database or token caused degraded mode on startup, fix the cause in the log and restart Serfa. |
 | `usage` | — | 2 | CLI only. Invalid command, option, or argument. |
@@ -103,8 +104,9 @@ the CLI's exhaustive match.
 
 ## Codes currently returned
 
-Serfa returns all the codes in the table except `rate_limited`, which
-is reserved for quotas in #17.
+Serfa returns all the codes in the table. `form_full` and `rate_limited`
+answer only what comes from a form's link: the CLI sends the account token,
+and never gets them.
 
 ## Decisions (5 November 2026)
 

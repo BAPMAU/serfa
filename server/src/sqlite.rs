@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serfa_core::{
-    Answer, AnswerProvenance, Closure, ClosureProvenance, Error, Json, Link, Links, Question,
-    Reason, Relation, Result, SchemaError, State, Store, Timestamp,
+    Answer, AnswerProvenance, Closure, ClosureProvenance, Error, Json, LINK_RATE, Link, LinkUse,
+    Links, Question, Reason, Relation, Result, SchemaError, State, Store, Timestamp,
 };
 
 use crate::SERVICE;
@@ -346,6 +346,44 @@ impl SqliteStore {
         rows.collect::<rusqlite::Result<_>>().map_err(db)
     }
 
+    /// What `id` keeps from its link, for an answer sent `at`. Read from the
+    /// answers themselves: a base that was already over a limit, or restored,
+    /// needs no counter brought up to date. An `unknown` answer is not
+    /// counted: nothing says it came from the link.
+    fn link_use(conn: &Connection, id: &str, at: &Timestamp) -> Result<LinkUse> {
+        let (answers, bytes) = conn
+            .prepare_cached(
+                "SELECT count(*), coalesce(sum(
+                     coalesce(octet_length(answer), 0) + octet_length(comment) + octet_length(errors)
+                 ), 0) FROM answers WHERE question_id = ?1 AND provenance = ?2",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row([id, STORED_FORM_KEY], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })
+            })
+            .map_err(db)?;
+        let burst: Option<String> = conn
+            .prepare_cached(
+                "SELECT created_at FROM answers WHERE question_id = ?1 AND provenance = ?2
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?3 - 1",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row(params![id, STORED_FORM_KEY, LINK_RATE as i64], |r| r.get(0))
+                    .optional()
+            })
+            .map_err(db)?;
+        let burst_age_ms = match burst {
+            Some(burst) => Some(age_ms(&burst, &at.0).map_err(Error::Store)?),
+            None => None,
+        };
+        Ok(LinkUse {
+            answers: answers.unsigned_abs(),
+            bytes: bytes.unsigned_abs(),
+            burst_age_ms,
+        })
+    }
+
     fn exists(conn: &Connection, id: &str) -> Result<bool> {
         conn.query_row("SELECT 1 FROM questions WHERE id = ?1", [id], |_| Ok(()))
             .optional()
@@ -557,6 +595,14 @@ impl Store for SqliteStore {
         if !Self::exists(&conn, id)? {
             return Err(Error::NotFound);
         }
+        let errors = encode_errors(&a.errors);
+        if a.provenance == AnswerProvenance::QuestionKey {
+            // The connection stays locked until the insert: answers sent at
+            // once are counted one after the other.
+            let value = a.answer.as_ref().map_or(0, |j| j.0.len());
+            let bytes = [value, a.comment.len(), errors.len()].iter().sum::<usize>();
+            Self::link_use(&conn, id, &a.created_at)?.admit(bytes as u64)?;
+        }
         conn.execute(
             "INSERT INTO answers (question_id, answer, comment, valid, errors, created_at, provenance)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -565,7 +611,7 @@ impl Store for SqliteStore {
                 a.answer.as_ref().map(|j| &j.0),
                 a.comment,
                 a.valid,
-                encode_errors(&a.errors),
+                errors,
                 a.created_at.0,
                 match a.provenance {
                     AnswerProvenance::QuestionKey => STORED_FORM_KEY,
@@ -1212,6 +1258,16 @@ fn instant(at: &str) -> std::result::Result<(), String> {
         .map_err(|_| format!("{at:?} is not an RFC 3339 instant"))
 }
 
+/// How long after `earlier` the instant `later` comes, in milliseconds.
+fn age_ms(earlier: &str, later: &str) -> std::result::Result<i64, String> {
+    let ms = |at: &str| {
+        at.parse::<jiff::Timestamp>()
+            .map(jiff::Timestamp::as_millisecond)
+            .map_err(|_| format!("{at:?} is not an RFC 3339 instant"))
+    };
+    Ok(ms(later)?.saturating_sub(ms(earlier)?))
+}
+
 fn counts(conn: &Connection) -> rusqlite::Result<Counts> {
     conn.query_row(
         "SELECT (SELECT count(*) FROM questions), (SELECT count(*) FROM answers),
@@ -1683,6 +1739,79 @@ mod tests {
             store.append_answer("missing", &answer),
             Err(Error::NotFound)
         ));
+    }
+
+    fn an_answer(provenance: AnswerProvenance, comment: String, at: &str) -> Answer {
+        Answer {
+            answer: None,
+            comment,
+            valid: true,
+            errors: Vec::new(),
+            created_at: Timestamp(at.into()),
+            provenance,
+        }
+    }
+
+    /// The size a link may fill counts what each of its answers takes in the
+    /// base: value, comment and schema errors, in bytes. The answer that
+    /// reaches the limit passes, one more byte does not; what came another
+    /// way does not count.
+    #[test]
+    fn a_link_fills_its_bytes_and_no_more() {
+        use AnswerProvenance::{AccountToken, QuestionKey, Unknown};
+        let (_dir, store) = a_store();
+        let max = serfa_core::MAX_LINK_BYTES as usize;
+        let at = "2026-11-29T10:01:00Z";
+        // Not counted: more than the limit by the token, and of unknown origin.
+        for other in [AccountToken, Unknown] {
+            let big = an_answer(other, "x".repeat(max + 1), at);
+            store.append_answer("q", &big).unwrap();
+        }
+        let flagged = Answer {
+            // Two bytes each: characters are not what fills a disk.
+            answer: Some(Json("\"éé\"".into())),
+            valid: false,
+            errors: vec![SchemaError {
+                path: "/a".into(),
+                message: "no".into(),
+            }],
+            ..an_answer(QuestionKey, "é".into(), at)
+        };
+        store.append_answer("q", &flagged).unwrap();
+        let taken = 6 + 2 + r#"[{"path":"/a","message":"no"}]"#.len();
+        // An answer without a flaw keeps an empty list: two bytes.
+        let room = max - taken - 2;
+        let send = |n: usize| store.append_answer("q", &an_answer(QuestionKey, "x".repeat(n), at));
+        assert_eq!(send(room + 1), Err(Error::TooManyBytes));
+        assert_eq!(send(room), Ok(()));
+        assert_eq!(send(1), Err(Error::TooManyBytes));
+        let token = an_answer(AccountToken, "still open".into(), at);
+        assert_eq!(store.append_answer("q", &token), Ok(()));
+    }
+
+    /// The minute slides: the 31st answer waits until the first of the last
+    /// thirty is a minute old, to the millisecond, and a refusal does not
+    /// push it back. A clock set back does not lock the form.
+    #[test]
+    fn a_link_sends_thirty_answers_a_minute() {
+        use AnswerProvenance::{AccountToken, QuestionKey, Unknown};
+        let (_dir, store) = a_store();
+        let send = |from, at: &str| store.append_answer("q", &an_answer(from, "x".into(), at));
+        for second in 0..30 {
+            let at = format!("2026-11-29T10:00:{second:02}.5Z");
+            assert_eq!(send(QuestionKey, &at), Ok(()), "{at}");
+            for other in [AccountToken, Unknown] {
+                assert_eq!(send(other, &at), Ok(()), "{at}");
+            }
+        }
+        let too_fast = |retry_after| Err(Error::TooFast { retry_after });
+        assert_eq!(send(QuestionKey, "2026-11-29T10:00:30Z"), too_fast(31));
+        assert_eq!(send(QuestionKey, "2026-11-29T10:01:00.499Z"), too_fast(1));
+        assert_eq!(send(QuestionKey, "2026-11-29T10:01:00.5Z"), Ok(()));
+        // The second of the thirty is now the one to wait for.
+        assert_eq!(send(QuestionKey, "2026-11-29T10:01:00.6Z"), too_fast(1));
+        assert_eq!(send(AccountToken, "2026-11-29T10:01:00.6Z"), Ok(()));
+        assert_eq!(send(QuestionKey, "2026-11-29T08:00:00Z"), Ok(()));
     }
 
     /// A restore ends, and leaves its `.bak`. Bounded:
