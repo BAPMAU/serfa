@@ -2,17 +2,15 @@
 
 ## Supported versions
 
-Until the first stable release, security fixes go to `main`. Use the latest
-build of `main` through Homebrew `--HEAD` or build it from source. Security
-fixes cover the current Rust build.
+Security fixes land on `main` and ship in the next
+[release](https://github.com/BAPMAU/serfa/releases). Earlier releases do not
+receive them: [update](README.md#update) to the latest one.
 
 ## Report a vulnerability privately
 
-Open the [repository security advisories](https://github.com/BAPMAU/serfa/security/advisories)
-and choose **Report a vulnerability**. If the button is unavailable, contact
-the maintainer through a private channel you already use. Keep the details
-confidential until disclosure is coordinated. Use the private channel for the
-report and any follow-up.
+Open a [private report](https://github.com/BAPMAU/serfa/security/advisories/new)
+on GitHub. Only you and the maintainers can read it. Use it for any follow-up,
+and keep the details confidential until disclosure is coordinated.
 
 Include the version from `serfa --version`, the commit if known, your operating
 system, the relevant browser version, basic reproduction steps
@@ -32,9 +30,9 @@ port, and prefer an explicit loopback IP address to `localhost`.
 
 | Surface | Access and precautions |
 | --- | --- |
-| Links with keys | A question link grants access to that question, its answers, and the ability to reply. A dashboard link grants access to the question list and its links, and lets its holder close and reopen questions. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
-| Question pages | Their JavaScript shares Serfa's origin. It can act on questions already opened in that browser. If the dashboard has been opened in that browser, it can read every question and close or reopen any of them with the dashboard key. Upload pages from sources you trust. |
-| Standalone HTML pages | The browser runs them in a sandbox with an opaque origin, isolated from question pages and the dashboard. They can still load external content and send data to it. |
+| Links with keys | A form link grants access to that form, its answers, and the ability to reply. A dashboard link grants access to the form list and its links, and lets its holder close and reopen forms. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
+| Form pages | Their JavaScript shares Serfa's origin. It can act on forms already opened in that browser. If the dashboard has been opened in that browser, it can read every form and close or reopen any of them with the dashboard key. Upload pages from sources you trust. |
+| Standalone HTML pages | The browser runs them in a sandbox with an opaque origin, isolated from form pages and the dashboard. They can still load external content and send data to it. |
 
 See the [server proof in contract v3](docs/contract-v3.md#server-proof-17) and
 the threat models in [contract v4](docs/contract-v4.md#threat-model) and

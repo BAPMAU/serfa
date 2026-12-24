@@ -7,7 +7,7 @@ updates:
       interval: weekly
     groups:
       # referencing gives server/src/schema.rs the meta-schemas jsonschema
-      # embeds: both move together (CONTRIBUTING.md, « Monter jsonschema »).
+      # embeds: both move together (CONTRIBUTING.md, "Upgrade jsonschema").
       jsonschema:
         patterns:
           - jsonschema

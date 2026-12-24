@@ -235,7 +235,7 @@ The dashboard key also opens `POST /closures`, with the provenance
 `dashboard_key`, and `POST /reopenings`. It still opens nothing else but
 `GET /questions`. The dashboard uses it to archive the questions picked in
 its list, several at once with one comment, and to reopen one; see
-[Archiving questions](dashboard.md#archiving-questions) and the
+[Archiving questions](dashboard.md#archiving-forms) and the
 [dashboard key](dashboard.md#dashboard-key).
 
 ## Storage

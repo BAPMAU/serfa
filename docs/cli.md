@@ -1,6 +1,6 @@
 # Serfa CLI reference
 
-Use the `serfa` command to create questions, read and stream answers, publish
+Use the `serfa` command to create forms, read and stream answers, publish
 HTML pages, and back up the local database. The CLI works with the running
 Serfa server and is the way in for scripts and agents. For a first walkthrough, see the
 [quick start](https://github.com/BAPMAU/serfa/blob/main/README.md#quick-start).
@@ -105,15 +105,15 @@ serfa --help | --version
 | Command | Purpose | Route | Success |
 |---|---|---|---|
 | `serve [--addr] [--data]` | Start the server | | Runs until `SIGTERM` |
-| `list` | List questions | `GET /forms` (all pages) | `0` |
-| `show <id>` | Show a question, its schema, and its answers | `GET /forms/{id}` | `0` |
+| `list` | List forms | `GET /forms` (all pages) | `0` |
+| `show <id>` | Show a form, its schema, and its answers | `GET /forms/{id}` | `0` |
 | `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /forms/{id}/answers` | `0`, even when stored with `valid: false` |
-| `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a question and optionally upload its page | `POST /forms`, then `PUT /forms/{id}/page` | `0` |
-| `upload <id> <page.html>` | Set or replace the page of a question | `PUT /forms/{id}/page` | `0` |
-| `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close questions | `POST /closures` | `0` |
-| `reopen <id>…` | Reopen closed questions | `POST /reopenings` | `0` |
-| `link <id> --follows <id,…>` | Record that a question follows others | `POST /forms/{id}/links` | `0` |
-| `watch <id> [--after N]` | Follow answers until interrupted or the question closes | `GET /forms/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C`, `8` once the question closes |
+| `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a form and optionally upload its page | `POST /forms`, then `PUT /forms/{id}/page` | `0` |
+| `upload <id> <page.html>` | Set or replace the page of a form | `PUT /forms/{id}/page` | `0` |
+| `close <id>… [--superseded-by <id>] [--comment TEXT]` | Close forms | `POST /closures` | `0` |
+| `reopen <id>…` | Reopen closed forms | `POST /reopenings` | `0` |
+| `link <id> --follows <id,…>` | Record that a form follows others | `POST /forms/{id}/links` | `0` |
+| `watch <id> [--after N]` | Follow answers until interrupted or the form closes | `GET /forms/{id}/events` | `0` on `SIGTERM` or a closed pipe, `130` on `Ctrl-C`, `8` once the form closes |
 | `watch <id> [--after N] --cycle C [--interval-seconds S] --json` | Wait for an answer, closure or checkpoint | `GET /forms/{id}/events`, then `GET /forms/{id}` on the first answer | `8` on closure, otherwise `0` on answer or checkpoint |
 | `publish <id> <page.html> [<asset>…]` | Publish or replace a standalone page | `PUT /pages/{id}` | `0` |
 | `pages [<prefix>]` | List standalone pages | `GET /pages` | `0` |
@@ -128,7 +128,7 @@ create a duplicate (#11).
 
 ### `list`
 
-Prints one line per question, newest first. The title is the schema's
+Prints one line per form, newest first. The title is the schema's
 `title`, or blank when absent.
 
 ```text
@@ -137,10 +137,10 @@ logo-color-20261103-2215   2        2026-11-03 22:15  Logo color
 cli-input-20261104-1010    0        2026-11-04 10:10  Enter an answer
 ```
 
-Dates are in local time. The server returns all questions in a single
+Dates are in local time. The server returns all forms in a single
 response.
 
-With `--json`, returns an array of question objects including answers.
+With `--json`, returns an array of form objects including answers.
 
 ### `show <id>`
 
@@ -164,17 +164,17 @@ Page: http://127.0.0.1:7777/forms/logo-color-20261103-2215/page?key=…
 
 - `*` marks a required field. A schema without object properties is
   pretty-printed as JSON under `Schema`.
-- A closed question shows `Closed <date> · <reason> · <provenance>`
-  under its title, then its comment, if any. An open question that was
+- A closed form shows `Closed <date> · <reason> · <provenance>`
+  under its title, then its comment, if any. An open form that was
   closed before shows `Reopened <date>`. Links come in a
   `Links` section after the answers, one per line: relation, ID, state
   ([contract v5](contract-v5.md#question-view)).
-- `Page` appears only when the question has one
+- `Page` appears only when the form has one
   (`HEAD /forms/{id}/page`). The CLI computes its keyed link using
   the token and the same function as the server. The link carries only
-  the key for that question, as in contract v2.
+  the key for that form, as in contract v2.
 
-With `--json`, returns the full question object.
+With `--json`, returns the full form object.
 
 ### `answer <id> <json | -> [--comment TEXT]`
 
@@ -198,7 +198,7 @@ with `6` and reports
 The HTTP client leaves all retries to the caller, even after a drop it
 might consider safe to retry.
 
-**Closed question.** The server keeps an answer to a closed question like
+**Closed form.** The server keeps an answer to a closed form like
 any other, but nobody waits for it
 ([contract v5](contract-v5.md#closure)).
 
@@ -209,14 +209,14 @@ With `--json`, returns the stored answer object.
 
 ### `ask <id> --schema <file | -> [--page <file>]`
 
-Creates the question. `--schema -` reads the schema from standard input.
+Creates the form. `--schema -` reads the schema from standard input.
 The CLI checks JSON syntax before sending a request (exit code `4`).
 The server validates the schema itself. The CLI reads files before making
 requests and caps each at 1 MiB. It also checks that the full request body
 (`{"id", "schema"}`) fits the server's 1 MiB limit. A path such as
 `/dev/zero` that is not a regular file, or an unreadable file, gives `2`.
 An oversized file, an empty page, a page the server would reject because
-it displays nothing, or invalid UTF-8 gives `4` before the question is
+it displays nothing, or invalid UTF-8 gives `4` before the form is
 created. Whitespace outside the JSON specification invalidates a schema.
 
 With `--page`, the CLI then uploads raw HTML up to 1 MiB. An agent can
@@ -229,34 +229,34 @@ page: http://127.0.0.1:7777/forms/logo-color-20261103-2215/page?key=…
 ```
 
 The page link is returned by `PUT /forms/{id}/page` under contract v2
-and includes the question key. If the question is created but the page
+and includes the form key. If the form is created but the page
 upload fails, the CLI reports the failure and returns its exit code.
-The question already exists: send just its page with
+The form already exists: send just its page with
 [`serfa upload`](#upload-id-pagehtml), as the message says. Recreating the
-question returns `form_exists`.
+form returns `form_exists`.
 
 `ask` uses `POST /forms` under [contract v3](contract-v3.md#http-routes).
-It accepts `{id, schema}` and returns `201` with the question. It reports
+It accepts `{id, schema}` and returns `201` with the form. It reports
 invalid IDs, IDs in use (`409`), and invalid schemas. Like `GET /forms`,
-creating a question requires the Bearer token. A page key grants access
-only to its question's routes, including submitting answers.
+creating a form requires the Bearer token. A page key grants access
+only to its form's routes, including submitting answers.
 
-`--supersedes` closes each question it names, superseded by the new one,
+`--supersedes` closes each form it names, superseded by the new one,
 and `--follows` links the new one to those it names without closing
 them. Both take IDs separated by commas, which no ID holds. The creation,
-its closures, and its links happen together or not at all: a question to
+its closures, and its links happen together or not at all: a form to
 supersede that is closed already gives `form_closed` and exit code
 `5`, an unknown one `form_not_found` and `3`, and nothing is created.
 
-With `--json`, returns the new question. A successful `--page` upload
+With `--json`, returns the new form. A successful `--page` upload
 adds `page_url`, like `GET /forms`. If the upload fails, standard
-output still contains the question and standard error contains the error.
+output still contains the form and standard error contains the error.
 
 ### `upload <id> <page.html>`
 
-Sends an HTML file as the page of a question that exists: its first page, or
+Sends an HTML file as the page of a form that exists: its first page, or
 the one that replaces it. Use it to correct a page, or when `ask` created
-the question but not its page. Prints the page link, which stays the same
+the form but not its page. Prints the page link, which stays the same
 from one page to the next.
 
 ```text
@@ -266,23 +266,23 @@ http://127.0.0.1:7777/forms/logo-color-20261103-2215/page?key=…
 
 | Case | Result |
 |---|---|
-| Unknown question | `form_not_found`, exit code `3`. Nothing is created. |
-| Empty file, page that displays nothing, invalid UTF-8, or more than 1 MiB | Exit code `4` before the page is sent, as with `ask --page`. The question keeps the page it had. |
+| Unknown form | `form_not_found`, exit code `3`. Nothing is created. |
+| Empty file, page that displays nothing, invalid UTF-8, or more than 1 MiB | Exit code `4` before the page is sent, as with `ask --page`. The form keeps the page it had. |
 | Missing file, or not a regular file | Exit code `2` |
-| Closed question | The page is replaced, exit code `0`. The question stays closed. |
+| Closed form | The page is replaced, exit code `0`. The form stays closed. |
 | Connection lost after the page left | Exit code `6`: `the page may have been uploaded: check with serfa show <id>`. Sending it again is safe. |
 
 The answers stay. A page already open in a browser shows the new one once
-reloaded. To publish a page without a question, use
+reloaded. To publish a page without a form, use
 [`publish`](#standalone-pages-75).
 
 With `--json`, returns `{"url": "…"}`.
 
 ### `close <id>… [--superseded-by <id>] [--comment TEXT]`
 
-Closes each question named ([contract v5](contract-v5.md#closure)):
-superseded by the question of `--superseded-by`, or cancelled without it.
-The closures happen together or not at all. A question closed already
+Closes each form named ([contract v5](contract-v5.md#closure)):
+superseded by the form of `--superseded-by`, or cancelled without it.
+The closures happen together or not at all. A form closed already
 gives `form_closed` and exit code `5`; an unknown one,
 `form_not_found` and `3`. The provenance of a CLI closure is
 `account_token`.
@@ -294,13 +294,13 @@ closed retention-draft: superseded by retention-v2
 ```
 
 With `--json`, returns the array of `POST /closures`, one `{"id",
-"closure"}` per question.
+"closure"}` per form.
 
 ### `reopen <id>…`
 
-Reopens each question named, together or not at all: its closure goes, its
+Reopens each form named, together or not at all: its closure goes, its
 answers and links stay ([contract v5](contract-v5.md#reopening)). A
-question open already gives `form_open` and exit code `5`; an unknown
+form open already gives `form_open` and exit code `5`; an unknown
 one, `form_not_found` and `3`.
 
 ```text
@@ -309,27 +309,27 @@ reopened retention-v1
 reopened retention-draft
 ```
 
-The closure ended every `watch` on the question, and nothing starts them
+The closure ended every `watch` on the form, and nothing starts them
 again. An answer read together with the closure was read, not acted on:
-`--after` would skip it. Read the question again with
+`--after` would skip it. Read the form again with
 `serfa show <id> --json` and act on every answer not handled yet, including
-those sent while the question was closed. To wait for another, run
+those sent while the form was closed. To wait for another, run
 `serfa watch <id> --after <N>` with the number of answers just read.
 
 With `--json`, returns the array of `POST /reopenings`, one `{"id",
-"reopened_at"}` per question.
+"reopened_at"}` per form.
 
 ### `link <id> --follows <id,…>`
 
-Records that the question follows each question named, separated by
+Records that the form follows each form named, separated by
 commas, without closing anything. A link already there stays as it is.
-Prints the question as `show` does, or with `--json` the question object.
+Prints the form as `show` does, or with `--json` the form object.
 
 ### `watch <id> [--after N]`
 
 Prints one line per answer as it arrives, starting with existing answers
-after the first `N`. When the question closes, it prints the closure as
-its last line and exits with `8`; a watch on a question closed already
+after the first `N`. When the form closes, it prints the closure as
+its last line and exits with `8`; a watch on a form closed already
 prints its answers, then the closure, and exits with `8` at once.
 The command exits with `0` on `SIGTERM`, `130` on
 `Ctrl-C` so a shell loop can stop, and `6` if the stream closes, including after a restore
@@ -363,15 +363,15 @@ The command uses the same events stream as a continuous watch.
 
 | Outcome | Standard output | Exit |
 |---|---|---|
-| Open question | First unread answer, in the continuous watch format | `0` |
-| Closed question | All unread answers, then `{"closure":{...}}` | `8` |
+| Open form | First unread answer, in the continuous watch format | `0` |
+| Closed form | All unread answers, then `{"closure":{...}}` | `8` |
 | Silence | One local checkpoint, never stored as an answer | `0` |
 
-On the first answer the CLI reads the question once to check whether
+On the first answer the CLI reads the form once to check whether
 a closure follows, even across multiple chunks of the stream. If the
 deadline interrupts this check or a closure replay, the command exits
-with `6`. Read the question again before acting. A cancellation ends
-the decision, until someone [reopens](#reopen-id) the question. For a
+with `6`. Read the form again before acting. A cancellation ends
+the decision, until someone [reopens](#reopen-id) the form. For a
 replacement, inspect `closure.superseded_by`.
 
 After 55 minutes of silence the first cycle returns this checkpoint.
@@ -392,7 +392,7 @@ lifetime and host timeout. Cache reuse depends on the provider. Each
 wake-up can cost a model turn. Cycles start at 1 and cover 12 hours of
 silence (13 × 55 minutes and a final 5 minutes by default). The last
 timeout emits `"watch":"expired"` and `"next_cycle":null`. Check once for
-an answer sent at the deadline, then stop. The question stays open. The CLI derives
+an answer sent at the deadline, then stop. The form stays open. The CLI derives
 the budget from the arguments. Time between calls and repeated cycles
 do not count toward it. Cycles run through 43200 divided by the interval,
 rounded up. Invalid cycles or intervals, an interval without a cycle,
@@ -479,7 +479,7 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
   If the completed copy exceeds the 1 GiB restore limit, the CLI keeps the
   file, exits successfully and warns on standard error in both output modes.
   Both commands include standalone pages and their assets. Their `pages`
-  count records how many questions have a page.
+  count records how many forms have a page.
 - **`restore`.** This command replaces the entire database. The CLI
   uploads the backup and the server reads it in read-only mode throughout,
   whether it accepts the backup or rejects it. The server checks:
@@ -504,7 +504,7 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
     an empty ID or an ID with a NUL, an empty page or a page over 1 MiB,
     a timestamp outside RFC 3339, `valid` inconsistent with `errors`,
     an answer sequence number (`seq`) outside 1 to 2³² − 1, an answer
-    without its question, and a duplicate ID. The checks of
+    without its form, and a duplicate ID. The checks of
     [contract v5](contract-v5.md#storage) apply to closures and links.
     Like Serfa databases, the
     backup must be UTF-8. Reading other encodings could silently replace
@@ -532,7 +532,7 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
   restored 30 forms, 41 answers, 9 pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
   ```
 
-  Questions that are absent from the backup are removed and their IDs
+  Forms that are absent from the backup are removed and their IDs
   become available again. Answers posted between the dump and restore
   remain in the `.bak` file only. To undo the restore, restore that file.
   Serfa preserves `created_at`, `valid`, and `errors` without checking
@@ -544,7 +544,7 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 
 **Clean up data manually.** Use `serfa dump`, edit the copy with `sqlite3`,
 then run `serfa restore` with the edited copy. Delete answers, closures,
-and links (`closures`, `follows`, `supersedes`) before their questions because the
+and links (`closures`, `follows`, `supersedes`) before their forms because the
 foreign keys have no `ON DELETE CASCADE`. This uses
 the internal SQL schema, which can change between versions. Make the
 copy with the installed version and restore it immediately after editing.
@@ -642,7 +642,7 @@ may later be displayed with `cat`.
 
 The exit codes follow the categories from #11: usage, not found, invalid
 request, conflict, unavailable server, and internal error. Code `7`
-covers authentication (#12). Code `8` ends `watch` when the question
+covers authentication (#12). Code `8` ends `watch` when the form
 closes ([contract v5](contract-v5.md#serfa-watch)). The [error contract](errors.md) defines
 the mapping to HTTP and CLI. This table groups it by exit code.
 
@@ -651,12 +651,12 @@ the mapping to HTTP and CLI. This table groups it by exit code.
 | `0` | Success, including an answer with `valid: false` | |
 | `1` | Internal error, unexpected server response, or failed write to standard output. A closed pipe exits with `0`. | `internal`, `route_not_found`, `method_not_allowed` |
 | `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
-| `3` | Question or page not found | `form_not_found`, `page_not_found` |
+| `3` | Form or page not found | `form_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
-| `5` | Conflict because the ID is already in use, the question to close is closed already, or the question to reopen is open already | `form_exists`, `form_closed`, `form_open` |
+| `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
-| `8` | `watch` only: the question closed, its closure printed last. Not an error. | |
+| `8` | `watch` only: the form closed, its closure printed last. Not an error. | |
 | `130` | Interrupted with `Ctrl-C`, or interrupted dump | `interrupted` (CLI only) |
 
 Codes `1` to `8` stay below the ranges reserved for `sysexits.h` (64 and
@@ -686,8 +686,8 @@ exit code before the code compiles.
 | Topic | Selection | Alternatives considered |
 |---|---|---|
 | HTTP or direct access | All client commands use the running server's HTTP API with the Bearer token. | Direct database access would hit the server's instance lock (#11), bypass server rules, and leave agents waiting for notifications. A hybrid that used direct access with the server stopped would add a second path for a rare case under `keep_alive`. |
-| Answer input | JSON through arguments or standard input. A person answers on the question page. | A guided terminal prompt from the schema existed and was removed: it repeated the form of the page. |
-| Creating questions through the CLI | `POST /forms` with `{id, schema}`. | Without `ask`, an agent would have to call the HTTP API and handle the token itself. |
+| Answer input | JSON through arguments or standard input. A person answers on the form page. | A guided terminal prompt from the schema existed and was removed: it repeated what the page does. |
+| Creating forms through the CLI | `POST /forms` with `{id, schema}`. | Without `ask`, an agent would have to call the HTTP API and handle the token itself. |
 | Dump format (#23) | Exact SQLite copy for quick iteration. | JSON Lines is easier to edit by hand but would need stable serialization. Revisit it if editing the copy with `sqlite3` becomes a problem. |
 | Partial restore (#23) | `restore` replaces the whole database after creating a `.bak` copy. | Filters such as `--id`, `--since`, and `--until`. |
 | Restored rows (#54, 15 November 2026) | Accept rows a version of Serfa could have written. Preserve older rows under the rules they were written with. | Current ID and comment rules (#46) and strict schemas would make older databases and their `.bak` copies unrestorable without cleanup. Trusting the backup without checks could let a non-compiling schema fail every answer. |

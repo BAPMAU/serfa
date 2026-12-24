@@ -15,7 +15,7 @@ For installation with Cargo, see the
 [tagged source instructions](release.md#install-from-the-tag-with-cargo).
 
 The Rust server uses a SQLite database at `~/.serfa/serfa.db`. It leaves
-`~/.serfa/store.json` untouched and does not import its questions or answers.
+`~/.serfa/store.json` untouched and does not import its forms or answers.
 Keep that file separately if you need the prototype data, or remove it when
 you no longer need it.
 

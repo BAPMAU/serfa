@@ -79,7 +79,7 @@ rm -rf ~/.local/share/serfa
 systemctl --user daemon-reload
 ```
 
-Your questions and answers remain in `~/.serfa`. Delete that directory to
+Your forms and answers remain in `~/.serfa`. Delete that directory to
 erase them. If no other service of your account needs to run while you are
 logged out, run `loginctl disable-linger "$USER"`. If you changed the unit with
 `systemctl --user edit serfa`, also delete
@@ -99,7 +99,7 @@ a server that proves its identity for a different one. The links Serfa prints
 on the server then open in a browser on your computer.
 
 To use the CLI through the tunnel, install Serfa on your computer too and copy
-the server's token to a directory of its own. The token opens every question,
+the server's token to a directory of its own. The token opens every form,
 so keep it private.
 
 ```sh
