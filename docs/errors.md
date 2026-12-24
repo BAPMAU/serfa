@@ -62,6 +62,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `form_open` | 409 | 5 | The form to reopen is open already ([contract v5](contract-v5.md#reopening)). |
 | `form_full` | 409 | 5 | The form keeps as many answers from its link as it can, in number or in size ([contract v8](contract-v8.md)). The account token still answers it. |
 | `payload_too_large` | 413 | 4 | Body or page exceeds the size limit |
+| `closure_too_large` | 413 | 4 | The comment is too long to close that many forms at once ([contract v8](contract-v8.md#closing-many-forms)). Shorten it, or close fewer forms at once. |
 | `schema_invalid` | 422 | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
 | `answer_empty` | 422 | 4 | Missing both `answer` and `comment` |
 | `rate_limited` | 429 | 6 | The form took 30 answers from its link within a minute ([contract v8](contract-v8.md)). `Retry-After` gives the seconds to wait. |

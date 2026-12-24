@@ -2359,10 +2359,22 @@ async fn close_link_and_reopen() {
     assert!(reopened[0]["reopened_at"].is_string(), "{reopened}");
 
     let o = srv
-        .cli(&["close", "v2", "--superseded-by", "logo", "--json"])
+        .cli(&[
+            "close",
+            "v2",
+            "--superseded-by",
+            "logo",
+            "--comment",
+            "fini",
+            "--json",
+        ])
         .await;
     let closed: Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(closed[0]["closure"]["superseded_by"], "logo");
+    // The result leaves the comment out; the form keeps it.
+    assert!(closed[0]["closure"].get("comment").is_none(), "{closed}");
+    let shown = stdout(&srv.cli(&["show", "v2"]).await);
+    assert!(shown.contains("\n  comment: fini"), "{shown}");
 }
 
 /// The closure ends `serfa watch` with 8, its line last.
