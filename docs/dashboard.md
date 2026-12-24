@@ -1,17 +1,17 @@
 # Serfa dashboard
 
-Use the dashboard as an inbox: it opens on the questions still to answer,
+Use the dashboard as an inbox: it opens on the forms still to answer,
 and empties to `Inbox zéro` once each has a valid answer or is archived.
-Serfa serves it at `/`. Four tabs split the questions: `À traiter` (no
+Serfa serves it at `/`. Four tabs split the forms: `À traiter` (no
 answer yet, or a last answer that does not match the schema),
 `Répondus`, `Archivés` (closed, cancelled or superseded, see
-[Archiving questions](#archiving-questions)), and `Tout`, each with its
-count. A closed question leaves `À traiter` and `Répondus`, and goes back
+[Archiving forms](#archiving-forms)), and `Tout`, each with its
+count. A closed form leaves `À traiter` and `Répondus`, and goes back
 to one of them when it reopens. The browser tab title carries the count to answer,
-for example `(3) serfa`. Rows are grouped by the date the question last
+for example `(3) serfa`. Rows are grouped by the date the form last
 moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
 first. The search box filters the current tab as you type. Open a row to
-answer on its question page; back on the dashboard tab, the list reloads.
+answer on its page; back on the dashboard tab, the list reloads.
 
 The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
@@ -29,29 +29,29 @@ sequenceDiagram
   S-->>B: 200, dashboard page
   B->>B: Save the key in localStorage and remove the fragment
   B->>S: GET /forms (Authorization: Bearer <dashboard key>)
-  S-->>B: 200, newest questions first, with page_url
+  S-->>B: 200, newest forms first, with page_url
   B->>S: On row click, GET /forms/{id}/page?key=… (contract v2)
 ```
 
 ## Dashboard key
 
-The dashboard reads every question, and its links open all question pages.
-Anyone with the dashboard key can read every question, answer those
+The dashboard reads every form, and its links open all form pages.
+Anyone with the dashboard key can read every form, answer those
 with a page, and close or reopen any of them
 ([contract v5](contract-v5.md#dashboard-key)). Protect the dashboard key
 accordingly.
 
 - **Key.** The hexadecimal HMAC-SHA256 of the empty message, using the
-  token as the HMAC key. The core rejects empty question IDs, so a
-  question-page key cannot match it. A test verifies this property.
+  token as the HMAC key. The core rejects empty form IDs, so a
+  form-page key cannot match it. A test verifies this property.
 - **Link.** `serfa dashboard` prints `http://<host>/#key=<key>`. It
-  derives the key from the token file, as it does for question page
+  derives the key from the token file, as it does for form page
   links ([CLI reference](cli.md)). Keep it out of agent conversations
   and the `brew services` log, which other accounts can read (#17).
 - **Fragment.** The browser keeps it out of the request and
   `Referer`. The page reads it, saves the key in `localStorage`, and
   removes it from the address with `history.replaceState`. The
-  original URL can remain in browser history, as can a question
+  original URL can remain in browser history, as can a form
   link with `?key=`.
 - **Browser storage.** A cookie goes to every port on `127.0.0.1`
   (#20), so it would reach another account's server when one of
@@ -62,32 +62,32 @@ accordingly.
 - **Sending the key.** The dashboard sends it in
   `Authorization: Bearer <dashboard key>` only on `GET /forms`,
   `POST /closures`, and `POST /reopenings`. The key alone grants no access
-  to individual questions, pages, or other writes. It closes
-  questions, one or several at once, with the provenance `dashboard_key`,
-  and reopens them: no question or answer is deleted. The browser does not send the key automatically, so it
+  to individual forms, pages, or other writes. It closes
+  forms, one or several at once, with the provenance `dashboard_key`,
+  and reopens them: no form or answer is deleted. The browser does not send the key automatically, so it
   adds no CSRF surface, and the origin guard refuses a write from
   another origin.
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
-  dashboard and question-page keys.
-- **Trusted question pages.** A question-page script can read its origin's
-  `localStorage` and therefore the dashboard key. Question pages are trusted
-  under contract v2 and can already read any question whose page the browser
+  dashboard and form-page keys.
+- **Trusted form pages.** A form-page script can read its origin's
+  `localStorage` and therefore the dashboard key. Form pages are trusted
+  under contract v2 and can already read any form whose page the browser
   has opened.
 
 ## Server endpoints
 
 | Route | Access | Behavior |
 |---|---|---|
-| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no question data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
-| `GET /forms` | Bearer or dashboard key | Returns questions newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each question also carries its `closure`, `links`, and `reopened_at`. |
-| `POST /closures` | Bearer or dashboard key | Closes one or several questions, all or none ([contract v5](contract-v5.md#http-routes)). |
-| `POST /reopenings` | Bearer or dashboard key | Reopens one or several questions, all or none ([contract v5](contract-v5.md#reopening)). |
+| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
+| `GET /forms` | Bearer or dashboard key | Returns forms newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each form also carries its `closure`, `links`, and `reopened_at`. |
+| `POST /closures` | Bearer or dashboard key | Closes one or several forms, all or none ([contract v5](contract-v5.md#http-routes)). |
+| `POST /reopenings` | Bearer or dashboard key | Reopens one or several forms, all or none ([contract v5](contract-v5.md#reopening)). |
 
-`GET /forms` still returns full questions, including schemas and
+`GET /forms` still returns full forms, including schemas and
 answers, as in `serfa list --json`. The dashboard builds the rows from
 them. Each load downloads everything. The payload was 4 KB for 12
-questions and could reach a few MB after thousands, since Serfa keeps all
+forms and could reach a few MB after thousands, since Serfa keeps all
 data. Measure the payload before adding a summary endpoint. Pagination
 remains an [open question](contract-v3.md#open-questions).
 
@@ -95,7 +95,7 @@ These changes are in [contract v3](contract-v3.md). Ordering is reverse
 insertion order (`rowid`) and stays stable when `created_at` is identical.
 `VACUUM` can renumber the implicit `rowid`, as noted in v3's open questions.
 
-## Question row
+## Form row
 
 ```text
 ● Rétention des réponses : 90 jours ?                    [Répondre | ⌄]
@@ -104,7 +104,7 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 
 - **Title.** The schema's `title`, or the ID when the title is absent.
   It links to `page_url`, as does the button: `Répondre` in the inbox,
-  `Voir` once answered. A question without a page appears in gray
+  `Voir` once answered. A form without a page appears in gray
   without a link and shows `sans page`.
 - **Menu.** The arrow of the button opens the other actions: `Archiver`,
   or `Rouvrir` on an archived row. On a phone, the button goes below the
@@ -113,31 +113,31 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
   UI, `en attente` means no answer yet, `répondu` means a valid answer
   or a comment only, and `non conforme` means `valid: false`.
 - **Other fields.** Each row shows the number of answers, the time since
-  the question last moved (`créé` without an answer, then `réponse` or
+  the form last moved (`créé` without an answer, then `réponse` or
   `répondu` with the time of the last answer, as in `il y a 2 h`,
-  meaning “2 hours ago”), and the question ID. A question that reopened
+  meaning “2 hours ago”), and the form ID. A form that reopened
   since its last answer shows `rouvert` and that time.
-- **Closed question.** The status reads `archivé`. The closure comment
+- **Closed form.** The status reads `archivé`. The closure comment
   follows the ID, between `«` and `»`. The row dates from its closure
   (`archivé il y a 2 h`), whatever was answered since, and its button
   reads `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
-- **Superseded question.** `remplacé par →` follows the status, with the
+- **Superseded form.** `remplacé par →` follows the status, with the
   successor's ID, linked to its page when the list has one. The link shows
-  whether the question is closed or reopened.
+  whether the form is closed or reopened.
 - **Untrusted content (#17).** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
   `<script>…` and a title containing `<img onerror>`.
 
-## Archiving questions
+## Archiving forms
 
 The dashboard says `Archiver` where the CLI and the contract say `close`
-with `cancelled`: in an inbox, it also fits a question already answered.
-Each open row has a checkbox, and `Archiver` in its menu. Picking a question
+with `cancelled`: in an inbox, it also fits a form already answered.
+Each open row has a checkbox, and `Archiver` in its menu. Picking a form
 opens a bar above the list: the count picked, an optional comment,
 `Archiver` and `Annuler`, and a reminder that an agent waiting for the
-answer stops. The menu picks its question alone. `Archiver`, or Enter
-in the comment, cancels every picked question at once with that one
+answer stops. The menu picks its form alone. `Archiver`, or Enter
+in the comment, cancels every picked form at once with that one
 comment, through `POST /closures` with the dashboard key
 ([contract v5](contract-v5.md#http-routes)).
 
@@ -146,18 +146,18 @@ comment, through `POST /closures` with the dashboard key
 ☑ ● Langue de la doc publique                            [Répondre | ⌄]
 ```
 
-The server closes all the picked questions or none. On a refusal, for
-example a question closed meanwhile in another tab, the bar shows
+The server closes all the picked forms or none. On a refusal, for
+example a form closed meanwhile in another tab, the bar shows
 `Rien n’a été archivé :` and the reason, keeps the selection, and the list
-reloads. The dashboard only cancels: superseding a question with another
+reloads. The dashboard only cancels: superseding a form with another
 goes through `serfa close --superseded-by`.
 
-The menu of an archived row has `Rouvrir` instead, which reopens that question
+The menu of an archived row has `Rouvrir` instead, which reopens that form
 through `POST /reopenings`. The agent that waited for the answer left at
 the closure, and serfa cannot call it back. A notice says so and gives a
 message to paste to it, with a `Copier` button. An answer sent just before
 the closure may not have been handled, and serfa cannot tell: the message
-has the agent read the question again, handle the answers it has not
+has the agent read the form again, handle the answers it has not
 handled, then watch after the answers it read, if it still needs one.
 
 ```text
@@ -173,7 +173,7 @@ The page matches substrings in the title or ID, ignoring case and accent
 marks. For example, `retention` matches `Rétention`. It filters on every
 keystroke in the browser, within the current tab. An empty search shows
 the whole tab. An empty result shows `Aucun résultat.` (“No results.”).
-An empty `À traiter` tab, with questions elsewhere, shows `Inbox zéro`.
+An empty `À traiter` tab, with forms elsewhere, shows `Inbox zéro`.
 
 ## Prototype decisions
 
@@ -181,14 +181,14 @@ An empty `À traiter` tab, with questions elsewhere, shows `Inbox zéro`.
 |---|---|---|
 | Implementation | A self-contained HTML page with native JavaScript, embedded with `include_str!` like `skills/serfa/page.html`. | htmx or an SPA would add a dependency or build for a list and a search field. |
 | Real-time updates | Reload the list when the dashboard tab becomes visible again (`visibilitychange`), for example after answering in another tab. | An SSE feed for the whole list would add an endpoint without a known use case. |
-| Question without a page | Show the row without a link. | Hiding the row would hide a question that might be waiting for a CLI answer. |
+| Form without a page | Show the row without a link. | Hiding the row would hide a form that might be waiting for a CLI answer. |
 
 ## Decisions (4 November 2026)
 
 | Topic | Selection | Alternatives considered |
 |---|---|---|
-| Authentication | A dashboard key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach another account's server on another port with a key that can read every question and enable replies, close to the rejected idea of putting the account token in a cookie. A single-use code would require server state and a command for each open, for little benefit over a fragment that stays in the browser. |
-| Row and API | Keep the prototype row and the shape of `GET /forms`. Return the newest questions first and add `page_url`. The page computes the status and count. | A summary API would add a second question representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
+| Authentication | A dashboard key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach another account's server on another port with a key that can read every form and enable replies, close to the rejected idea of putting the account token in a cookie. A single-use code would require server state and a command for each open, for little benefit over a fragment that stays in the browser. |
+| Row and API | Keep the prototype row and the shape of `GET /forms`. Return the newest forms first and add `page_url`. The page computes the status and count. | A summary API would add a second form representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
 
 ## Prototype browser checks
 
@@ -200,9 +200,9 @@ order, added `page_url`, and forwarded other requests unchanged.
 
 - Without a key, the page asks for the link.
 - The link saves the key, removes it from the address, and loads the
-  newest questions first.
+  newest forms first.
 - Search filters for `retention`, `POC`, and a term with no match.
-- A row opens the question page through the v2 transition page and
+- A row opens the form page through the v2 transition page and
   the submitted answer is accepted.
 - An invalid key clears the stored key.
 
@@ -228,7 +228,7 @@ The command prints the link. The server already accepts it (#33).
   Only loopback addresses are allowed, with `localhost` rejected
   (#17) because a browser could resolve it to `[::1]`, where another
   account can listen while Serfa runs on `127.0.0.1`. The command keeps the
-  written address. Question page links use the host from the browser
+  written address. Form page links use the host from the browser
   request and stay on that origin.
 - **Destination.** The link goes to terminal standard output. Keep it
   out of command arguments, since `open <link>` exposes it to `ps`,
@@ -240,12 +240,12 @@ The command prints the link. The server already accepts it (#33).
 The server from the implementation branch ran on a temporary port with
 disposable data in the built-in browser. Without a key, the page asks for
 the link. Pasting it into a tab at `/` reloads the page, saves the key,
-and clears the fragment. The questions appear newest first. An ID with
+and clears the fragment. The forms appear newest first. An ID with
 `<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`
 render as plain text. Search filters correctly: `couleur` works,
 `retention` matches `Rétention`, `POC` works, and an absent term gives
-`Aucun résultat.`. A question without a page is gray and has no link.
-Clicking a row passes through the v2 transition page to the question.
+`Aucun résultat.`. A form without a page is gray and has no link.
+Clicking a row passes through the v2 transition page to the form.
 After submitting an answer, the row shows `répondu`. A wrong key clears
 the stored one.
 
