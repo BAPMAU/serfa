@@ -47,7 +47,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         known = self.headers["Authorization"] == "Bearer secret"
         status = 200 if known and late > READY_AFTER else 401
         note(f"{self.path} {status}")
+        if "Cookie" in self.headers:
+            note(f"cookie {self.headers['Cookie']}")
         body = b""
+        if self.path == "/link":
+            body = b'{"url": "http:\\/\\/h\\/page?key=k-1", "n": 5}'
         if self.path == "/big":
             blob = b"x" * (200 << 20)
             body = blob[:300000]
@@ -191,6 +195,38 @@ class Probe(unittest.TestCase):
         requests = [{"path": "/prepare", "token": False}, {"name": "x", "path": "/"}]
         with self.assertRaisesRegex(probe.Failure, "/prepare: HTTP 401"):
             probe.measure(self.fake(), requests)
+
+    def test_a_kept_value_serves_the_next_requests(self):
+        """In a path and in a header, prepared or measured, without JSON escapes."""
+        requests = [
+            {"path": "/link", "keep": {"key": ["url", "key=(.+)"], "dir": ["url", "h/(\\w+)"]}},
+            {"path": "/${dir}/prepared"},
+            {"name": "by key", "path": "/${dir}/a", "headers": {"Cookie": "k=${key}; n=${dir}"}},
+        ]
+        [row] = probe.measure(self.fake(), requests)
+        self.assertEqual(row["status"], 200)
+        notes = self.notes()
+        self.assertIn("/page/prepared 200", notes)
+        self.assertIn("/page/a 200", notes)
+        self.assertIn("cookie k=k-1; n=page", notes)
+
+    def test_a_value_that_is_not_there_stops_the_probe(self):
+        measured = {"name": "by key", "path": "/${key}"}
+        for path, member, pattern in [
+            ("/link", "absent", "(.+)"),
+            ("/link", "url", "nokey=(.+)"),
+            ("/link", "n", "(.+)"),
+            ("/not-json", "url", "(.+)"),
+        ]:
+            with (
+                self.subTest(path=path, member=member, pattern=pattern),
+                self.assertRaisesRegex(probe.Failure, rf"{path}: nothing to keep as \$\{{key\}}"),
+            ):
+                keeps = {"path": path, "keep": {"key": [member, pattern]}}
+                probe.measure(self.fake(), [keeps, measured])
+        with self.assertRaisesRegex(probe.Failure, r"no request before it kept \$\{key\}"):
+            probe.measure(self.fake(), [measured])
+        self.assertNotIn("/${key} 200", self.notes())
 
     def test_a_build_ignores_the_working_tree(self):
         """A source edited during the build, and another commit built since."""

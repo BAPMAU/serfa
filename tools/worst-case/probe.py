@@ -20,11 +20,23 @@ line. Write your own: this repository holds no attack recipe.
   name     measures the request, alone on a freshly started server; without
            it, the request prepares the next ones and must succeed
   method   GET by default, sent as is
-  path     sent as is, never encoded
+  path     sent as is, never encoded, once each ${kept} value is filled in
   body     a string is sent as is, any other value as JSON
   headers  an object, added to Host, Connection, Content-Length and
-           Authorization or replacing them
+           Authorization or replacing them; ${kept} values are filled in
   token    false leaves the token out
+  keep     for a request without a name: values of its JSON answer for the
+           next requests, each as "kept": ["member", "pattern"], where the
+           group of the regular expression is what is kept
+
+To answer with the key of a form, as a page does, keep it from the page link:
+
+    {"method": "PUT", "path": "/forms/q1/page", "body": "<p>", "keep": {"key": ["url", "key=(.+)"]}}
+    {"name": "Answer by key", "method": "POST", "path": "/forms/q1/answers", "token": false,
+     "headers": {"Cookie": "serfa_key=${key}"}, "body": {"answer": 1}}
+
+Write the second one on a single line. A value that is not there stops the
+probe.
 
 A server past 3 GiB of memory is killed, and its row says so.
 
@@ -39,6 +51,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -131,8 +144,39 @@ def on_the_wire(port, request, token):
     return "\r\n".join([*lines, "", ""]).encode() + body
 
 
-def exchange(port, raw):
-    """Sends one request, reads to the end: its status, the bytes returned."""
+def filled(request, kept):
+    """The request with the ${kept} values in its path and headers."""
+
+    def value(match):
+        if match[1] not in kept:
+            raise Failure(f"{request['path'][:80]}: no request before it kept {match[0]}")
+        return kept[match[1]]
+
+    def fill(text):
+        return re.sub(r"\$\{(\w+)\}", value, str(text))
+
+    headers = {name: fill(text) for name, text in request.get("headers", {}).items()}
+    return {**request, "path": fill(request["path"]), "headers": headers}
+
+
+def keep(request, answer):
+    """The values `request` keeps of its answer, by name."""
+    kept = {}
+    for name, (member, pattern) in request.get("keep", {}).items():
+        try:
+            found = re.search(pattern, json.loads(answer.partition(b"\r\n\r\n")[2])[member])
+            kept[name] = found[1]
+        except (ValueError, LookupError, TypeError):
+            raise Failure(
+                f"preparing with {request['path'][:80]}: nothing to keep as ${{{name}}}, "
+                f"no string {member!r} in its answer where a group of {pattern!r} matches"
+            ) from None
+    return kept
+
+
+def exchange(port, raw, answer=None):
+    """Sends one request, reads to the end: its status, the bytes returned.
+    They are added to `answer`, if given."""
     start = time.monotonic()
     first, returned = b"", 0
     with socket.create_connection(("127.0.0.1", port), timeout=ANSWER) as s:
@@ -142,6 +186,8 @@ def exchange(port, raw):
         while chunk := s.recv(1 << 16):
             first = first or chunk
             returned += len(chunk)
+            if answer is not None:
+                answer += chunk
             if time.monotonic() - start > ANSWER:
                 raise TimeoutError(f"still answering after {ANSWER} s")
     if not first.startswith(b"HTTP/1.1 "):
@@ -215,8 +261,8 @@ class Server:
             time.sleep(0.02)
         raise Failure(f"the server is not ready after {READY} s: {why}")
 
-    def send(self, request):
-        return exchange(self.port, on_the_wire(self.port, request, self.token))
+    def send(self, request, answer=None):
+        return exchange(self.port, on_the_wire(self.port, request, self.token), answer)
 
     def log_size(self):
         # Past its bound, serfa copies the log to log.1 and empties it.
@@ -268,7 +314,7 @@ def measure(binary, requests, port=None):
     """One row per named request, each on its own server, on one base."""
     # Outside the measures: the first launch of a new binary is slow.
     subprocess.run([binary, "--version"], check=True, capture_output=True, timeout=FIRST_LAUNCH)
-    rows = []
+    rows, kept = [], {}
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         with serving(binary, home, port):
@@ -276,14 +322,16 @@ def measure(binary, requests, port=None):
         while requests:
             if "name" in requests[0]:
                 request, *requests = requests
-                rows.append(measure_one(binary, home, port, request))
+                rows.append(measure_one(binary, home, port, filled(request, kept)))
                 continue
             with serving(binary, home, port) as server:
                 while requests and "name" not in requests[0]:
                     request, *requests = requests
-                    status, _ = server.send(request)
+                    request, answer = filled(request, kept), bytearray()
+                    status, _ = server.send(request, answer)
                     if not 200 <= status < 300:
                         raise Failure(f"preparing with {request['path'][:80]}: HTTP {status}")
+                    kept.update(keep(request, answer))
     return rows
 
 
@@ -355,7 +403,7 @@ def main(argv=None):
             (f"{phase} ({commit[:7]})", measure(binary, requests, args.port))
             for phase, binary, commit in builds
         ]
-    except (Failure, OSError, ValueError, subprocess.SubprocessError) as e:
+    except (Failure, OSError, ValueError, re.error, subprocess.SubprocessError) as e:
         sys.exit(f"probe: {e}")
     print(table(phases))
 
