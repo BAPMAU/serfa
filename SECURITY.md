@@ -30,10 +30,11 @@ port, and prefer an explicit loopback IP address to `localhost`.
 
 | Surface | Access and precautions |
 | --- | --- |
-| Links with keys | A form link grants access to that form, its answers, and the ability to reply. A dashboard link grants access to the form list and its links, and lets its holder close and reopen forms. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
+| Links with keys | A form link grants access to that form, its answers, and the ability to reply, within [limits](docs/contract-v8.md#limits) that keep it from filling the disk. A dashboard link grants access to the form list and its links, and lets its holder close and reopen forms. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
 | Form pages | Their JavaScript shares Serfa's origin. It can act on forms already opened in that browser. If the dashboard has been opened in that browser, it can read every form and close or reopen any of them with the dashboard key. Upload pages from sources you trust. |
 | Standalone HTML pages | The browser runs them in a sandbox with an opaque origin, isolated from form pages and the dashboard. They can still load external content and send data to it. |
 
 See the [server proof in contract v3](docs/contract-v3.md#server-proof-17) and
-the threat models in [contract v4](docs/contract-v4.md#threat-model) and
-[contract v5](docs/contract-v5.md#threat-model) for details.
+the threat models in [contract v4](docs/contract-v4.md#threat-model),
+[contract v5](docs/contract-v5.md#threat-model) and
+[contract v8](docs/contract-v8.md#threat-model) for details.

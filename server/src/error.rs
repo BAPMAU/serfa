@@ -28,6 +28,7 @@ pub enum Code {
     QuestionExists,
     QuestionClosed,
     QuestionOpen,
+    QuestionFull,
     PayloadTooLarge,
     SchemaInvalid,
     AnswerEmpty,
@@ -37,7 +38,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub const ALL: [Code; 16] = [
+    pub const ALL: [Code; 17] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
@@ -48,6 +49,7 @@ impl Code {
         Code::QuestionExists,
         Code::QuestionClosed,
         Code::QuestionOpen,
+        Code::QuestionFull,
         Code::PayloadTooLarge,
         Code::SchemaInvalid,
         Code::AnswerEmpty,
@@ -68,6 +70,7 @@ impl Code {
             Code::QuestionExists => "form_exists",
             Code::QuestionClosed => "form_closed",
             Code::QuestionOpen => "form_open",
+            Code::QuestionFull => "form_full",
             Code::PayloadTooLarge => "payload_too_large",
             Code::SchemaInvalid => "schema_invalid",
             Code::AnswerEmpty => "answer_empty",
@@ -92,9 +95,10 @@ impl Code {
                 StatusCode::NOT_FOUND
             }
             Code::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Code::QuestionExists | Code::QuestionClosed | Code::QuestionOpen => {
-                StatusCode::CONFLICT
-            }
+            Code::QuestionExists
+            | Code::QuestionClosed
+            | Code::QuestionOpen
+            | Code::QuestionFull => StatusCode::CONFLICT,
             Code::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Code::SchemaInvalid | Code::AnswerEmpty => StatusCode::UNPROCESSABLE_ENTITY,
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
@@ -114,7 +118,10 @@ impl Code {
             | Code::PayloadTooLarge
             | Code::SchemaInvalid
             | Code::AnswerEmpty => 4,
-            Code::QuestionExists | Code::QuestionClosed | Code::QuestionOpen => 5,
+            Code::QuestionExists
+            | Code::QuestionClosed
+            | Code::QuestionOpen
+            | Code::QuestionFull => 5,
             Code::RateLimited | Code::StorageUnavailable => 6,
             Code::Unauthorized | Code::ForbiddenOrigin => 7,
         }
@@ -136,6 +143,8 @@ pub struct ApiError {
     pub message: String,
     pub details: Vec<Detail>,
     cause: Option<String>,
+    /// The seconds to wait before the same request can pass: `Retry-After`.
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -145,6 +154,7 @@ impl ApiError {
             message: message.into(),
             details: Vec::new(),
             cause: None,
+            retry_after: None,
         }
     }
 
@@ -223,6 +233,13 @@ impl From<serfa_core::Error> for ApiError {
             Error::EmptyAnswer => ApiError::new(Code::AnswerEmpty, message),
             Error::EmptyPage => ApiError::new(Code::RequestInvalid, message),
             Error::PageTooLarge => ApiError::new(Code::PayloadTooLarge, message),
+            Error::TooManyAnswers | Error::TooManyBytes => {
+                ApiError::new(Code::QuestionFull, message)
+            }
+            Error::TooFast { retry_after } => ApiError {
+                retry_after: Some(retry_after),
+                ..ApiError::new(Code::RateLimited, message)
+            },
             Error::Store(cause) => ApiError::internal(cause),
             Error::Unavailable(cause) => ApiError::new(
                 Code::StorageUnavailable,
@@ -238,6 +255,10 @@ impl From<serfa_core::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut res = self.code.status().into_response();
+        if let Some(seconds) = self.retry_after {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, seconds.into());
+        }
         res.extensions_mut().insert(self);
         res
     }
