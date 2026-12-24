@@ -34,6 +34,14 @@ impl PublicUrl {
     pub fn origin(&self) -> &str {
         &self.0
     }
+
+    /// Whether a request that names `host` came to this address. The very
+    /// `host[:port]`, but for its case: another port is another server.
+    pub fn is_host(&self, host: &str) -> bool {
+        self.0
+            .strip_prefix("https://")
+            .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+    }
 }
 
 #[cfg(test)]
