@@ -478,18 +478,68 @@ impl Capped {
     }
 }
 
-/// Charges each element the tree builder holds, open or to be reopened, and
-/// its attributes: what a token can make it scan, compare or copy.
-impl html5ever::tree_builder::Tracer for Capped {
+/// What the tree builder holds when a token comes: the elements open or to
+/// be reopened, and their attributes. A token can make it scan, compare or
+/// copy them all.
+struct Held<'a> {
+    document: std::cell::Ref<'a, scraper::Html>,
+    elements: std::cell::Cell<usize>,
+    attributes: std::cell::Cell<usize>,
+}
+
+impl html5ever::tree_builder::Tracer for Held<'_> {
     type Handle = Handle;
 
     fn trace_handle(&self, node: &Handle) {
-        let document = self.document();
-        let element = document
-            .tree
-            .get(*node)
-            .and_then(|n| n.value().as_element());
-        self.charge(element.map_or(0, |e| e.attrs.len()).saturating_add(1));
+        let node = self.document.tree.get(*node);
+        let element = node.and_then(|n| n.value().as_element());
+        let attributes = element.map_or(0, |e| e.attrs.len());
+        self.elements.set(self.elements.get().saturating_add(1));
+        self.attributes
+            .set(self.attributes.get().saturating_add(attributes));
+    }
+}
+
+impl Held<'_> {
+    /// The work `token` can take.
+    fn work(&self, token: &html5ever::tokenizer::Token) -> usize {
+        use html5ever::local_name;
+        use html5ever::tokenizer::{Tag, TagKind, Token};
+
+        let (elements, attributes) = (self.elements.get(), self.attributes.get());
+        let of_tag = match token {
+            Token::TagToken(Tag {
+                kind: TagKind::StartTag,
+                name,
+                attrs,
+                ..
+            }) => match *name {
+                // Its attributes are copied and sorted for each formatting
+                // element held, to find three alike.
+                local_name!("a")
+                | local_name!("b")
+                | local_name!("big")
+                | local_name!("code")
+                | local_name!("em")
+                | local_name!("font")
+                | local_name!("i")
+                | local_name!("nobr")
+                | local_name!("s")
+                | local_name!("small")
+                | local_name!("strike")
+                | local_name!("strong")
+                | local_name!("tt")
+                | local_name!("u") => attrs.len().saturating_mul(elements),
+                // A second one adds its attributes to the first, each
+                // inserted among those already there.
+                local_name!("html") | local_name!("body") => {
+                    attrs.len().saturating_mul(attributes) / INSERTIONS_PER_WORK
+                }
+                _ => 0,
+            },
+            _ => 0,
+        };
+        elements.saturating_add(attributes).saturating_add(of_tag)
     }
 }
 
@@ -510,8 +560,19 @@ impl html5ever::tokenizer::TokenSink for Capped {
             Token::NullCharacterToken => self.emitted.set(true),
             _ => {
                 self.emitted.set(true);
-                self.builder.trace_handles(self);
+                let held = Held {
+                    document: self.document(),
+                    elements: Default::default(),
+                    attributes: Default::default(),
+                };
+                self.builder.trace_handles(&held);
+                self.charge(held.work(&token));
             }
+        }
+        // One tag can hold the whole cost: past a cap, it is not built. The
+        // analysis stops after it, and lets the page through.
+        if matches!(token, Token::TagToken(_)) && self.is_over() {
+            return html5ever::tokenizer::TokenSinkResult::Continue;
         }
         self.builder.process_token(token, line_number)
     }
@@ -528,6 +589,8 @@ impl html5ever::tokenizer::TokenSink for Capped {
 
 /// The attributes of a tag the tokenizer has not emitted yet. It compares
 /// each with all those before it, and nothing else shows until the tag ends.
+/// Those named twice count too, though the tokenizer drops them: only a page
+/// with tens of thousands of them in one tag could tell.
 #[derive(Default)]
 struct OpenTag {
     state: TagState,
@@ -607,17 +670,23 @@ const LIMITS: Limits = Limits {
 /// the same verdict on a busy machine. html5ever takes more than linear time
 /// on some pages: nested elements, the attributes of one tag, end tags under
 /// deep nesting. For each token, one unit is an element the parser holds, or
-/// an attribute of it. In release, 0.7 to 2 s for the whole of it, against
-/// 2,300,000 units and 100 ms for 1 MiB of ordinary markup in a `<template>`.
+/// an attribute of it; [`Held::work`] adds what one tag multiplies. In
+/// release, up to 2 s for the whole of it, against 2,300,000 units and 100 ms
+/// for 1 MiB of ordinary markup in a `<template>`.
 const ANALYSIS_WORK: usize = 33_554_432;
 
 /// How many attributes of one tag the tokenizer compares for one unit of
 /// work: about 0.3 ns each in release, against 20 ns or more.
 const ATTRIBUTES_PER_WORK: usize = 64;
 
+/// How many attributes of a second `<html>` or `<body>` are inserted among
+/// those of the first for one unit of work: about 1.7 ns each in release.
+const INSERTIONS_PER_WORK: usize = 16;
+
 /// How long an analysis may run, whatever it counted: a net against a cost
 /// the caps would miss. Far above what they allow, so that it does not decide
-/// a verdict. A page it stops is let through, as past a cap.
+/// a verdict. It is looked at between two chunks: it does not interrupt a
+/// token. A page it stops is let through, as past a cap.
 const ANALYSIS_NET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many nodes the analysis may build: reopened formatting elements
@@ -1791,6 +1860,50 @@ mod tests {
         }
     }
 
+    /// One tag that costs the parser its attributes times what it holds: a
+    /// formatting element compared with those before it, a second `<html>`
+    /// merged into the first. Past the cap, the parser does not get it.
+    #[test]
+    fn a_tag_too_costly_to_build_is_let_through() {
+        let cap = 1 << 20;
+        let limits = Limits {
+            work: cap,
+            ..UNTIMED
+        };
+        let formatting = |n: usize| {
+            let held: String = (0..150).map(|i| format!("<b c={i}>")).collect();
+            attributes(&format!("<template>{held}<b"), n) + ">"
+        };
+        let merged = |n: usize| {
+            let first = attributes("<html", n).replace(" a", " b");
+            attributes(&format!("{first}><html"), n) + ">"
+        };
+        for (name, below, past) in [
+            ("formatting", formatting(2_000), formatting(5_000)),
+            ("merged", merged(3_000), merged(5_000)),
+        ] {
+            let (blank, _, work) = analyze(&below, limits);
+            assert!(blank, "{name}");
+            assert!((cap / 2..cap).contains(&work), "{name}: {work}");
+            let (blank, _, work) = analyze(&past, limits);
+            assert!(!blank, "{name}");
+            assert!(work > cap, "{name}: {work}");
+        }
+        // Not even <html> is built for this <p>: only the document is there.
+        let none = Limits { work: 0, ..UNTIMED };
+        assert_eq!(analyze("<p>", none), (false, 1, 1));
+        // The text that ends a page is still read: no chunk follows it.
+        assert!(!analyze("&", none).0);
+    }
+
+    /// The cap is what an analysis may take, not the first value refused.
+    #[test]
+    fn page_analysis_may_take_its_whole_work() {
+        let within = |work: usize| Limits { work, ..UNTIMED };
+        assert!(analyze("<!---->", within(1)).0);
+        assert!(!analyze("<!---->", within(0)).0);
+    }
+
     /// 1 MiB of ordinary markup in a `<template>`, with nothing in the body,
     /// is far below the caps: it is still found blank.
     #[test]
@@ -1830,6 +1943,8 @@ mod tests {
         assert_eq!(work("<head><!---->"), 1 + 4 + 4);
         // An attribute of a held element counts as an element does.
         assert_eq!(work("<html a b><!---->"), 1 + 4 + 4);
+        // Those of an end tag are dropped.
+        assert_eq!(work("<b></b a b>"), work("<b></b>"));
     }
 
     /// Attributes are counted while their tag is still open, wherever it

@@ -32,12 +32,13 @@ The check, here and on `PUT /questions/{id}/page`, stops at the first
 confirmed body content. A page it cannot judge within 524,288 parsed nodes
 or 33,554,432 units of parsing work is accepted: it was not shown to be
 blank. For each token, one unit is an element the parser holds open or may
-reopen, or an attribute of it; 64 comparisons between the attributes of one
-tag also count as one. An ordinary page stays far below: only thousands of
-nested elements, or tens of thousands of attributes in one tag, reach that
-bound before any body content. Both bounds depend on the page alone, so a
-page gets the same verdict on a busy machine. As a safety net, an analysis
-that still runs after 30 seconds stops, and the page is accepted.
+reopen, or an attribute of it. Comparing, copying, and merging the attributes
+of one tag counts too, repeated names included. An ordinary page stays far
+below: only thousands of nested elements, or thousands of attributes in one
+tag, reach that bound before any body content. Both bounds depend on the page
+alone, so a page gets the same verdict on a busy machine. As a safety net,
+Serfa looks at the clock after every 4 KiB it reads: past 30 seconds, it reads
+no further and accepts the page. It does not interrupt a token.
 Serfa accepts only regular files and ignores directory entries. Each file
 path must be unique, relative, encoded in UTF-8, and at most 256 bytes.
 Empty segments, `.`, `..`, backslashes, and control characters are
