@@ -6,6 +6,8 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use super::client::{Client, Failure, parse_body};
 use super::{out, text};
+use crate::bounds::MAX_ERRORS_BYTES;
+use crate::http::MAX_ANSWER_BODY;
 
 /// A closure is the last line on stdout, not an error.
 pub const CLOSED: i32 = 8;
@@ -210,10 +212,14 @@ fn leave_when_nobody_reads() {
     });
 }
 
-/// The largest event the CLI holds: an answer serfa stores (1 MiB), its
-/// comment and errors, with room to spare. Past it, the stream is not
-/// serfa's (another process on the port), and the watch stops.
-const MAX_EVENT: usize = 4 << 20;
+/// The largest event the CLI holds. Past it, the stream is not serfa's
+/// (another process on the port), and the watch stops.
+const MAX_EVENT: usize = 8 << 20;
+
+/// Every answer serfa takes fits: the stream writes each line break of its
+/// JSON as `\n` and `data: `, seven bytes for one; then come its errors, and
+/// a KiB for the rest (its instant, its provenance, the names of its fields).
+const _: () = assert!(7 * MAX_ANSWER_BODY + MAX_ERRORS_BYTES + 1024 <= MAX_EVENT);
 
 /// Server-Sent Events, cut into events as the bytes come. Lines may end in
 /// `\n`, `\r\n` or `\r`, as SSE allows: all become `\n`. An answer is an
@@ -409,7 +415,7 @@ mod tests {
     fn an_event_past_the_bound_stops_the_watch() {
         let mut events = Events::default();
         let chunk = vec![b'x'; 1 << 20];
-        for _ in 0..4 {
+        for _ in 0..8 {
             assert!(events.push(&chunk).is_ok());
         }
         assert_eq!(events.push(b"x").unwrap_err().exit(), 1);
