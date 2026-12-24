@@ -1,7 +1,7 @@
 # Serfa error contract
 
 This document defines failures and rejections across HTTP, the CLI,
-question pages, and the dashboard. It was introduced in #11 and extends
+form pages, and the dashboard. It was introduced in #11 and extends
 [contract v3](contract-v3.md).
 
 ## Format
@@ -38,7 +38,7 @@ messages, and the underlying cause stay in the log under that ID.
 - **CLI.** The [CLI](cli.md#errors-and-exit-codes) uses the exit code from
   the table and writes the message to standard error. With `--json`, it
   writes the complete error object. The four CLI-only codes are local
-  to the CLI. `serfa watch` exits with `8` when its question closes
+  to the CLI. `serfa watch` exits with `8` when its form closes
   ([contract v5](contract-v5.md#serfa-watch)): not an error, so nothing
   goes to standard error.
 
@@ -50,16 +50,16 @@ mapping before it compiles. A test keeps the table in sync with the code.
 
 | `code` | HTTP | CLI | When |
 |---|---|---|---|
-| `request_invalid` | 400 | 4 | Unreadable body or wrong object shape, more than 64 fields, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, closure, reopening, or link body of the wrong shape, closure, reopening, or link that names a question twice, names itself, or names more than 1,000 questions, or `answer` or `schema` deeper than 64 levels |
+| `request_invalid` | 400 | 4 | Unreadable body or wrong object shape, more than 64 fields, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, closure, reopening, or link body of the wrong shape, closure, reopening, or link that names a form twice, names itself, or names more than 1,000 forms, or `answer` or `schema` deeper than 64 levels |
 | `unauthorized` | 401 | 7 | Missing or invalid token, or invalid page key |
 | `forbidden_origin` | 403 | 7 | Non-loopback or repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
-| `form_not_found` | 404 | 3 | No question has that ID |
-| `page_not_found` | 404 | 3 | The question has no page |
+| `form_not_found` | 404 | 3 | No form has that ID |
+| `page_not_found` | 404 | 3 | The form has no page |
 | `route_not_found` | 404 | 1 | Unknown route. The CLI may be newer than the server. |
 | `method_not_allowed` | 405 | 1 | Known route with an unsupported method |
-| `form_exists` | 409 | 5 | The ID is already in use. Questions are immutable. |
-| `form_closed` | 409 | 5 | The question to close or supersede is closed already ([contract v5](contract-v5.md#closure)). |
-| `form_open` | 409 | 5 | The question to reopen is open already ([contract v5](contract-v5.md#reopening)). |
+| `form_exists` | 409 | 5 | The ID is already in use. Forms are immutable. |
+| `form_closed` | 409 | 5 | The form to close or supersede is closed already ([contract v5](contract-v5.md#closure)). |
+| `form_open` | 409 | 5 | The form to reopen is open already ([contract v5](contract-v5.md#reopening)). |
 | `payload_too_large` | 413 | 4 | Body or page exceeds the size limit |
 | `schema_invalid` | 422 | 4 | Unusable JSON Schema, unknown keyword (path in `details`), or schema set to `false` |
 | `answer_empty` | 422 | 4 | Missing both `answer` and `comment` |
@@ -110,5 +110,5 @@ is reserved for quotas in #17.
 
 | Topic | Selection | Alternatives considered |
 |---|---|---|
-| Error-code granularity | One code per cause, with a single HTTP status. The CLI groups these codes into seven exit codes. | A code per HTTP status, such as `not_found` or `conflict`, would duplicate the status. Clients that need to distinguish a missing page from a missing question, or a rejected schema from unreadable JSON, would have to parse an unstable message. |
+| Error-code granularity | One code per cause, with a single HTTP status. The CLI groups these codes into seven exit codes. | A code per HTTP status, such as `not_found` or `conflict`, would duplicate the status. Clients that need to distinguish a missing page from a missing form, or a rejected schema from unreadable JSON, would have to parse an unstable message. |
 | Unreadable database at startup | Start in degraded mode. Requests return `storage_unavailable` and the log gives the path, cause, and remedy. | Exiting with a message would have launchd restart Serfa every 10 seconds under `brew services` (`keep_alive`). Clients would see an unreachable server without the cause. |
