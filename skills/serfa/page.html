@@ -12,7 +12,9 @@
   h1 { font-size: 22px; margin: 0 0 4px; }
   .muted { color: var(--muted); }
   .desc { margin: 8px 0 24px; white-space: pre-wrap; }
-  .field { margin: 0 0 20px; }
+  .field { margin: 0 0 20px; scroll-margin-top: 20px; }
+  .field.missing { border-left: 3px solid var(--bad); padding-left: 12px; }
+  .field .missing-note { color: var(--bad); font-weight: 600; margin: 0 0 6px; }
   label.name { display: block; font-weight: 600; margin-bottom: 4px; }
   .req { color: var(--bad); }
   .help { color: var(--muted); font-size: 13px; margin: 2px 0 6px; white-space: pre-wrap; }
@@ -97,7 +99,11 @@ async function showForm(id, confirmation) {
   const required = new Set(s.required || []);
   const readers = [];
   const fields = isObject
-    ? Object.entries(s.properties).map(([name, p]) => field(name, p, required.has(name), readers))
+    ? Object.entries(s.properties).map(([name, p]) => {
+        const box = field(name, p, required.has(name), readers);
+        box.dataset.key = name;
+        return box;
+      })
     : [rawField('Réponse (JSON)', s.description, readers, '')];
   const comment = el('textarea', { className: 'comment', placeholder: 'Facultatif' });
   const msg = el('div', { role: 'status' });
@@ -108,8 +114,9 @@ async function showForm(id, confirmation) {
     send, msg);
 
   let revision = 0;
-  form.addEventListener('input', () => {
+  form.addEventListener('input', e => {
     revision++;
+    unmark(e.target.closest('.field.missing'));
     confirmation?.querySelector('.authorization-text')?.parentElement.remove();
   });
   form.onsubmit = async e => {
@@ -119,6 +126,20 @@ async function showForm(id, confirmation) {
     try { answer = readers.length && isObject ? collect(readers) : readers[0]?.(); }
     catch (err) { msg.className = 'msg bad'; msg.textContent = err.message; return; }
     const body = { comment: comment.value.trim() };
+    // serfa keeps an answer without a required question, but flags it: nothing leaves until each has one.
+    // A comment alone still leaves: it is a valid reply, to say why one does not answer.
+    const missing = isObject && (answer || !body.comment)
+      ? fields.filter(f => required.has(f.dataset.key) && !Object.hasOwn(answer ?? {}, f.dataset.key)) : [];
+    if (missing.length) {
+      missing.forEach(mark);
+      const rest = missing.length - 1;
+      msg.className = 'msg bad';
+      msg.textContent = `Rien n’est parti. Réponse obligatoire : ${s.properties[missing[0].dataset.key].title || missing[0].dataset.key}`
+        + (rest ? ` (et ${rest} autre${rest > 1 ? 's' : ''})` : '');
+      missing[0].scrollIntoView();
+      missing[0].querySelector('input, select, textarea').focus({ preventScroll: true });
+      return;
+    }
     const submittedRevision = revision;
     if (answer !== undefined) body.answer = answer;
     confirmation?.remove();
@@ -186,6 +207,19 @@ function closedBanner(c) {
     el('p', { className: 'muted', textContent: 'Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.' }));
 }
 
+// A required question left empty says so next to its name, until the person touches it.
+function mark(box, i) {
+  unmark(box);
+  box.classList.add('missing');
+  const note = el('p', { className: 'missing-note', id: 'missing-' + i, textContent: 'Réponds à cette question avant d’envoyer.' });
+  box.querySelector('.name').after(note);
+  box.querySelector('input, select, textarea').setAttribute('aria-describedby', note.id);
+}
+function unmark(box) {
+  box?.classList.remove('missing');
+  box?.querySelector('.missing-note')?.remove();
+}
+
 // Each reader returns the question's value, or undefined when left empty.
 function collect(readers) {
   const out = {};
@@ -218,7 +252,7 @@ function field(name, p, isRequired, readers) {
     read = () => input.value === '' ? undefined : Number(input.value);
   } else if (p.type === 'string') {
     input = p.maxLength && p.maxLength <= 200 ? el('input', { type: 'text' }) : el('textarea', { className: 'comment' });
-    read = () => input.value === '' ? undefined : input.value;
+    read = () => input.value.trim() === '' ? undefined : input.value;
   } else {
     return rawField(p.title || name, p.description, readers, name, isRequired);
   }

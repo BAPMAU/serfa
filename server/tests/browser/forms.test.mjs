@@ -162,6 +162,122 @@ test('briefing: « Autre » answers {other}, and is asked for its text first', a
   assert.deepEqual(posts, [{ answer: { archi: { other: 'deux files' }, v1: ['dlq', { other: 'un journal' }] }, comment: '' }]);
 });
 
+// A required question left empty: nothing leaves, and the page designates it.
+// serfa flags such an answer (valid: false) but keeps it, so the page asks before sending.
+const other = { type: 'object', properties: { other: { type: 'string', minLength: 1 } }, required: ['other'], additionalProperties: false };
+const requiring = (properties, required) => ({ ...question, schema: { type: 'object', properties, required, additionalProperties: false } });
+
+async function posting(t, template, form) {
+  const page = await formPage(t, template);
+  const posts = [];
+  await page.route(endpoint, route => route.fulfill({ json: form }));
+  await page.route(endpoint + '/answers', route => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: stored(true) });
+  });
+  await page.goto(endpoint + '/page');
+  // Both pages mark the required questions once they have read the form.
+  await page.locator(template === 'page' ? '.req' : '.tag.required').first().waitFor();
+  return { page, posts };
+}
+const missing = page => page.locator('.missing').evaluateAll(all => all.map(n => n.dataset.key));
+const focused = page => page.evaluate(() => document.activeElement.name);
+
+test('page: a required question left empty is designated and nothing is sent', async t => {
+  const { page, posts } = await posting(t, 'page', requiring({
+    color: { title: 'Couleur', enum: ['bleu', 'rouge'] },
+    size: { title: 'Taille', type: 'integer' },
+    why: { title: 'Raison', type: 'string' },
+    print: { title: 'Imprimer', type: 'boolean' },
+    tags: { title: 'Étiquettes', type: 'array' },
+    note: { type: 'string' },
+  }, ['color', 'size', 'why', 'print', 'tags']));
+  const send = page.getByRole('button', { name: 'Envoyer' });
+  await send.click();
+  await page.getByText('Rien n’est parti. Réponse obligatoire : Couleur (et 4 autres)').waitFor();
+  assert.deepEqual(await missing(page), ['color', 'size', 'why', 'print', 'tags']);
+  assert.equal(await focused(page), 'f_color');
+  assert.equal(await page.getByText('Réponds à cette question avant d’envoyer.').count(), 5);
+
+  await page.getByLabel('rouge').check();
+  assert.deepEqual(await missing(page), ['size', 'why', 'print', 'tags'], 'an answer clears its mark');
+  await page.locator('[data-key=size] input').fill('0');
+  await page.locator('[data-key=why] textarea').fill('   ');
+  await page.locator('[data-key=print] select').selectOption('false');
+  await page.locator('[data-key=tags] textarea').fill('[]');
+  await send.click();
+  await page.getByText('Réponse obligatoire : Raison', { exact: false }).waitFor();
+  assert.deepEqual(await missing(page), ['why'], '0, false and [] are answers, blanks are not');
+  assert.equal(await page.locator('[data-key=why] textarea').evaluate(n => n === document.activeElement), true);
+  assert.deepEqual(posts, []);
+
+  await page.locator('[data-key=why] textarea').fill('lisible');
+  await send.click();
+  await page.getByText('Réponse enregistrée.').waitFor();
+  assert.deepEqual(posts, [{ answer: { color: 'rouge', size: 0, why: 'lisible', print: false, tags: [] }, comment: '' }]);
+});
+
+test('briefing: a required question left empty is designated and nothing is sent', async t => {
+  const { page, posts } = await posting(t, 'briefing', requiring({
+    archi: { anyOf: [{ enum: ['retry', 'queue', 'saas'] }, other] }, store: { enum: ['pg', 'redis', 'sqs'] },
+    delay: { type: 'integer' }, prio: { type: 'array' }, v1: { type: 'array' }, constraints: { type: 'string' },
+  }, ['archi', 'store', 'prio', 'v1', 'constraints']));
+  const send = page.locator('#submit');
+  const status = page.locator('#status');
+  await send.click();
+  await page.getByText('Rien n’est parti. Réponse obligatoire : Quelle architecture d’envoi ? (et 3 autres)').waitFor();
+  // `store` shows only for the queue: the person cannot answer it here.
+  assert.deepEqual(await missing(page), ['archi', 'prio', 'v1', 'constraints']);
+  assert.equal(await focused(page), 'archi');
+
+  await page.locator('[name=archi][value=queue]').check();
+  assert.deepEqual(await missing(page), ['prio', 'v1', 'constraints'], 'an answer clears its mark');
+  await page.locator('[name=v1][value=dlq]').check();
+  await page.locator('[name=constraints]').fill('aucune');
+  await send.click();
+  assert.match(await status.innerText(), /Réponse obligatoire : Sur quoi poser la file \? \(et 1 autre\)/);
+  assert.deepEqual(await missing(page), ['store', 'prio']);
+  await page.locator('[name=store][value=pg]').check();
+  await send.click();
+  // The order shown may be the right one: keeping it is an answer, without moving anything.
+  const keep = page.getByRole('button', { name: 'Garder cet ordre' });
+  assert.equal(await keep.evaluate(n => n === document.activeElement), true);
+  await keep.click();
+  assert.deepEqual(await missing(page), []);
+  assert.deepEqual(posts, []);
+
+  await send.click();
+  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  assert.deepEqual(posts, [{ answer: { archi: 'queue', store: 'pg', prio: ['rel', 'lat', 'ops', 'cost'], v1: ['dlq'], constraints: 'aucune' }, comment: '' }]);
+});
+
+test('briefing: « Autre » answers a required question with its text only', async t => {
+  const { page, posts } = await posting(t, 'briefing', requiring({
+    archi: { anyOf: [{ enum: ['retry', 'queue', 'saas'] }, other] },
+  }, ['archi']));
+  await page.locator('[name=archi][value=__other]').check();
+  await page.locator('#submit').click();
+  await page.getByText('Précise « Autre » : Quelle architecture d’envoi ?').waitFor();
+  assert.deepEqual(await missing(page), ['archi']);
+  assert.equal(await focused(page), 'archi:other');
+  assert.deepEqual(posts, []);
+  await page.locator('[name="archi:other"]').fill('deux files');
+  assert.deepEqual(await missing(page), []);
+  await page.locator('#submit').click();
+  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  assert.deepEqual(posts, [{ answer: { archi: { other: 'deux files' } }, comment: '' }]);
+});
+
+for (const template of ['page', 'briefing']) {
+  test(`${template}: a comment alone answers a form with required questions`, async t => {
+    const { page, posts } = await posting(t, template, requiring({ archi: { enum: ['retry', 'queue'] } }, ['archi']));
+    await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('je ne peux pas trancher');
+    await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
+    await page.getByText(/Réponse enregistrée/).first().waitFor();
+    assert.deepEqual(posts, [{ comment: 'je ne peux pas trancher' }]);
+  });
+}
+
 test('briefing: a question answered by one line of text or a number is sent', async t => {
   const page = await formPage(t, 'briefing');
   const posts = [];
