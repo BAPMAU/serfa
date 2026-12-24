@@ -6,7 +6,7 @@
 - **Send a small fix** directly as a pull request against `main`. For a change
   to a command, a route, or a page, open an issue first so that we agree on the
   behavior before you write it.
-- **Before review**, run the checks below. `test`, `rust`, `macos`,
+- **Before review**, run the checks below. `test`, `rust`, `macos`, `links`,
   `cargo-audit`, and `npm-audit` must pass to merge. Reviewers follow the
   [coding standards](CODING_STANDARDS.md).
 
