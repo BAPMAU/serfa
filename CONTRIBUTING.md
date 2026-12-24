@@ -6,7 +6,7 @@
 - **Send a small fix** directly as a pull request against `main`. For a change
   to a command, a route, or a page, open an issue first so that we agree on the
   behavior before you write it.
-- **Before review**, run the checks below. `test`, `rust`, `macos`,
+- **Before review**, run the checks below. `test`, `rust`, `macos`, `links`,
   `cargo-audit`, and `npm-audit` must pass to merge. Reviewers follow the
   [coding standards](CODING_STANDARDS.md).
 
@@ -62,6 +62,16 @@ runs on Ubuntu.
 ```sh
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+```
+
+The `links` job checks the relative links and the anchors of every tracked
+Markdown file with [lychee](https://github.com/lycheeverse/lychee). It
+requests no external link. Run it on Linux or in CI to catch a file name in
+the wrong case, which macOS accepts.
+
+```sh
+cargo install --locked --version 0.24.2 lychee
+git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
 ```
 
 The Rust integration tests open local ports. A clone, the tools listed
