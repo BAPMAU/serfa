@@ -200,6 +200,8 @@ async fn create(
 /// `{"ids": [...], "reason": "cancelled" | "superseded", "superseded_by":
 /// "...", "comment": "..."}`: closes every question of `ids`, or none.
 /// The token or the dashboard key: the dashboard closes questions too.
+/// The result leaves the comment out: the client just sent it, and it would
+/// come back once per question.
 async fn close(
     State(app): State<App>,
     Extension(provenance): Extension<ClosureProvenance>,
@@ -220,6 +222,10 @@ async fn close(
     .await
     {
         Ok(closure) => {
+            let closure = Closure {
+                comment: String::new(),
+                ..closure
+            };
             let closed: Vec<_> = ids
                 .into_iter()
                 .map(|id| serde_json::json!({"id": id, "closure": ClosureView::from(closure.clone())}))

@@ -149,7 +149,9 @@ comment, through `POST /closures` with the dashboard key
 The server closes all the picked forms or none. On a refusal, for
 example a form closed meanwhile in another tab, the bar shows
 `Rien n’a été archivé :` and the reason, keeps the selection, and the list
-reloads. The dashboard only cancels: superseding a form with another
+reloads. A comment [too long for the forms picked](contract-v8.md#closing-many-forms)
+stays in the bar, which says to shorten it or to archive fewer forms at once:
+1,000 forms, the most at once, take a comment of 1,048 bytes. The dashboard only cancels: superseding a form with another
 goes through `serfa close --superseded-by`.
 
 The menu of an archived row has `Rouvrir` instead, which reopens that form
