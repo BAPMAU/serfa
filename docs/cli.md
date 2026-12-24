@@ -351,7 +351,7 @@ prints its answers, then the closure, and exits with `8` at once.
 The command exits with `0` on `SIGTERM`, `130` on
 `Ctrl-C` so a shell loop can stop, and `6` if the stream closes, including after a restore
 (`serfa closed the stream of <id>`, with the cause). It accepts SSE lines
-ending in `\n`, `\r\n`, or `\r`. An event larger than 4 MiB gives exit
+ending in `\n`, `\r\n`, or `\r`. An event larger than 8 MiB gives exit
 code `1` because the stream is inconsistent with Serfa's limits. Line
 breaks in comments are shown as `\u{a}` to keep each answer on one line.
 

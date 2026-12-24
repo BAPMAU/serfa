@@ -9,9 +9,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::sync::LazyLock;
 
-use jsonschema::error::ValidationErrorKind;
+use jsonschema::error::{ValidationError, ValidationErrorKind};
 use serde_json::Value;
 use serfa_core::{Json, SchemaError, SchemaValidator};
+
+use crate::bounds::{CUT, ErrorList, MAX_ERROR_TEXT, start_of};
 
 pub struct JsonSchema;
 
@@ -60,9 +62,6 @@ static KEYWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     .flat_map(|keywords| keywords.keys().map(String::as_str))
     .collect()
 });
-
-/// The most errors a verdict or a refusal lists.
-const MAX_ERRORS: usize = 100;
 
 /// The most subschemas checking one value may go through, `$ref`s inlined.
 pub(crate) const MAX_SCHEMA_COST: u64 = 100_000;
@@ -229,6 +228,329 @@ fn target(reference: &str, seen: &Refs) -> Option<String> {
     }
 }
 
+/// The most memory the crate may take to list the errors of one value. It
+/// builds them all before it gives the first, each with its whole path: what
+/// serfa keeps of them bounds nothing there. Past it, serfa asks the crate
+/// for the verdict alone, which builds no error.
+const MAX_LISTING: u64 = 64 << 20;
+
+/// What the crate takes for one error, beside the texts it copies.
+const ERROR_BYTES: u64 = 512;
+
+/// What the crate takes for one JSON value it copies, beside its texts.
+const VALUE_BYTES: u64 = 128;
+
+/// How many errors a meta-schema of JSON Schema gives for one value, at
+/// most: one for its type from each of its eight parts.
+const META_ERRORS: u64 = 8;
+
+/// Whether the crate can list every error `value` may have against `root`
+/// within [`MAX_LISTING`]. An estimate from above, that counts each keyword
+/// that meets a value as an error. It takes no longer than its budget: each
+/// step spends some, even one that can give no error.
+fn listable(root: &Value, value: &Value) -> bool {
+    let mut names = HashMap::new();
+    collect_names(root, &mut String::new(), &mut names);
+    let backtracks = backtracks(root);
+    let mut listing = Listing {
+        refs: Refs {
+            root,
+            names,
+            done: HashMap::new(),
+            open: HashSet::new(),
+            unresolved: None,
+        },
+        left: if backtracks {
+            MAX_LISTING / MAX_RUNS
+        } else {
+            MAX_LISTING
+        },
+    };
+    listing.visit(root, value, 0, backtracks, 0).is_some()
+}
+
+/// How many lists of errors the crate compares, each with its messages
+/// whole, once a pattern reaches the backtracking limit on a value.
+const MAX_RUNS: u64 = 64;
+
+/// Whether a pattern of the schema may reach that limit: only one that looks
+/// around, or back at a group, is matched by backtracking.
+fn backtracks(schema: &Value) -> bool {
+    let looks = |pattern: &str| {
+        ["(?=", "(?!", "(?<", "\\k"]
+            .iter()
+            .any(|s| pattern.contains(s))
+            || pattern
+                .split('\\')
+                .skip(1)
+                .any(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let own = schema.as_object().is_some_and(|keywords| {
+        let pattern = keywords.get("pattern").and_then(Value::as_str);
+        let names = keywords.get("patternProperties").and_then(Value::as_object);
+        pattern.is_some_and(looks) || names.is_some_and(|n| n.keys().any(|k| looks(k)))
+    });
+    own || children(schema).any(|(_, child)| backtracks(child))
+}
+
+/// As [`listable`], for a schema checked against [`STRICT`].
+fn strictly_listable(schema: &Value) -> bool {
+    schema_errors(schema, 0) <= MAX_LISTING
+}
+
+/// What the errors of `schema` may take. An unknown keyword is one error,
+/// whatever it holds; the options of an `enum` and other data are none.
+fn schema_errors(schema: &Value, path: u64) -> u64 {
+    let own = ERROR_BYTES.saturating_add(path).saturating_mul(META_ERRORS);
+    let below = |under: &Value, path: u64| {
+        children(under).fold(0u64, |total, (step, child)| {
+            total.saturating_add(schema_errors(child, path.saturating_add(step)))
+        })
+    };
+    let Value::Object(keywords) = schema else {
+        return own.saturating_add(below(schema, path));
+    };
+    keywords.iter().fold(own, |total, (keyword, says)| {
+        let path = path.saturating_add(step(keyword));
+        let one = ERROR_BYTES.saturating_add(path);
+        total.saturating_add(match keyword.as_str() {
+            "const" | "enum" | "default" | "examples" => one,
+            "properties" | "$defs" | "patternProperties" | "dependentSchemas" | "definitions" => {
+                one.saturating_mul(META_ERRORS)
+                    .saturating_add(below(says, path))
+            }
+            // Read as a schema or as a list of names: an error of either
+            // comes with a copy.
+            "dependencies" => copied(says)
+                .saturating_mul(2)
+                .saturating_add(below(says, path)),
+            known if KEYWORDS.contains(known) => schema_errors(says, path),
+            _ => one,
+        })
+    })
+}
+
+/// One error for each value in `value`, itself included, with its path.
+fn spread(value: &Value, path: u64) -> u64 {
+    children(value).fold(ERROR_BYTES.saturating_add(path), |total, (step, child)| {
+        total.saturating_add(spread(child, path.saturating_add(step)))
+    })
+}
+
+/// The values right under `value`, each with what it adds to the path: a
+/// name is escaped there, to twice its length at most.
+fn children(value: &Value) -> Box<dyn Iterator<Item = (u64, &Value)> + '_> {
+    match value {
+        Value::Object(members) => Box::new(members.iter().map(|(k, v)| (step(k), v))),
+        Value::Array(items) => Box::new(items.iter().map(|v| (INDEX_STEP, v))),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
+/// What the index of an array adds to a path.
+const INDEX_STEP: u64 = 8;
+
+fn step(name: &str) -> u64 {
+    (name.len() as u64).saturating_mul(2).saturating_add(1)
+}
+
+/// What a copy of `value` takes.
+fn copied(value: &Value) -> u64 {
+    let own = match value {
+        Value::String(text) => VALUE_BYTES.saturating_add(text.len() as u64),
+        _ => VALUE_BYTES,
+    };
+    children(value).fold(own, |total, (step, child)| {
+        total.saturating_add(step).saturating_add(copied(child))
+    })
+}
+
+struct Listing<'a> {
+    refs: Refs<'a>,
+    left: u64,
+}
+
+impl<'a> Listing<'a> {
+    /// `None` once the budget is over: the estimate stops there.
+    fn spend(&mut self, bytes: u64) -> Option<()> {
+        self.left = self.left.checked_sub(bytes)?;
+        Some(())
+    }
+
+    /// Spends what the errors of `value` against `schema` may take. An error
+    /// below an `anyOf` is `kept` with a copy of the value it is about.
+    fn visit(
+        &mut self,
+        schema: &'a Value,
+        value: &Value,
+        path: u64,
+        kept: bool,
+        depth: usize,
+    ) -> Option<()> {
+        if depth > MAX_COST_DEPTH {
+            return None;
+        }
+        let deeper = depth.saturating_add(1);
+        let each =
+            ERROR_BYTES
+                .saturating_add(path)
+                .saturating_add(if kept { copied(value) } else { 0 });
+        // No keyword gives no error, but looking at the value took its time.
+        let Some(keywords) = schema.as_object().filter(|k| !k.is_empty()) else {
+            return self.spend(each);
+        };
+        for (keyword, says) in keywords {
+            self.spend(each.saturating_add(says.as_str().map_or(0, |s| s.len() as u64)))?;
+            match (keyword.as_str(), says) {
+                ("required", Value::Array(names)) => self.missing(names, each)?,
+                ("dependentRequired" | "dependencies" | "dependentSchemas", Value::Object(on)) => {
+                    for (name, then) in on {
+                        self.spend(step(name))?;
+                        match then {
+                            Value::Array(names) => self.missing(names, each)?,
+                            _ => self.visit(then, value, path, kept, deeper)?,
+                        }
+                    }
+                }
+                // Its error holds the subschema.
+                ("not", _) => self.spend(copied(says))?,
+                ("allOf", Value::Array(all)) => {
+                    for one in all {
+                        self.visit(one, value, path, kept, deeper)?;
+                    }
+                }
+                ("anyOf" | "oneOf", Value::Array(any)) => {
+                    for one in any {
+                        self.visit(one, value, path, true, deeper)?;
+                    }
+                }
+                ("then" | "else", _) => self.visit(says, value, path, kept, deeper)?,
+                ("$ref" | "$dynamicRef", Value::String(reference)) => {
+                    self.follow(reference, value, path, kept, deeper)?;
+                }
+                ("$recursiveRef", _) => self.follow("#", value, path, kept, deeper)?,
+                ("properties", Value::Object(named)) => {
+                    for (name, one) in named {
+                        self.spend(step(name))?;
+                        if let Some(child) = value.get(name) {
+                            let path = path.saturating_add(step(name));
+                            self.visit(one, child, path, kept, deeper)?;
+                        }
+                    }
+                }
+                ("patternProperties", Value::Object(patterns)) if value.is_object() => {
+                    for (pattern, one) in patterns {
+                        self.spend(step(pattern))?;
+                        self.below(one, value, path, kept, deeper)?;
+                    }
+                }
+                ("propertyNames", _) => {
+                    for name in value.as_object().into_iter().flat_map(|o| o.keys()) {
+                        // An error in the error.
+                        self.spend(each)?;
+                        let name = Value::String(name.clone());
+                        self.visit(says, &name, path, true, deeper)?;
+                    }
+                }
+                // Their error lists the names it refuses.
+                ("additionalProperties" | "unevaluatedProperties", _) if value.is_object() => {
+                    self.spend(copied(value))?;
+                    let named = keywords.get("properties");
+                    for (name, child) in value.as_object().into_iter().flatten() {
+                        if named.is_none_or(|n| n.get(name).is_none()) {
+                            let path = path.saturating_add(step(name));
+                            self.visit(says, child, path, kept, deeper)?;
+                        }
+                    }
+                }
+                ("items" | "prefixItems", Value::Array(each)) => {
+                    let items = value.as_array().into_iter().flatten();
+                    for (one, child) in each.iter().zip(items) {
+                        let path = path.saturating_add(INDEX_STEP);
+                        self.visit(one, child, path, kept, deeper)?;
+                    }
+                }
+                ("items" | "additionalItems", _) if value.is_array() => {
+                    self.below(says, value, path, kept, deeper)?;
+                }
+                ("unevaluatedItems", _) if value.is_array() => {
+                    self.spend(copied(value))?;
+                    self.below(says, value, path, kept, deeper)?;
+                }
+                // `contains`, `if` and the like give a verdict, no error.
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// One error for each of the `names` a keyword requires.
+    fn missing(&mut self, names: &[Value], each: u64) -> Option<()> {
+        names
+            .iter()
+            .try_for_each(|name| self.spend(each.saturating_add(copied(name))))
+    }
+
+    /// `schema` against every value right under `value`.
+    fn below(
+        &mut self,
+        schema: &'a Value,
+        value: &Value,
+        path: u64,
+        kept: bool,
+        depth: usize,
+    ) -> Option<()> {
+        children(value).try_for_each(|(step, child)| {
+            self.visit(schema, child, path.saturating_add(step), kept, depth)
+        })
+    }
+
+    fn follow(
+        &mut self,
+        reference: &str,
+        value: &Value,
+        path: u64,
+        kept: bool,
+        depth: usize,
+    ) -> Option<()> {
+        let root = self.refs.root;
+        let pointer = target(reference, &self.refs);
+        self.spend(pointer.as_ref().map_or(0, |p| p.len() as u64))?;
+        match pointer.and_then(|p| root.pointer(&p)) {
+            Some(schema) => self.visit(schema, value, path, kept, depth),
+            // Only a meta-schema is left: `cost` refused any other.
+            None => self.spend(spread(value, path).saturating_mul(META_ERRORS)),
+        }
+    }
+}
+
+/// What an error says. A value too long to repeat gives its start alone, so
+/// that what is wrong with it still shows.
+fn message(error: &ValidationError) -> String {
+    match error.kind() {
+        ValidationErrorKind::BacktrackLimitExceeded { .. } => {
+            return "pattern too costly to check on this value (backtracking limit): counted as not matching".into();
+        }
+        ValidationErrorKind::PropertyNames { error } => return message(error),
+        _ => {}
+    }
+    let max = MAX_ERROR_TEXT.saturating_sub(CUT.len());
+    let (text, whole) = start_of(error, max);
+    if whole {
+        return text;
+    }
+    let (mut excerpt, whole) = start_of(error.instance(), MAX_EXCERPT);
+    if !whole {
+        excerpt.push_str(CUT);
+    }
+    let (text, whole) = start_of(&error.masked_with(excerpt), max);
+    if whole { text } else { text + CUT }
+}
+
+/// How much of a value a message repeats when it cannot repeat it all, in
+/// bytes: enough to recognize it.
+const MAX_EXCERPT: usize = 100;
+
 /// A meta-schema of JSON Schema, which the crate embeds.
 fn is_meta_schema(reference: &str) -> bool {
     let uri = reference
@@ -250,12 +572,7 @@ fn is_2020_12(uri: &str) -> bool {
 impl SchemaValidator for JsonSchema {
     /// The errors point into the schema (`""` for its root).
     fn check_schema(&self, schema: &Json) -> Result<(), Vec<SchemaError>> {
-        let whole = |message: String| {
-            vec![SchemaError {
-                path: String::new(),
-                message,
-            }]
-        };
+        let whole = |message: String| only("", &message);
         let value: Value = serde_json::from_str(&schema.0).map_err(|e| whole(e.to_string()))?;
         if value == Value::Bool(false) {
             return Err(whole(
@@ -275,12 +592,7 @@ impl SchemaValidator for JsonSchema {
         if declared.is_none_or(is_2020_12) {
             strict(&value)?;
         }
-        build(&value).map_err(|e| {
-            vec![SchemaError {
-                path: e.instance_path().to_string(),
-                message: e.to_string(),
-            }]
-        })?;
+        build(&value).map_err(|e| only(e.instance_path().as_str(), &message(&e)))?;
         Ok(())
     }
 
@@ -288,12 +600,7 @@ impl SchemaValidator for JsonSchema {
     /// verdict rather than a failure: the answer is kept, `valid: false`,
     /// with why it was not checked.
     fn validate(&self, schema: &Json, instance: &Json) -> Result<Vec<SchemaError>, String> {
-        let unchecked = |why: String| {
-            Ok(vec![SchemaError {
-                path: String::new(),
-                message: format!("not checked: {why}"),
-            }])
-        };
+        let unchecked = |why: String| Ok(only("", &format!("not checked: {why}")));
         let parsed: Value = serde_json::from_str(&schema.0).map_err(|e| e.to_string())?;
         match cost(&parsed) {
             Ok(n) if n > MAX_SCHEMA_COST => return unchecked(too_costly()),
@@ -305,23 +612,39 @@ impl SchemaValidator for JsonSchema {
         }
         let validator = match build(&parsed) {
             Ok(v) => v,
-            Err(e) => return unchecked(format!("the form's schema no longer compiles: {e}")),
+            Err(e) => {
+                let why = message(&e);
+                return unchecked(format!("the form's schema no longer compiles: {why}"));
+            }
         };
         let instance: Value = serde_json::from_str(&instance.0).map_err(|e| e.to_string())?;
-        Ok(validator
-            .iter_errors(&instance)
-            .take(MAX_ERRORS)
-            .map(|e| SchemaError {
-                path: e.instance_path().to_string(),
-                message: match e.kind() {
-                    ValidationErrorKind::BacktrackLimitExceeded { .. } => {
-                        "pattern too costly to check on this value (backtracking limit): counted as not matching".into()
-                    }
-                    _ => e.to_string(),
-                },
-            })
-            .collect())
+        if !listable(&parsed, &instance) {
+            return Ok(if validator.is_valid(&instance) {
+                Vec::new()
+            } else {
+                only("", &unlisted("the answer does not match the schema"))
+            });
+        }
+        let mut errors = ErrorList::new();
+        for e in validator.iter_errors(&instance) {
+            if !errors.push(e.instance_path().as_str(), &message(&e)) {
+                break;
+            }
+        }
+        Ok(errors.into_errors())
     }
+}
+
+/// A list of one error.
+fn only(path: &str, message: &str) -> Vec<SchemaError> {
+    let mut errors = ErrorList::new();
+    errors.push(path, message);
+    errors.into_errors()
+}
+
+/// The verdict on a value [`MAX_LISTING`] leaves without its errors.
+fn unlisted(verdict: &str) -> String {
+    format!("{verdict}: it has too many values, or names too long, to list its errors")
 }
 
 fn build(schema: &Value) -> Result<jsonschema::Validator, jsonschema::ValidationError<'static>> {
@@ -335,6 +658,13 @@ fn build(schema: &Value) -> Result<jsonschema::Validator, jsonschema::Validation
 /// The schema against [`STRICT`]: unknown keywords, by name, and any other
 /// error of the meta-schema, each with its path.
 fn strict(schema: &Value) -> Result<(), Vec<SchemaError>> {
+    if !strictly_listable(schema) {
+        return if STRICT.is_valid(schema) {
+            Ok(())
+        } else {
+            Err(only("", &unlisted("not a schema of JSON Schema 2020-12")))
+        };
+    }
     let errors: Vec<SchemaError> = STRICT
         .iter_errors(schema)
         .flat_map(|e| match e.kind() {
@@ -351,7 +681,7 @@ fn strict(schema: &Value) -> Result<(), Vec<SchemaError>> {
             }
             _ => vec![SchemaError {
                 path: e.instance_path().to_string(),
-                message: e.to_string(),
+                message: message(&e),
             }],
         })
         .collect();
@@ -359,17 +689,18 @@ fn strict(schema: &Value) -> Result<(), Vec<SchemaError>> {
     // unevaluated too: keep only the deepest errors, the real ones. Sorted,
     // a path's descendants follow it: one look each.
     let prefixes: BTreeSet<String> = errors.iter().map(|e| format!("{}/", e.path)).collect();
-    let deepest: Vec<SchemaError> = errors
-        .into_iter()
-        .filter(|e| {
-            let own = format!("{}/", e.path);
-            !prefixes
-                .range::<String, _>((Bound::Excluded(&own), Bound::Unbounded))
-                .next()
-                .is_some_and(|next| next.starts_with(&own))
-        })
-        .take(MAX_ERRORS)
-        .collect();
+    let mut deepest = ErrorList::new();
+    for e in &errors {
+        let own = format!("{}/", e.path);
+        let above = prefixes
+            .range::<String, _>((Bound::Excluded(&own), Bound::Unbounded))
+            .next()
+            .is_some_and(|next| next.starts_with(&own));
+        if !above && !deepest.push(&e.path, &e.message) {
+            break;
+        }
+    }
+    let deepest = deepest.into_errors();
     if deepest.is_empty() {
         Ok(())
     } else {
@@ -483,6 +814,366 @@ mod tests {
         assert_eq!(deep, Ok(()));
         let refused = deeper.unwrap_err();
         assert!(refused[0].message.contains("too costly"), "{refused:?}");
+    }
+
+    /// What each keyword may cost in errors counts: past the budget, the
+    /// verdict comes without its list.
+    #[test]
+    fn the_listing_counts_every_keyword() {
+        use serde_json::json;
+        let many = json!(vec![0; 520_000]);
+        let held = json!({"a": many});
+        let sub = json!({"items": {"type": "string"}});
+        let objects = json!(vec![json!({"a": 1}); 10_000]);
+        let names: Vec<String> = (0..20).map(|n| format!("n{n}")).collect();
+        let texts = json!(vec!["x".repeat(1_000); 40_000]);
+        let long = "n".repeat(20_000);
+        let named: serde_json::Map<_, _> = (0..70_000).map(|n| (n.to_string(), json!(0))).collect();
+        for (schema, value) in [
+            (sub.clone(), &many),
+            (json!({"allOf": [sub]}), &many),
+            (json!({"anyOf": [sub]}), &many),
+            (json!({"oneOf": [sub]}), &many),
+            (json!({"if": true, "then": sub}), &many),
+            (json!({"if": false, "else": sub}), &many),
+            (json!({"$ref": "#/$defs/s", "$defs": {"s": sub}}), &many),
+            (
+                json!({"$dynamicRef": "#s", "$defs": {"s": {"$dynamicAnchor": "s", "allOf": [sub]}}}),
+                &many,
+            ),
+            (json!({"$ref": super::DRAFT_2020_12}), &many),
+            (
+                json!({"items": {"type": "string"}, "properties": {"a": {"$recursiveRef": "#"}}}),
+                &held,
+            ),
+            (json!({"properties": {"a": sub}}), &held),
+            (json!({"patternProperties": {"a": sub}}), &held),
+            (json!({"additionalProperties": sub}), &held),
+            (json!({"additionalProperties": false}), &held),
+            (json!({"unevaluatedProperties": false}), &held),
+            (
+                json!({"dependentSchemas": {"a": {"properties": {"a": sub}}}}),
+                &held,
+            ),
+            (
+                json!({"dependencies": {"a": {"properties": {"a": sub}}}}),
+                &held,
+            ),
+            (json!({"items": sub}), &json!([many])),
+            (json!({"items": [sub]}), &json!([many])),
+            (json!({"prefixItems": [sub]}), &json!([many])),
+            (json!({"additionalItems": sub}), &json!([many])),
+            (json!({"unevaluatedItems": false}), &json!([many])),
+            (json!({"propertyNames": {"maxLength": 1}}), &json!(named)),
+            (json!({"items": {"required": names}}), &objects),
+            (
+                json!({"items": {"dependentRequired": {"a": names}}}),
+                &objects,
+            ),
+            (json!({"items": {"dependencies": {"a": names}}}), &objects),
+            (json!({"items": {"not": {"const": long}}}), &objects),
+            (json!({"items": {"pattern": long}}), &objects),
+            // Kept with a copy of the text.
+            (json!({"items": {"anyOf": [{"type": "null"}]}}), &texts),
+            // Each path repeats the names above it.
+            (
+                json!({"additionalProperties": {"items": {"type": "string"}}}),
+                &json!({long.as_str(): vec![0; 4_000]}),
+            ),
+        ] {
+            assert!(
+                !super::listable(&schema, value),
+                "{:.300}",
+                schema.to_string()
+            );
+        }
+        // The same values against what gives them few errors.
+        let named: serde_json::Map<_, _> =
+            (0..140_000).map(|n| (n.to_string(), json!(0))).collect();
+        let named = json!(named);
+        for (schema, value) in [
+            // A keyword says nothing of a value of another type.
+            (json!({"patternProperties": {"a": sub}}), &many),
+            (json!({"additionalProperties": false}), &many),
+            (json!({"items": {"type": "string", "minLength": 1}}), &named),
+            (json!({"unevaluatedItems": false}), &named),
+            (
+                json!({"type": "array", "contains": sub, "minItems": 1}),
+                &many,
+            ),
+            (
+                json!({"properties": {"a": {"type": "object"}, "b": sub}}),
+                &held,
+            ),
+            (
+                json!({"properties": {"a": {}}, "additionalProperties": {"items": sub}}),
+                &json!({"a": vec![0; 100_000]}),
+            ),
+            (json!({"items": {"type": "string"}}), &objects),
+            (json!({"items": {"type": "null"}}), &texts),
+        ] {
+            assert!(super::listable(&schema, value), "{schema:.300}");
+        }
+    }
+
+    /// What gives no error still takes time: the estimate stops all the same.
+    #[test]
+    fn the_listing_counts_every_step() {
+        use serde_json::json;
+        let named = |says: serde_json::Value| -> serde_json::Map<_, _> {
+            (0..70_000).map(|n| (n.to_string(), says.clone())).collect()
+        };
+        let long = "n".repeat(20_000);
+        for (schema, value) in [
+            (
+                json!({"anyOf": vec![json!({}); 10]}),
+                json!(vec![0; 100_000]),
+            ),
+            (
+                json!({"items": {"properties": named(json!({}))}}),
+                json!(vec![0; 200]),
+            ),
+            (
+                json!({"items": {"patternProperties": named(json!({}))}}),
+                json!(vec![json!({}); 200]),
+            ),
+            (
+                json!({"items": {"dependentRequired": named(json!([]))}}),
+                json!(vec![0; 200]),
+            ),
+            (
+                json!({"items": {"$ref": "#a"}, "$defs": {long: {"$anchor": "a"}}}),
+                json!(vec![0; 4_000]),
+            ),
+        ] {
+            assert!(!super::listable(&schema, &value), "{schema:.100}");
+            let one = json!([value[0]]);
+            assert!(super::listable(&schema, &one), "{schema:.100}");
+        }
+    }
+
+    /// The estimate gives up on a value and a schema nested too deep
+    /// together, at the same depth as the cost of a schema.
+    #[test]
+    fn the_listing_stops_at_a_depth() {
+        use serde_json::json;
+        let mut inner = json!({"$ref": "#"});
+        for _ in 0..6 {
+            inner = json!({"allOf": [inner]});
+        }
+        let schema = json!({"items": inner});
+        let nested = |levels| (0..levels).fold(json!(0), |value, _| json!([value]));
+        assert!(super::listable(&schema, &nested(64)));
+        assert!(!super::listable(&schema, &nested(65)));
+    }
+
+    /// A pattern matched by backtracking may cost many lists.
+    #[test]
+    fn the_listing_counts_backtracking() {
+        use serde_json::json;
+        let value = json!([{"a": "x".repeat(100_000)}]);
+        for (pattern, backtracks) in [
+            ("a(?=b)", true),
+            ("a(?!b)", true),
+            ("(?<=a)b", true),
+            ("(?<n>a)\\k<n>", true),
+            ("(a)\\1", true),
+            ("^(?:a|\\w)+1$", false),
+        ] {
+            for schema in [
+                json!({"items": {"properties": {"a": {"pattern": pattern, "maxLength": 1}, "b": {"type": "string"}}, "required": vec!["c"; 20]}}),
+                json!({"items": {"patternProperties": {pattern: {"type": "null"}}, "required": vec!["c"; 20]}}),
+            ] {
+                assert_eq!(super::backtracks(&schema), backtracks, "{schema}");
+                assert_eq!(super::listable(&schema, &value), !backtracks, "{schema}");
+                // An ordinary answer keeps its list, whatever the pattern.
+                assert!(super::listable(&schema, &json!([{"a": "x"}])), "{schema}");
+            }
+        }
+    }
+
+    /// Too many errors to list: the verdict stays right, either way.
+    #[test]
+    fn an_unlisted_answer_keeps_its_verdict() {
+        let schema = serde_json::json!({"items": {"type": "integer"}});
+        let good = vec!["0"; 200_000].join(",");
+        assert_eq!(verdict(&schema, &format!("[{good}]")), []);
+        let errors = verdict(&schema, &format!("[{good},\"x\"]"));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].path, "");
+        assert!(
+            errors[0]
+                .message
+                .starts_with("the answer does not match the schema: it has too many"),
+            "{errors:?}"
+        );
+    }
+
+    /// A large form filled by a person still gets every error, at its place.
+    #[test]
+    fn an_ordinary_answer_is_listed() {
+        use serde_json::json;
+        let question = json!({"type": "string", "title": "A question", "enum": ["yes", "no"]});
+        let names: Vec<String> = (0..300).map(|n| format!("question_{n}")).collect();
+        let properties: serde_json::Map<_, _> = names
+            .iter()
+            .map(|n| (n.clone(), question.clone()))
+            .collect();
+        let schema = json!({"type": "object", "properties": properties, "required": names, "additionalProperties": false});
+        let answer: serde_json::Map<_, _> =
+            names.iter().map(|n| (n.clone(), json!("maybe"))).collect();
+        let errors = verdict(&schema, &json!(answer).to_string());
+        assert_eq!(errors.len(), crate::bounds::MAX_ERRORS + 1);
+        assert_eq!(errors[0].path, "/question_0");
+        assert_eq!(errors[0].message, r#""maybe" is not one of "yes" or "no""#);
+        assert!(
+            errors[100]
+                .message
+                .starts_with("more errors are not listed")
+        );
+
+        let row = json!({"type": "object", "required": ["name"], "properties": {
+            "name": {"type": "string"}, "quantity": {"type": "integer", "minimum": 0}}});
+        let mut rows = vec![json!({"name": "a", "quantity": 1}); 5_000];
+        rows[4_321]["quantity"] = json!(-1);
+        let errors = verdict(
+            &json!({"type": "array", "items": row}),
+            &json!(rows).to_string(),
+        );
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].path, "/4321/quantity");
+    }
+
+    /// A long value gives its start, and what is wrong with it; a long name
+    /// gives the start and the end of the path.
+    #[test]
+    fn a_long_value_gives_an_excerpt() {
+        use crate::bounds::{CUT, MAX_ERROR_TEXT};
+        use serde_json::json;
+        let long = "x".repeat(10_000);
+        let text = json!(long).to_string();
+        let start = "x".repeat(super::MAX_EXCERPT - 1);
+        let errors = verdict(&json!({"maxLength": 5}), &text);
+        assert_eq!(
+            errors[0].message,
+            format!("\"{start}{CUT} is longer than 5 characters")
+        );
+        let named = json!({long.as_str(): 1}).to_string();
+        let errors = verdict(&json!({"propertyNames": {"maxLength": 5}}), &named);
+        assert_eq!(
+            errors[0].message,
+            format!("\"{start}{CUT} is longer than 5 characters")
+        );
+        // Too long without the value: cut at its end, the value whole.
+        let errors = verdict(&json!({"pattern": long}), "\"a\"");
+        let message = &errors[0].message;
+        assert!(
+            message.starts_with(r#""a" does not match "xxx"#),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(CUT) && message.len() <= MAX_ERROR_TEXT,
+            "{message}"
+        );
+        let closed = json!({"properties": {"a": true}, "additionalProperties": false});
+        let errors = verdict(&closed, &named);
+        let message = &errors[0].message;
+        assert!(
+            message.starts_with("Additional properties are not allowed ('xxx"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(CUT) && message.len() <= MAX_ERROR_TEXT,
+            "{message}"
+        );
+        let errors = verdict(
+            &json!({"additionalProperties": {"items": false}}),
+            &json!({long.as_str(): [1]}).to_string(),
+        );
+        let path = &errors[0].path;
+        assert!(path.starts_with("/xxx") && path.ends_with("x/0"), "{path}");
+        assert!(path.contains(CUT) && path.len() <= MAX_ERROR_TEXT, "{path}");
+    }
+
+    /// A refused schema follows the bounds of an answer.
+    #[test]
+    fn a_refused_schema_is_bounded() {
+        use serde_json::json;
+        let unknown = |n: usize| -> serde_json::Value {
+            (0..n)
+                .map(|k| (format!("k{k}"), json!(0)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let errors = check(&unknown(150)).unwrap_err();
+        assert_eq!(errors.len(), crate::bounds::MAX_ERRORS + 1);
+        assert!(
+            errors[100]
+                .message
+                .starts_with("more errors are not listed")
+        );
+        let reference = format!("#/{}", "r".repeat(10_000));
+        let errors = check(&json!({"$ref": reference})).unwrap_err();
+        assert!(errors[0].message.len() <= crate::bounds::MAX_ERROR_TEXT);
+        assert!(
+            errors[0]
+                .message
+                .ends_with("names a meta-schema of JSON Schema"),
+            "{errors:?}"
+        );
+        // Past what can be listed: a verdict alone, and a right one.
+        let wrong = json!({"properties": unknown(40_000)});
+        let errors = check(&wrong).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]
+                .message
+                .starts_with("not a schema of JSON Schema 2020-12"),
+            "{errors:?}"
+        );
+        let right: serde_json::Map<_, _> = (0..40_000)
+            .map(|k| (format!("k{k}"), json!(true)))
+            .collect();
+        assert_eq!(check(&json!({"properties": right})), Ok(()));
+    }
+
+    /// Each keyword that holds schemas counts them; data and unknown
+    /// keywords count for one error.
+    #[test]
+    fn the_listing_of_a_schema_counts_what_it_holds() {
+        use serde_json::json;
+        let many = |n: usize, value: serde_json::Value| -> serde_json::Value {
+            (0..n)
+                .map(|k| (format!("k{k}"), value.clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        for keyword in [
+            "properties",
+            "$defs",
+            "patternProperties",
+            "dependentSchemas",
+            "definitions",
+        ] {
+            let schema = json!({keyword: many(20_000, json!(0))});
+            assert!(!super::strictly_listable(&schema), "{keyword}");
+        }
+        let text = json!("x".repeat(4_000_000));
+        for schema in [
+            json!({"allOf": vec![0; 20_000]}),
+            json!({"required": vec![0; 20_000]}),
+            json!({"items": {"allOf": vec![0; 20_000]}}),
+            json!({"dependencies": many(20_000, json!(0))}),
+            json!({"dependencies": many(10, text)}),
+            json!({"$defs": {"n".repeat(20_000): many(4_000, json!(0))}}),
+        ] {
+            assert!(!super::strictly_listable(&schema), "{schema:.200}");
+        }
+        for keyword in ["const", "enum", "default", "examples", "typo"] {
+            let schema = json!({keyword: vec![0; 200_000]});
+            assert!(super::strictly_listable(&schema), "{keyword}");
+        }
+        assert!(super::strictly_listable(&many(50_000, json!(1))));
     }
 
     /// A `$recursiveRef` repeats the schema it names, as a `$ref` does: its

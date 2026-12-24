@@ -1474,7 +1474,7 @@ async fn storage() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 
     // A second serfa on the same base starts degraded.
     let second = start(&db).await;
@@ -1582,7 +1582,7 @@ async fn storage() {
     drop(serfa::App::open(&live));
     let writer = rusqlite::Connection::open(&live).unwrap();
     writer
-        .execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 7;")
+        .execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 8;")
         .unwrap();
     let walled = dir.path().join("walled").join("serfa.db");
     std::fs::create_dir_all(walled.parent().unwrap()).unwrap();
@@ -2050,7 +2050,7 @@ async fn dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 
     // A copy edited by hand, as the cleanup of docs/cli.md does with
     // sqlite3, whose foreign keys are off by default.
@@ -2748,12 +2748,12 @@ fn a_restore_names_a_newer_serfa() {
             Ok(_) => panic!("{sql}: restored"),
         }
     };
-    let newer = "made by a newer serfa (schema 7, this one knows 6); upgrade serfa";
+    let newer = "made by a newer serfa (schema 8, this one knows 7); upgrade serfa";
     for sql in [
-        "PRAGMA user_version = 7;",
-        "CREATE TABLE tags (x TEXT); PRAGMA user_version = 7;",
-        "ALTER TABLE questions ADD COLUMN tag TEXT; PRAGMA user_version = 7;",
-        "DROP TABLE supersedes; PRAGMA user_version = 7;",
+        "PRAGMA user_version = 8;",
+        "CREATE TABLE tags (x TEXT); PRAGMA user_version = 8;",
+        "ALTER TABLE questions ADD COLUMN tag TEXT; PRAGMA user_version = 8;",
+        "DROP TABLE supersedes; PRAGMA user_version = 8;",
     ] {
         assert_eq!(refused(&dump, sql), newer, "{sql}");
     }
@@ -3163,7 +3163,8 @@ async fn schema_validation() {
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(body["error"]["details"].as_array().unwrap().len(), 100);
+    // And one more, that says the list was cut.
+    assert_eq!(body["error"]["details"].as_array().unwrap().len(), 101);
     // A pattern too costly on a value: counted as not matching, and said so.
     let costly = json!({"type": "string", "pattern": "^((a|aa)+)\\1*$"});
     assert_eq!(ask("costly", costly).await.0, 201);
@@ -5117,7 +5118,7 @@ async fn closures_survive_migration_dump_and_restore() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6, "migrated at its opening");
+    assert_eq!(version, 7, "migrated at its opening");
     let res = srv
         .http
         .post(format!("{}/closures", srv.url))
@@ -5654,6 +5655,72 @@ async fn a_form_already_past_the_limits_keeps_its_answers() {
         is_full(srv.by_link("q", COMMENT).await).await;
         assert_eq!(srv.post("q", COMMENT).await, 201);
     }
+}
+
+/// The errors of the largest answer, and of the largest schema refused, take
+/// at most their bound beside what was sent; a refusal says each one once.
+#[tokio::test]
+async fn errors_are_bounded_whatever_the_size_sent() {
+    // Of the list of errors, and of the rest of the reply.
+    const BOUND: usize = (64 << 10) + 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let open = json!({"additionalProperties": {"items": {"type": "string"}}, "maxProperties": 0});
+    let texts = json!({"properties": {"t": {"type": "string", "maxLength": 5, "pattern": "^a$"}}});
+    for (id, schema) in [("open", open), ("texts", texts)] {
+        let (status, form) = srv
+            .post_json("/forms", json!({"id": id, "schema": schema}))
+            .await;
+        assert_eq!(status, 201, "{form}");
+    }
+    let name = |len: usize, values: usize| json!({"answer": {"n".repeat(len): vec![0; values]}});
+    for (id, body) in [
+        ("open", name(1_000_000, 10)),
+        ("open", name(20_000, 4_000)),
+        ("open", name(10, 50)),
+        ("texts", json!({"answer": {"t": "\"".repeat(500_000)}})),
+    ] {
+        let sent = body.to_string();
+        let res = srv
+            .http
+            .post(format!("{}/forms/{id}/answers", srv.url))
+            .body(sent.clone());
+        let res = res.send().await.unwrap();
+        assert_eq!(res.status(), 201);
+        let reply = res.bytes().await.unwrap();
+        assert!(
+            reply.len() <= sent.len() + BOUND,
+            "{} for {}",
+            reply.len(),
+            sent.len()
+        );
+        let answer: Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(answer["valid"], false);
+        assert_eq!(answer["answer"], body["answer"], "kept whole");
+    }
+
+    let unknown: serde_json::Map<_, _> = (0..90).map(|k| (format!("k{k}"), json!(0))).collect();
+    let schema = json!({"properties": {"n".repeat(10_000): unknown}});
+    let body = json!({"id": "refused", "schema": schema}).to_string();
+    let res = srv
+        .http
+        .post(format!("{}/forms", srv.url))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 422);
+    let reply = res.text().await.unwrap();
+    assert!(reply.len() <= BOUND, "{}", reply.len());
+    let error: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(error["error"]["message"], "invalid schema");
+    let details = error["error"]["details"].as_array().unwrap();
+    assert!(details.len() > 10, "{}", details.len());
+    let first = details[0]["path"].as_str().unwrap();
+    assert!(
+        first.starts_with("/schema/properties/nnn") && first.contains("/k"),
+        "{first}"
+    );
 }
 
 /// Contract v8: the comment of a closure is kept once per form, so the more

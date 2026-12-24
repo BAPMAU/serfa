@@ -197,8 +197,9 @@ tool uses a separate workspace outside the standard CI build.
    from the `main` lockfile. In `new/Cargo.toml`, set the candidate versions.
 2. If the upgrade changes `server/src/schema.rs` and the old side cannot
    compile, copy the adapter from `main` with
-   `git show origin/main:server/src/schema.rs > tools/verdicts/old/schema.rs`.
-   Set `[lib]`'s `path` in `old/Cargo.toml` to `schema.rs`.
+   `git show origin/main:server/src/schema.rs > tools/verdicts/old/schema.rs`,
+   and `bounds.rs` the same way. Set their paths in `old/lib.rs` to
+   `schema.rs` and `bounds.rs`.
 3. Add a file to `cases/` in the suite format, with one case per changelog
    fix and no `$schema`. Read the upstream changelog with
    `gh api repos/Stranger6667/jsonschema/contents/CHANGELOG.md -H "Accept: application/vnd.github.raw"`.
