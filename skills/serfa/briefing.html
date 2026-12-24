@@ -107,7 +107,7 @@
   .rank li::before { content: counter(r); font: 600 14px var(--mono); color: var(--accent); width: 18px; }
   .rank li span { flex: 1; }
   .rank button { background: none; color: var(--ink); border: 1px solid var(--line); padding: 2px 8px; font-size: 14px; }
-  textarea, input[type=text] { width: 100%; font: 15px var(--sans); color: var(--ink); background: var(--bg);
+  textarea, input[type=text], input[type=number] { width: 100%; font: 15px var(--sans); color: var(--ink); background: var(--bg);
            border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 6px; }
   textarea { min-height: 70px; resize: vertical; }
   .comment { margin-top: 10px; }
@@ -264,7 +264,7 @@
       <details class="comment"><summary>Ajouter une nuance</summary><textarea name="v1:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
     </section>
 
-    <!-- Words: a textarea named after the key, or an input of type text for one line. -->
+    <!-- Words: a textarea named after the key, or an input of type text for one line, of type number for a number. -->
     <section class="q" data-key="constraints">
       <h2><span class="num">06</span><span>Une contrainte que je ne vois pas ?</span></h2>
       <textarea name="constraints" placeholder="Ex. : un client exige l’email avant la réponse HTTP…"></textarea>
@@ -392,7 +392,7 @@ function read(s) {
       const vals = picked.filter(v => v !== '__other' || !r.unspecified)
         .map(v => v === '__other' ? { other: text(key + ':other') } : s.dataset.type === 'integer' ? Number(v) : v);
       if (vals.length) r.value = boxes[0].type === 'checkbox' ? vals : vals[0];
-    } else if (text(key)) r.value = text(key);
+    } else if (text(key)) r.value = field(key).type === 'number' ? Number(text(key)) : text(key);
   }
   r.comment = text(key + ':comment');
   return r;

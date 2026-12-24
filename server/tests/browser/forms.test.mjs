@@ -162,7 +162,7 @@ test('briefing: « Autre » answers {other}, and is asked for its text first', a
   assert.deepEqual(posts, [{ answer: { archi: { other: 'deux files' }, v1: ['dlq', { other: 'un journal' }] }, comment: '' }]);
 });
 
-test('briefing: a question answered on one line of text is sent', async t => {
+test('briefing: a question answered by one line of text or a number is sent', async t => {
   const page = await formPage(t, 'briefing');
   const posts = [];
   await page.route(endpoint, route => route.fulfill({ json: question }));
@@ -170,17 +170,19 @@ test('briefing: a question answered on one line of text is sent', async t => {
     posts.push(route.request().postDataJSON());
     return route.fulfill({ status: 201, json: stored(true) });
   });
-  // An agent may write the last question as an input instead of a textarea.
+  // An agent may write a question as an input instead of a textarea or a scale.
   await page.route(endpoint + '/page', async route => {
     const html = (await readFile(new URL('../../../skills/serfa/briefing.html', import.meta.url), 'utf8'))
-      .replace(/<textarea name="constraints"[^]*?<\/textarea>/, '<input type="text" name="constraints">');
+      .replace(/<textarea name="constraints"[^]*?<\/textarea>/, '<input type="text" name="constraints">')
+      .replace(/<div class="scale">[^]*?<\/div>/, '<input type="number" name="delay">');
     return route.fulfill({ body: html, contentType: 'text/html' });
   });
   await page.goto(endpoint + '/page');
   await page.locator('input[name=constraints]').fill('avant la réponse HTTP');
+  await page.locator('input[name=delay]').fill('4');
   await page.locator('#submit').click();
   await page.getByText(/✓ Réponse enregistrée/).waitFor();
-  assert.deepEqual(posts, [{ answer: { constraints: 'avant la réponse HTTP' }, comment: '' }]);
+  assert.deepEqual(posts, [{ answer: { delay: 4, constraints: 'avant la réponse HTTP' }, comment: '' }]);
 });
 
 for (const template of ['page', 'briefing']) {
