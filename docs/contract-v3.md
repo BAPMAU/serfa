@@ -455,3 +455,6 @@ See the [v2 open questions](contract-v2.md#open-questions).
   that also preserves this order.
 - The `GET /questions` response grows as the database grows because
   Serfa keeps all data. Measure it before adding a summary view.
+- **Quotas and rate limiting (#17).** Resolved in
+  [contract v8](contract-v8.md#limits): a form bounds what it takes from its
+  link.

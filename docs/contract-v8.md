@@ -17,9 +17,8 @@ They apply to each form, to the answers whose `provenance` is `form_key`.
 
 - **The account token has no limit.** An answer sent with it is never counted,
   and always passes: `serfa answer` works on a full form.
-- **A refused answer leaves no trace.** It is not stored, wakes no `events`
-  stream, and does not count in the rate: trying again too early does not
-  lengthen the wait.
+- **A refused answer is not stored.** It wakes no `events` stream and does not
+  count in the rate: trying again too early does not lengthen the wait.
 - **Size.** What an answer takes in the database, in UTF-8 bytes: its `answer`
   as sent, its `comment`, and the list of its `errors`. The answer that reaches
   64 MiB exactly is kept. A form refuses an answer that does not fit, and can

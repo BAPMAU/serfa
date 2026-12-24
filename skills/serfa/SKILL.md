@@ -7,7 +7,7 @@ description: Use a hosted Serfa form before asking for a decision with tradeoffs
 
 A serfa form is always filled in on its hosted page, even when the human is reading the conversation: never through a form widget of the chat client. A trivial question stays in chat.
 
-serfa is a local server: you create a **form** (id + JSON Schema) with the `serfa` command line, serfa hosts its **page**, the human answers on that page, and each **answer** reaches you as an event. serfa listens on `http://127.0.0.1:7777`; if it runs with another `--addr`, set `SERFA_ADDR` to it. Reach it through the `serfa` command only: another account of the machine can listen on that port while serfa is stopped, and the command checks that the server is yours before it sends your token, which opens everything. Never read the token yourself, nor call the server another way. The full contract (routes, formats, status codes) is [`docs/contract-v7.md`](../../docs/contract-v7.md) in the serfa repo.
+serfa is a local server: you create a **form** (id + JSON Schema) with the `serfa` command line, serfa hosts its **page**, the human answers on that page, and each **answer** reaches you as an event. serfa listens on `http://127.0.0.1:7777`; if it runs with another `--addr`, set `SERFA_ADDR` to it. Reach it through the `serfa` command only: another account of the machine can listen on that port while serfa is stopped, and the command checks that the server is yours before it sends your token, which opens everything. Never read the token yourself, nor call the server another way. The full contract (routes, formats, status codes) is [`docs/contract-v8.md`](../../docs/contract-v8.md) in the serfa repo.
 
 Three words, for you and for the person:
 
