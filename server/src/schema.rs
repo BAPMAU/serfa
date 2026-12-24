@@ -247,7 +247,7 @@ const META_ERRORS: u64 = 8;
 /// Whether the crate can list every error `value` may have against `root`
 /// within [`MAX_LISTING`]. An estimate from above, that counts each keyword
 /// that meets a value as an error. It takes no longer than its budget: each
-/// step spends some.
+/// step spends some, even one that can give no error.
 fn listable(root: &Value, value: &Value) -> bool {
     let mut names = HashMap::new();
     collect_names(root, &mut String::new(), &mut names);
@@ -395,7 +395,8 @@ impl<'a> Listing<'a> {
             ERROR_BYTES
                 .saturating_add(path)
                 .saturating_add(if kept { copied(value) } else { 0 });
-        let Value::Object(keywords) = schema else {
+        // No keyword gives no error, but looking at the value took its time.
+        let Some(keywords) = schema.as_object().filter(|k| !k.is_empty()) else {
             return self.spend(each);
         };
         for (keyword, says) in keywords {
@@ -403,7 +404,8 @@ impl<'a> Listing<'a> {
             match (keyword.as_str(), says) {
                 ("required", Value::Array(names)) => self.missing(names, each)?,
                 ("dependentRequired" | "dependencies" | "dependentSchemas", Value::Object(on)) => {
-                    for then in on.values() {
+                    for (name, then) in on {
+                        self.spend(step(name))?;
                         match then {
                             Value::Array(names) => self.missing(names, each)?,
                             _ => self.visit(then, value, path, kept, deeper)?,
@@ -429,6 +431,7 @@ impl<'a> Listing<'a> {
                 ("$recursiveRef", _) => self.follow("#", value, path, kept, deeper)?,
                 ("properties", Value::Object(named)) => {
                     for (name, one) in named {
+                        self.spend(step(name))?;
                         if let Some(child) = value.get(name) {
                             let path = path.saturating_add(step(name));
                             self.visit(one, child, path, kept, deeper)?;
@@ -436,7 +439,8 @@ impl<'a> Listing<'a> {
                     }
                 }
                 ("patternProperties", Value::Object(patterns)) if value.is_object() => {
-                    for one in patterns.values() {
+                    for (pattern, one) in patterns {
+                        self.spend(step(pattern))?;
                         self.below(one, value, path, kept, deeper)?;
                     }
                 }
@@ -510,7 +514,9 @@ impl<'a> Listing<'a> {
         depth: usize,
     ) -> Option<()> {
         let root = self.refs.root;
-        match target(reference, &self.refs).and_then(|p| root.pointer(&p)) {
+        let pointer = target(reference, &self.refs);
+        self.spend(pointer.as_ref().map_or(0, |p| p.len() as u64))?;
+        match pointer.and_then(|p| root.pointer(&p)) {
             Some(schema) => self.visit(schema, value, path, kept, depth),
             // Only a meta-schema is left: `cost` refused any other.
             None => self.spend(spread(value, path).saturating_mul(META_ERRORS)),
@@ -908,6 +914,57 @@ mod tests {
         ] {
             assert!(super::listable(&schema, value), "{schema:.300}");
         }
+    }
+
+    /// What gives no error still takes time: the estimate stops all the same.
+    #[test]
+    fn the_listing_counts_every_step() {
+        use serde_json::json;
+        let named = |says: serde_json::Value| -> serde_json::Map<_, _> {
+            (0..70_000).map(|n| (n.to_string(), says.clone())).collect()
+        };
+        let long = "n".repeat(20_000);
+        for (schema, value) in [
+            (
+                json!({"anyOf": vec![json!({}); 10]}),
+                json!(vec![0; 100_000]),
+            ),
+            (
+                json!({"items": {"properties": named(json!({}))}}),
+                json!(vec![0; 200]),
+            ),
+            (
+                json!({"items": {"patternProperties": named(json!({}))}}),
+                json!(vec![json!({}); 200]),
+            ),
+            (
+                json!({"items": {"dependentRequired": named(json!([]))}}),
+                json!(vec![0; 200]),
+            ),
+            (
+                json!({"items": {"$ref": "#a"}, "$defs": {long: {"$anchor": "a"}}}),
+                json!(vec![0; 4_000]),
+            ),
+        ] {
+            assert!(!super::listable(&schema, &value), "{schema:.100}");
+            let one = json!([value[0]]);
+            assert!(super::listable(&schema, &one), "{schema:.100}");
+        }
+    }
+
+    /// The estimate gives up on a value and a schema nested too deep
+    /// together, at the same depth as the cost of a schema.
+    #[test]
+    fn the_listing_stops_at_a_depth() {
+        use serde_json::json;
+        let mut inner = json!({"$ref": "#"});
+        for _ in 0..6 {
+            inner = json!({"allOf": [inner]});
+        }
+        let schema = json!({"items": inner});
+        let nested = |levels| (0..levels).fold(json!(0), |value, _| json!([value]));
+        assert!(super::listable(&schema, &nested(64)));
+        assert!(!super::listable(&schema, &nested(65)));
     }
 
     /// A pattern matched by backtracking may cost many lists.
