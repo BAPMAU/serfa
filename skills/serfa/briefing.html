@@ -69,11 +69,14 @@
   /* Questions */
   section.q { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; margin-bottom: 20px; scroll-margin-top: 20px; }
   section.q.answered { border-color: var(--ok); }
+  section.q.missing { border-color: var(--risk); box-shadow: 0 0 0 1px var(--risk); }
+  .missing-note { color: var(--risk); font-weight: 600; }
+  .missing-note button { margin-left: 10px; padding: 4px 12px; font-size: 14px; }
   section.q[hidden] { display: none; }
   .q h2 { font: 600 20px/1.3 var(--serif); margin: 0 0 6px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
   .q h2 .num { color: var(--accent); font: 600 15px var(--mono); }
   .tag { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: .04em; border-radius: 10px; padding: 1px 8px; border: 1px solid; }
-  .tag.reversible { color: var(--ok); } .tag.costly { color: var(--risk); }
+  .tag.reversible { color: var(--ok); } .tag.costly { color: var(--risk); } .tag.required { color: var(--muted); }
   .q .why { color: var(--muted); font-size: 15px; }
   .q .blocks { margin: 12px 0 16px; }
   .opts.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
@@ -319,6 +322,7 @@ let revision = 0;
 let authorizationPanel;
 let closed = false;
 let questionId = '';
+let required = new Set(); // the schema's `required`, once serfa has given the form
 const hosted = location.pathname.match(/^\/forms\/([^/]+)\/page$/);
 const id = hosted && hosted[1]; // kept URL-encoded: decoding a malformed % would throw and kill the page
 const base = id && `/forms/${id}`;
@@ -329,6 +333,9 @@ document.title = document.querySelector('h1').textContent + ' · serfa';
 if (id) fetch(base).then(r => r.json()).then(q => {
   const n = q.answers?.length;
   questionId = q.id;
+  required = new Set(q.schema?.required);
+  sections.filter(s => required.has(s.dataset.key)).forEach(s => s.querySelector('h2').append(
+    Object.assign(document.createElement('span'), { className: 'tag required', textContent: 'obligatoire' })));
   action = typeof q.schema?.['x-serfa-action'] === 'string' ? q.schema['x-serfa-action'].trim() : '';
   if (action) {
     const context = document.createElement('p');
@@ -455,6 +462,7 @@ function refresh() {
     s.hidden = !visible(s);
     const r = read(s);
     s.classList.toggle('answered', !s.hidden && answered(r));
+    if (answered(r) || !r.unspecified && !required.has(s.dataset.key)) unmark(s);
     const other = field(s.dataset.key + ':other');
     if (other) other.hidden = !s.querySelector(`input[name="${s.dataset.key}"][value="__other"]:checked`);
   });
@@ -471,15 +479,44 @@ function say(tone, msg) {
   const status = document.getElementById('status');
   status.className = tone; status.textContent = msg;
 }
+// A question to complete says so under its title, until it is answered.
+function mark(s, i) {
+  unmark(s);
+  s.classList.add('missing');
+  const vague = read(s).unspecified, rank = s.querySelector('ol.rank');
+  const note = Object.assign(document.createElement('p'), { className: 'missing-note', id: 'missing-' + i,
+    textContent: vague ? 'Précise « Autre » avant d’envoyer.' : rank ? 'Déplace un élément, ou garde l’ordre affiché.' : 'Il manque ta réponse à cette question.' });
+  if (rank) {
+    const keep = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Garder cet ordre' });
+    keep.onclick = () => { rank.dataset.touched = '1'; refresh(); };
+    note.append(keep);
+  }
+  s.querySelector('h2').after(note);
+  const control = vague ? field(s.dataset.key + ':other') : s.querySelector('input, textarea, button');
+  control.setAttribute('aria-describedby', note.id);
+  return control;
+}
+function unmark(s) {
+  s.classList.remove('missing');
+  s.querySelector('.missing-note')?.remove();
+}
+function showMissing(missing, intro, outro = '') {
+  const [control] = missing.map(mark), rest = missing.length - 1;
+  missing[0].scrollIntoView();
+  control.focus({ preventScroll: true });
+  say('bad', `${intro} : ${title(missing[0])}` + (rest ? ` (et ${rest} autre${rest > 1 ? 's' : ''})` : '') + outro);
+}
 async function submit() {
   authorizationPanel?.remove();
   authorizationPanel = undefined;
   const fb = document.getElementById('fallback');
   fb.style.display = 'none';
   say('', '');
-  const vague = sections.find(s => visible(s) && read(s).unspecified);
-  if (vague) { field(vague.dataset.key + ':other').focus(); return say('bad', `Précise « Autre » : ${title(vague)}`); }
   const c = collect();
+  const vague = sections.filter(s => visible(s) && read(s).unspecified);
+  if (vague.length) return showMissing(vague, 'Précise « Autre »');
+  const missing = sections.filter(s => visible(s) && required.has(s.dataset.key) && read(s).value === undefined);
+  if (!c.answer && !c.comment && missing.length) return showMissing(missing, 'Rien à envoyer. Réponds d’abord à');
   const submittedAction = action;
   const submittedRevision = revision;
   if (!c.answer && !c.comment) return say('bad', 'Rien à envoyer.');
@@ -493,6 +530,13 @@ async function submit() {
       // An answer to a closed form is kept, but nobody waits for it (contract v5). Read again: it may have closed since.
       if (r.ok) closed = await fetch(base).then(r => r.json()).then(q => !!q.closure).catch(() => closed);
       const alone = closed ? '\nFormulaire archivé : personne n’est prévenu.' : '';
+      // serfa keeps an answer without a required question, and flags it: the person completes the form and sends it again.
+      // A comment alone is valid: they say why they do not answer.
+      if (r.ok && out.valid === false && missing.length) {
+        const names = missing.map(s => `"${s.dataset.key}" is a required property`);
+        return showMissing(missing, 'Réponse enregistrée, mais incomplète. Complète puis renvoie',
+          (out.errors || []).filter(e => !names.includes(e.message)).map(e => `\n${e.path || '/'} : ${e.message}`).join('') + alone);
+      }
       if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n') + alone);
       if (r.ok && closed) return say('wait', 'Réponse enregistrée.' + alone);
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
