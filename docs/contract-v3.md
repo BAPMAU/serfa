@@ -362,7 +362,8 @@ read, `details` points to the field with a JSON Pointer, such as `/id`,
   `brew services`, records each 4xx or 5xx response as
   `<request_id> <status> <code> <method> "<path>"`. Serfa omits
   the query string so page keys stay out of the log, and escapes
-  the path so a request cannot forge an entry. An MCP tool error
+  the path so a request cannot forge an entry. It cuts the method and
+  the path to 256 bytes each, with a `…` after a cut. An MCP tool error
   returned inside a `200` response gets
   `<request_id> <status> <code> tool error`. An internal error's
   cause follows with the same `request_id`. JSON-RPC errors the SDK
