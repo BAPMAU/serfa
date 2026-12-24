@@ -34,6 +34,7 @@ jobs:
           npm test
       - run: cargo test --locked
       - run: node --test server/tests/dashboard.test.mjs
+      - run: python3 tools/worst-case/test_probe.py
       - run: node --test server/tests/contributing.test.mjs
 
   rust:

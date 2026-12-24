@@ -1365,7 +1365,7 @@ async fn watch_reads_any_sse_line_ending() {
 #[tokio::test]
 async fn watch_bounds_an_event() {
     let srv = start(|_, app| logo(app)).await;
-    let addr = fake_sse(&srv.token, vec![b'x'; 5 << 20]);
+    let addr = fake_sse(&srv.token, vec![b'x'; 9 << 20]);
     let o = srv.cli(&["watch", "logo", "--addr", &addr]).await;
     assert_eq!(exit(&o), 1, "{}", stderr(&o));
     assert!(
@@ -1373,6 +1373,48 @@ async fn watch_bounds_an_event() {
         "{}",
         stderr(&o)
     );
+}
+
+/// The answers that take the most room on the stream, for the body they came
+/// in, reach the watch.
+#[tokio::test]
+async fn watch_reads_the_largest_answers() {
+    use serfa_core::AnswerProvenance::QuestionKey;
+    let (srv, app) = start_app(|_, app| {
+        let schema = Json(r#"{"items": {"type": "string", "maxLength": 1}}"#.into());
+        app.serfa.create_question("q", schema).unwrap();
+    })
+    .await;
+    let room = serfa::http::MAX_ANSWER_BODY - 100;
+    let breaks = format!("[{}]", "\n".repeat(room));
+    let wrong = format!(
+        "[{}{}]",
+        "\n".repeat(room - 60_000),
+        vec!["\"\\\"\\\"\""; 8_000].join(",")
+    );
+    for (n, answer) in [breaks, wrong].into_iter().enumerate() {
+        let sent = serde_json::from_str::<Value>(&answer).unwrap();
+        app.serfa
+            .add_answer_with_provenance("q", Some(Json(answer)), String::new(), QuestionKey)
+            .unwrap();
+        app.serfa
+            .close(
+                &["q".into()],
+                serfa_core::Reason::Cancelled,
+                String::new(),
+                serfa_core::ClosureProvenance::AccountToken,
+            )
+            .unwrap();
+        let o = srv
+            .cli(&["watch", "q", "--json", "--after", &n.to_string()])
+            .await;
+        assert_eq!(exit(&o), 8, "{}", stderr(&o));
+        let line = stdout(&o).lines().next().unwrap().to_owned();
+        let got: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(got["answer"], sent);
+        assert_eq!(got["valid"], n == 0);
+        app.serfa.reopen(&["q".into()]).unwrap();
+    }
 }
 
 /// A program on serfa's port that answers every request with `head` and

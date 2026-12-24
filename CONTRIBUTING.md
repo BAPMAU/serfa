@@ -16,8 +16,8 @@ The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in this project.
 
 Install Git, [rustup](https://rustup.rs/), a C compiler for bundled SQLite
 (`build-essential` on Ubuntu or the Xcode Command Line Tools on macOS),
-Node.js with npm, and Google Chrome. The pinned Rust version and its
-`rustfmt` and `clippy` components are in
+Node.js with npm, Python 3.9 or later, and Google Chrome. The pinned Rust
+version and its `rustfmt` and `clippy` components are in
 [`rust-toolchain.toml`](rust-toolchain.toml). Rustup installs them on the
 first `cargo` command. The Node.js version is in
 [`.node-version`](.node-version). If you use `fnm`, run
@@ -36,12 +36,15 @@ from the repository root. The form tests use Playwright's `chrome`
 channel in headless mode and simulate the page requests. Install
 Google Chrome in its standard location. `npm ci` installs the
 locked `playwright-core` version. Node.js tests the dashboard directly.
-The last test checks that this file lists each command the workflows run.
+The Python tests cover the [worst-case probe](#measure-a-worst-case) on
+fake servers. The last test checks that this file lists each command the
+workflows run.
 
 ```sh
 (cd server/tests/browser && npm ci --include=dev --no-audit && npm test)
 cargo test --locked
 node --test server/tests/dashboard.test.mjs
+python3 tools/worst-case/test_probe.py
 node --test server/tests/contributing.test.mjs
 ```
 
@@ -149,6 +152,24 @@ date in a follow-up approved by a maintainer. Limit a RustSec exception
 in `.cargo/audit.toml` to the advisory ID and link to that follow-up.
 Keep any npm advisory visible in the workflow result until it is resolved.
 
+## Measure a worst case
+
+A pull request that adds or changes an output that grows with untrusted input
+gives its worst case, as the
+[review guidelines](CODING_STANDARDS.md#review-guidelines) ask. Run the
+[probe](tools/worst-case/probe.py) on requests you write:
+
+```sh
+tools/worst-case/probe.py requests.jsonl
+```
+
+It builds `origin/main` and `HEAD`, sends each request to a disposable server
+of each build, and prints a table for the pull request: bytes sent and
+returned, bytes added to the database and to the log, peak memory of the
+server, and duration. The top of the script describes the request file,
+including how to answer with the key of a form. The probe measures HTTP
+requests only. It does not measure what a CLI command prints.
+
 ## Upgrade jsonschema
 
 Serfa recompiles a form's schema when it receives an answer.
@@ -176,8 +197,9 @@ tool uses a separate workspace outside the standard CI build.
    from the `main` lockfile. In `new/Cargo.toml`, set the candidate versions.
 2. If the upgrade changes `server/src/schema.rs` and the old side cannot
    compile, copy the adapter from `main` with
-   `git show origin/main:server/src/schema.rs > tools/verdicts/old/schema.rs`.
-   Set `[lib]`'s `path` in `old/Cargo.toml` to `schema.rs`.
+   `git show origin/main:server/src/schema.rs > tools/verdicts/old/schema.rs`,
+   and `bounds.rs` the same way. Set their paths in `old/lib.rs` to
+   `schema.rs` and `bounds.rs`.
 3. Add a file to `cases/` in the suite format, with one case per changelog
    fix and no `$schema`. Read the upstream changelog with
    `gh api repos/Stranger6667/jsonschema/contents/CHANGELOG.md -H "Accept: application/vnd.github.raw"`.

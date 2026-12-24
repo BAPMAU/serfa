@@ -371,15 +371,8 @@ impl fmt::Display for Error {
             Error::Open(id) => write!(f, "form {id:?} is open already"),
             Error::InvalidReference(why) => f.write_str(why),
             Error::NoPage => f.write_str("form has no page"),
-            Error::InvalidSchema(errors) => {
-                f.write_str("invalid schema")?;
-                for (i, e) in errors.iter().enumerate() {
-                    let sep = if i == 0 { ": " } else { "; " };
-                    let at = if e.path.is_empty() { "/" } else { &e.path };
-                    write!(f, "{sep}{at}: {}", e.message)?;
-                }
-                Ok(())
-            }
+            // Not its errors: an adapter gives them once, each at its place.
+            Error::InvalidSchema(_) => f.write_str("invalid schema"),
             Error::EmptyAnswer => f.write_str("answer or comment is required"),
             Error::EmptyPage => f.write_str("page is empty"),
             Error::PageTooLarge => write!(f, "page is larger than {MAX_PAGE_BYTES} bytes"),
@@ -1097,21 +1090,6 @@ mod tests {
             assert_eq!(AnswerProvenance::parse(name), Some(provenance));
         }
         assert_eq!(AnswerProvenance::parse("human"), None);
-    }
-
-    #[test]
-    fn invalid_schema_displays_root_and_named_paths() {
-        let error = Error::InvalidSchema(vec![
-            SchemaError {
-                path: String::new(),
-                message: "root".into(),
-            },
-            SchemaError {
-                path: "/field".into(),
-                message: "field".into(),
-            },
-        ]);
-        assert_eq!(error.to_string(), "invalid schema: /: root; /field: field");
     }
 
     #[test]

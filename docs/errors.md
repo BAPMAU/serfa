@@ -22,7 +22,7 @@ All interfaces use the same JSON object.
 | `code` | Yes | Stable identifier for client logic. Its name and meaning stay the same between versions. |
 | `message` | Yes | Human-readable English message. Clients should match `code` because the wording may change between versions. |
 | `request_id` | Yes | Identifies the request in the Serfa log so a person can find the cause of an internal error. It consists of a random prefix generated at startup and a counter. |
-| `details` | No | Lists invalid parts of the request. Each entry has a `path` (a JSON Pointer in the HTTP body) and a `message`. |
+| `details` | No | Lists invalid parts of the request. Each entry has a `path` (a JSON Pointer in the HTTP body) and a `message`. Those of a refused schema are [bounded](contract-v8.md#errors). |
 
 Clients receive the request ID for internal errors. Server paths, system
 messages, and the underlying cause stay in the log under that ID.
@@ -76,7 +76,8 @@ mapping before it compiles. A test keeps the table in sync with the code.
 A dash in the HTTP column means the code never crosses the wire.
 
 In `flag` mode, Serfa stores an answer that fails schema validation and
-returns `201` with `valid: false` and its `errors`. This case does not use
+returns `201` with `valid: false` and its `errors`, within
+[bounds](contract-v8.md#errors). This case does not use
 an `answer_invalid` code.
 
 For an unknown code, use its HTTP status. The CLI uses exit code `1`.

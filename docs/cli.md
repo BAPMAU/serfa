@@ -351,7 +351,7 @@ prints its answers, then the closure, and exits with `8` at once.
 The command exits with `0` on `SIGTERM`, `130` on
 `Ctrl-C` so a shell loop can stop, and `6` if the stream closes, including after a restore
 (`serfa closed the stream of <id>`, with the cause). It accepts SSE lines
-ending in `\n`, `\r\n`, or `\r`. An event larger than 4 MiB gives exit
+ending in `\n`, `\r\n`, or `\r`. An event larger than 8 MiB gives exit
 code `1` because the stream is inconsistent with Serfa's limits. Line
 breaks in comments are shown as `\u{a}` to keep each answer on one line.
 
@@ -439,7 +439,8 @@ bundle limit is unchanged. Missing relative `src` or `href`
 references are reported on standard error. Absolute URLs, paths
 starting with `/` (including `//host/…`), fragment-only references,
 and empty references are excluded from this check. The check has the
-time and node bounds of the server's page analysis: past them, `publish`
+node and work bounds of the server's page analysis, and its 30-second
+[safety net](contract-v4.md#http-routes): past them, `publish`
 reports no reference, says `warning: references not checked: the HTML
 file is too complex to analyze`, and uploads the page anyway.
 
