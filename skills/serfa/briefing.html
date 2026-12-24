@@ -485,7 +485,7 @@ function mark(s, i) {
   s.classList.add('missing');
   const vague = read(s).unspecified, rank = s.querySelector('ol.rank');
   const note = Object.assign(document.createElement('p'), { className: 'missing-note', id: 'missing-' + i,
-    textContent: vague ? 'Précise « Autre » avant d’envoyer.' : rank ? 'Déplace un élément, ou garde l’ordre affiché.' : 'Réponds à cette question avant d’envoyer.' });
+    textContent: vague ? 'Précise « Autre » avant d’envoyer.' : rank ? 'Déplace un élément, ou garde l’ordre affiché.' : 'Il manque ta réponse à cette question.' });
   if (rank) {
     const keep = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Garder cet ordre' });
     keep.onclick = () => { rank.dataset.touched = '1'; refresh(); };
@@ -500,6 +500,12 @@ function unmark(s) {
   s.classList.remove('missing');
   s.querySelector('.missing-note')?.remove();
 }
+function showMissing(missing, intro, outro = '') {
+  const [control] = missing.map(mark), rest = missing.length - 1;
+  missing[0].scrollIntoView();
+  control.focus({ preventScroll: true });
+  say('bad', `${intro} : ${title(missing[0])}` + (rest ? ` (et ${rest} autre${rest > 1 ? 's' : ''})` : '') + outro);
+}
 async function submit() {
   authorizationPanel?.remove();
   authorizationPanel = undefined;
@@ -507,17 +513,10 @@ async function submit() {
   fb.style.display = 'none';
   say('', '');
   const c = collect();
-  // serfa keeps an answer without a required question, but flags it: nothing leaves until each has one.
-  // A comment alone still leaves: it is a valid reply, to say why one does not answer.
-  const missing = sections.filter(s => visible(s) && (read(s).unspecified
-    || (c.answer || !c.comment) && required.has(s.dataset.key) && read(s).value === undefined));
-  if (missing.length) {
-    const [control] = missing.map(mark), rest = missing.length - 1;
-    missing[0].scrollIntoView();
-    control.focus({ preventScroll: true });
-    return say('bad', (read(missing[0]).unspecified ? 'Précise « Autre » : ' : 'Rien n’est parti. Réponse obligatoire : ')
-      + title(missing[0]) + (rest ? ` (et ${rest} autre${rest > 1 ? 's' : ''})` : ''));
-  }
+  const vague = sections.filter(s => visible(s) && read(s).unspecified);
+  if (vague.length) return showMissing(vague, 'Précise « Autre »');
+  const missing = sections.filter(s => visible(s) && required.has(s.dataset.key) && read(s).value === undefined);
+  if (!c.answer && !c.comment && missing.length) return showMissing(missing, 'Rien à envoyer. Réponds d’abord à');
   const submittedAction = action;
   const submittedRevision = revision;
   if (!c.answer && !c.comment) return say('bad', 'Rien à envoyer.');
@@ -531,6 +530,13 @@ async function submit() {
       // An answer to a closed form is kept, but nobody waits for it (contract v5). Read again: it may have closed since.
       if (r.ok) closed = await fetch(base).then(r => r.json()).then(q => !!q.closure).catch(() => closed);
       const alone = closed ? '\nFormulaire archivé : personne n’est prévenu.' : '';
+      // serfa keeps an answer without a required question, and flags it: the person completes the form and sends it again.
+      // A comment alone is valid: they say why they do not answer.
+      if (r.ok && out.valid === false && missing.length) {
+        const names = missing.map(s => `"${s.dataset.key}" is a required property`);
+        return showMissing(missing, 'Réponse enregistrée, mais incomplète. Complète puis renvoie',
+          (out.errors || []).filter(e => !names.includes(e.message)).map(e => `\n${e.path || '/'} : ${e.message}`).join('') + alone);
+      }
       if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n') + alone);
       if (r.ok && closed) return say('wait', 'Réponse enregistrée.' + alone);
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
