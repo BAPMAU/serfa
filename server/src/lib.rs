@@ -23,6 +23,7 @@ pub mod http;
 pub mod json;
 pub mod log;
 mod pages;
+pub mod public;
 pub mod schema;
 pub mod sqlite;
 pub mod token;
@@ -60,6 +61,9 @@ pub struct App {
     pub serfa: Arc<Serfa>,
     pub answers: broadcast::Sender<String>,
     pub token: Arc<str>,
+    /// Where the browsers of other machines reach serfa, if a proxy publishes
+    /// it: every link starts with it.
+    pub public: Option<public::PublicUrl>,
     /// The store itself, for `dump` and `restore`; `None` when serfa runs
     /// degraded, its base unusable.
     pub store: Option<sqlite::SqliteStore>,
@@ -114,6 +118,7 @@ impl App {
             serfa: Arc::new(serfa),
             answers,
             token: token.into(),
+            public: None,
             store: admin,
             restores: Default::default(),
             degraded,

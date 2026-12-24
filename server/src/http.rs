@@ -124,7 +124,8 @@ impl
 /// `GET /proof?challenge=<64 hex>`: proves to a client that this serfa
 /// holds its token, and that the client reached it at this address, before
 /// the client sends the token (`token::proof`). Open without a token: the
-/// proof tells nothing of it.
+/// proof tells nothing of it. The public address comes along, if serfa has
+/// one: the CLI writes its links with it.
 async fn proof(
     State(app): State<App>,
     local: Option<axum::Extension<axum::extract::ConnectInfo<Local>>>,
@@ -143,7 +144,11 @@ async fn proof(
             .into_response();
     };
     let proof = crate::token::proof(&app.token, &challenge, &addr.to_string());
-    json(StatusCode::OK, serde_json::json!({ "proof": proof }))
+    let mut body = serde_json::json!({ "proof": proof });
+    if let (Some(public), Some(fields)) = (&app.public, body.as_object_mut()) {
+        fields.insert("public_url".into(), public.origin().into());
+    }
+    json(StatusCode::OK, body)
 }
 
 /// Newest first, each with its page link (`null` without a page): the
@@ -151,9 +156,9 @@ async fn proof(
 async fn list(State(app): State<App>, headers: HeaderMap) -> Response {
     match blocking(&app.serfa, |s| s.list()).await {
         Ok(qs) => {
-            let host = host(&headers);
+            let base = base(&app, &headers);
             let views = qs.into_iter().map(|q| {
-                let url = q.has_page.then(|| page_link(host, &app.token, &q.id));
+                let url = q.has_page.then(|| page_link(&base, &app.token, &q.id));
                 QuestionView {
                     page_url: Some(url),
                     ..QuestionView::from(q)
@@ -316,7 +321,7 @@ async fn set_page(
         return ApiError::new(Code::RequestInvalid, "page is not UTF-8").into_response();
     };
     let html = html.to_owned();
-    let url = page_link(host(&headers), &app.token, &id);
+    let url = page_link(&base(&app, &headers), &app.token, &id);
     match blocking(&app.serfa, move |s| {
         if !html.is_empty() && shows_nothing(&html) {
             return Ok(false);
@@ -509,18 +514,28 @@ pub const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// The page link of a question, with its key: the same for `PUT …/page`,
-/// `GET /forms` and `serfa show`.
-pub fn page_link(host: &str, token: &str, id: &str) -> String {
+/// `GET /forms` and `serfa show`. `base` is what [`base`] gives.
+pub fn page_link(base: &str, token: &str, id: &str) -> String {
     let key = crate::token::question_key(token, id);
     let id = utf8_percent_encode(id, SEGMENT);
-    format!("http://{host}/forms/{id}/page?key={key}")
+    format!("{base}/forms/{id}/page?key={key}")
 }
 
-pub(crate) fn host(headers: &HeaderMap) -> &str {
+fn host(headers: &HeaderMap) -> &str {
     headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default()
+}
+
+/// What the links start with: the public address if serfa has one, whoever
+/// asks, since an agent beside serfa gives its link to a person elsewhere;
+/// else the address the request came to.
+pub(crate) fn base(app: &App, headers: &HeaderMap) -> String {
+    match &app.public {
+        Some(public) => public.origin().to_owned(),
+        None => format!("http://{}", host(headers)),
+    }
 }
 
 /// The page; through its link (`?key=`), the transition page that sets the
