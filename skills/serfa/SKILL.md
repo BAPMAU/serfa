@@ -100,7 +100,7 @@ or claim the host will necessarily accept it. See
 
    It prints the page link, the same as before; the answers stay. The human reloads the page to see the new one. Exit `3`: no form has this id; `4`: the page is refused and the previous one stays. It takes a closed form's page too, and does not reopen it.
 
-4. **Show it.** The link is the one step 3 printed, `http://127.0.0.1:7777/forms/<id>/page?key=<key>`. Its key opens this form only, and serfa trades it for a cookie, then reloads the page without it. Give the Markdown link `[<title>](<url>)`, and open it where the human reads: in the browser their instructions name, otherwise in a new tab of the browser your environment provides. Then one line: what you are waiting for. If you ask through a gate, its text is that line plus the link.
+4. **Show it.** The link is the one step 3 printed, `http://127.0.0.1:7777/forms/<id>/page?key=<key>`. Its key opens this form only, and serfa trades it for a cookie, then reloads the page without it. A form takes at most 1,000 answers from its link, 64 MiB in all, and 30 a minute: past that, its page says why the answer is refused. Give the Markdown link `[<title>](<url>)`, and open it where the human reads: in the browser their instructions name, otherwise in a new tab of the browser your environment provides. Then one line: what you are waiting for. If you ask through a gate, its text is that line plus the link.
 
 5. **Watch for the answer.** Keep one wait per form. If the host defines a scheduled wake-up workflow, follow it without adding a wait. Otherwise, every wait is this command, with N = 0 answers read and C = 1 for the first cycle:
 

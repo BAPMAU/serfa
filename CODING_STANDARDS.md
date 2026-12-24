@@ -22,7 +22,7 @@ checks. Use this document for decisions that require reviewer judgment.
   `std::io::Read` on a pipe or a socket.
 - **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
   verify `test`, `rust`, `macos`, `cargo-audit`, and `npm-audit`.
-- **Observable behavior.** [Contract v7](docs/contract-v7.md) links to
+- **Observable behavior.** [Contract v8](docs/contract-v8.md) links to
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a
   pull request changes the behavior they describe.
@@ -42,11 +42,21 @@ checks. Use this document for decisions that require reviewer judgment.
   failing case runs first and stops the test before it can perform the
   behavior the fix prohibits, such as listening on the network or
   contacting the installed Serfa. See `an_address_off_loopback_is_refused`.
+- **The test sets the time.** A rule that depends on time is tested through
+  the `Clock` port, on both sides of its bound: see `start_at` in
+  `server/tests/contract.rs`. A test that sleeps, or measures the machine,
+  fails when the machine is busy.
 - **Initialize handler extensions on every path.** When middleware sets
   an Axum extension for a handler, test every branch that reaches the
   handler. A missing extension can make Axum return a plain-text 500
   instead of the format in [the error contract](docs/errors.md). See
   #90 and `POST /forms//answers`.
+- **Bound every output that grows with untrusted input.** This covers a
+  refusal, an error list, a log line, and a response. Name the bound with
+  a constant, as `MAX_FIELDS` in `server/src/http.rs` and `MAX_ERRORS` in
+  `server/src/schema.rs` do. The pull request that introduces the output
+  gives its worst case, measured on a disposable instance: size sent, size
+  returned, peak memory. [SECURITY.md](SECURITY.md) says who can send what.
 - **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
   the manual [mutation workflow](.github/workflows/mutation.yml) to find
   changes missed by tests. It can remove branches and replace operators.
