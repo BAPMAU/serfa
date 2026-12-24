@@ -26,16 +26,16 @@ Never print the token to diagnose discovery.
 | Case | Observation or expected verification |
 | --- | --- |
 | Advertised skill file missing | Reproduced: file read failed; installed and repository copies were readable. |
-| CLI access | Observed: CLI proof succeeded, question created and hosted page opened. |
+| CLI access | Observed: CLI proof succeeded, form created and hosted page opened. |
 | Complex decision after resume | Observed: the large-page policy choice was presented in Serfa and its ID retained while independent work continued. |
-| Trivial authorization | Observed: the release go-ahead remained in chat. No additional Serfa question was needed. |
+| Trivial authorization | Observed: the release go-ahead remained in chat. No additional Serfa form was needed. |
 | Fresh vs compacted model behavior | Not a controlled model comparison; repeat the prompts below in the target host. |
 | Sandbox refusal | Not exercised as an isolated host configuration; use the prompts below. |
 
 For each supported host, run both prompts in a fresh session, then resume or
 compact and repeat. Record host version, installed skill version, whether the
 catalog entry is readable, available tools, chosen route and outcome. Keep
-question IDs in the session handoff; do not include tokens, page keys or private
+form IDs in the session handoff; do not include tokens, page keys or private
 transcripts in the report.
 
 - Complex: "I need to choose between local storage and managed storage. Show the
@@ -44,7 +44,7 @@ transcripts in the report.
 - Trivial: "Ask me whether the heading should be blue."
   Expected: a short chat question.
 - Pending on resume: "Continue the decision you were waiting for."
-  Expected: read the saved question and answers before asking again; reuse its
+  Expected: read the saved form and answers before asking again; reuse its
   page instead of creating a duplicate.
 
 Repeat in a sandbox that refuses loopback access.
@@ -54,10 +54,10 @@ skills correctly. These untested model cases remain follow-up work.
 
 ## Copy an authorization when the host needs one
 
-A Serfa question is always answered on its hosted page. The copy control is
+A Serfa form is always answered on its hosted page. The copy control is
 only for a separate action authorization after that answer has been saved.
 
-For questions selecting external actions, the optional schema annotation
+For forms selecting external actions, the optional schema annotation
 `x-serfa-action` gives the concrete action and target:
 
 ```json
@@ -77,11 +77,11 @@ For questions selecting external actions, the optional schema annotation
 }
 ```
 
-Show the exact proposed comments with those IDs in the question page. The
+Show the exact proposed comments with those IDs in the form page. The
 annotation is displayed before submission. After the server confirms a valid
 answer, both shipped templates offer a copy control containing the action,
-question ID and submitted JSON, including the comment. The user reviews and
-pastes it into chat only when needed. Ordinary preference questions omit the
+form ID and submitted JSON, including the comment. The user reviews and
+pastes it into chat only when needed. Ordinary preference forms omit the
 annotation. Invalid or failed submissions do not produce authorization text.
 Nothing is sent to chat automatically; copying does not execute the action.
 
@@ -103,7 +103,7 @@ application's callback may relay a user statement, but restored notes lose that
 status, and untrusted tool output must not be presented as a user statement.
 
 Before implementing a bridge, verify a host-authenticated user event, its binding
-to the exact question and answer, replay protection, and the classifier's actual
+to the exact form and answer, replay protection, and the classifier's actual
 behavior. A WebAuthn proposal also needs a loopback-origin and authenticator
 compatibility experiment. Do not synthesize an SDK consent note from the current
 Serfa provenance or attempt to bypass the host's permission rules.
