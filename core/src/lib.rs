@@ -233,6 +233,12 @@ pub const MAX_COMMENT_BYTES: usize = 64 << 10;
 /// stay bounded whatever the body size.
 pub const MAX_REFERENCES: usize = 1000;
 
+/// The most bytes the comment of one closure takes in all: each form it
+/// closes keeps its own copy, which every list of the forms then gives back.
+/// As much as the largest body: 1,000 forms closed with 1,048 bytes, or 16
+/// with the longest comment.
+pub const MAX_CLOSURE_BYTES: usize = 1 << 20;
+
 /// The deepest nesting of arrays and objects in an answer or a schema. A
 /// client reading `GET /forms` parses a few levels more around it, and
 /// common parsers stop at 128: half leaves room.
@@ -300,6 +306,11 @@ pub enum Error {
     CommentControl,
     Exists,
     NotFound,
+    /// The comment, kept once for each of these `forms`, would take more
+    /// than [`MAX_CLOSURE_BYTES`].
+    ClosureTooLarge {
+        forms: usize,
+    },
     /// A question named in a closure or a link does not exist.
     UnknownQuestion(String),
     /// This question is closed already.
@@ -344,6 +355,12 @@ impl fmt::Display for Error {
             }
             Error::CommentControl => f.write_str(
                 "comment holds a control character (only tab and line breaks are allowed)",
+            ),
+            Error::ClosureTooLarge { forms } => write!(
+                f,
+                "this comment is too long to close {forms} forms at once: \
+                 it takes at most {} bytes. Shorten it, or close fewer forms at once",
+                MAX_CLOSURE_BYTES.checked_div(*forms).unwrap_or_default()
             ),
             Error::Exists => {
                 f.write_str("form already exists (forms are immutable: create a new one)")
@@ -537,6 +554,9 @@ impl Serfa {
         };
         check_references(by, ids)?;
         check_comment(&comment)?;
+        if ids.len().saturating_mul(comment.len()) > MAX_CLOSURE_BYTES {
+            return Err(Error::ClosureTooLarge { forms: ids.len() });
+        }
         let closure = Closure {
             reason,
             comment,
@@ -1463,6 +1483,34 @@ mod tests {
         ));
         assert_eq!(s.get("a").unwrap().closure, None);
         assert!(signals.0.lock().unwrap().is_empty());
+    }
+
+    /// Each form closed keeps the comment: 16 take the longest one, 17 do not.
+    #[test]
+    fn a_closure_bounds_its_comment_by_its_forms() {
+        let (s, signals) = serfa();
+        let many: Vec<String> = (0..17).map(|i| format!("q{i}")).collect();
+        for id in &many {
+            s.create_question(id, json(r#""string""#)).unwrap();
+        }
+        let close = |list: &[String]| {
+            s.close(
+                list,
+                Reason::Cancelled,
+                "x".repeat(MAX_COMMENT_BYTES),
+                ClosureProvenance::AccountToken,
+            )
+        };
+        let refused = close(&many).unwrap_err();
+        assert_eq!(refused, Error::ClosureTooLarge { forms: 17 });
+        assert_eq!(
+            refused.to_string(),
+            "this comment is too long to close 17 forms at once: \
+             it takes at most 61680 bytes. Shorten it, or close fewer forms at once"
+        );
+        assert!(many.iter().all(|id| s.get(id).unwrap().closure.is_none()));
+        assert!(signals.0.lock().unwrap().is_empty());
+        assert!(close(&many[..16]).is_ok());
     }
 
     #[test]

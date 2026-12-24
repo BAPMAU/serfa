@@ -138,7 +138,9 @@ of relations, then in the order the linked questions were created.
 `ids` and `reason` are required. `superseded_by` goes with `superseded`
 only, and is required with it. `comment` is optional; `null` counts as
 absent for both. The answer is `200`, one object per ID, in the order of
-`ids`, each with the same closure:
+`ids`, each with the same closure. Since
+[contract v8](contract-v8.md#closing-many-forms), it leaves out the comment,
+and a long comment closes fewer questions at once.
 
 ```json
 [{"id": "retention-v1", "closure": {"reason": "superseded", "superseded_by": "retention-v2", "comment": "doublons", "closed_at": "2026-12-21T10:00:00Z", "provenance": "dashboard_key"}},
