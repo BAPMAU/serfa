@@ -2477,7 +2477,8 @@ const elsewhere = ["https://stackoverflow.com/questions/1", "docs/questions/", "
     assert_eq!(res.status(), 200);
     assert_eq!(page(&restored).await, new);
 
-    // A page sent since then is kept as it is when the base opens again.
+    // A page sent since then is kept as it is, its base opened again or its
+    // copy restored.
     let put = format!("{}/forms/old/page", restored.url);
     let res = restored.http.put(put).body(old).send().await.unwrap();
     assert_eq!(res.status(), 200);
@@ -2485,8 +2486,12 @@ const elsewhere = ["https://stackoverflow.com/questions/1", "docs/questions/", "
     let res = restored.http.get(dump).send().await.unwrap();
     let sent = res.bytes().await.unwrap();
     let last = dir.path().join("last.db");
-    std::fs::write(&last, sent).unwrap();
+    std::fs::write(&last, &sent).unwrap();
     assert_eq!(page(&start(&last).await).await, old);
+    let restore = format!("{}/admin/restore", opened.url);
+    let res = opened.http.post(restore).body(sent).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(page(&opened).await, old);
 }
 
 /// The log gives a degraded serfa's cause under the request id the client
