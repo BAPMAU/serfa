@@ -38,9 +38,15 @@ It moves to the new names when the updated serfa first opens the database.
   stays.
 - **Browser tabs.** A form's page left open during the update, or found again in
   the history without its key, gets `401`: open it from its link or the inbox.
-  An inbox left open loses its key: run `serfa dashboard` again.
+  An inbox left open shows an error, `404 · no such route`, and keeps its key:
+  reload it.
 - **The other old addresses** are gone: `404 route_not_found` to a client that
-  sends the token, `401 unauthorized` otherwise.
+  sends the token, `401 unauthorized` otherwise. `GET /questions` also gives
+  `404` to the dashboard key, which an inbox left open sends: at a `401`, it
+  would forget that key.
+- **Pages sent after the update.** `serfa upload` and `serfa ask --page` do not
+  rewrite a page that still calls `/questions/`: they send it and
+  [warn](cli.md#upload-id-pagehtml).
 - **Answers.** Those sent from a page show `form_key`.
 - **Copies.** `serfa restore` reads a copy made by an earlier `serfa dump`, and
   moves its pages in the same way.

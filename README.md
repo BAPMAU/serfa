@@ -275,7 +275,7 @@ works: leave it in place.
 - [Form, dashboard, and HTTP contracts](docs/contract-v3.md)
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
 - [Closing, reopening, and linking forms contract](docs/contract-v5.md)
-- [Current contract](docs/contract-v7.md)
+- [Current contract](docs/contract-v8.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License
