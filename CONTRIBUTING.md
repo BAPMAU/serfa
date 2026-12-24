@@ -82,7 +82,7 @@ your GitHub `noreply` address.
 - **macOS 15 arm64.** CI runs the Rust tests and Clippy, including the
   macOS-only code.
 - **macOS with Homebrew.** The
-  [release procedure](docs/releasing.md)
+  [release procedure](docs/release.md#test-the-installation-before-publishing)
   describes how to test the formula on a clean Mac. To verify the
   development channel from `main`, use Homebrew and the Xcode Command
   Line Tools. You need access to the tap. Homebrew builds the formula
