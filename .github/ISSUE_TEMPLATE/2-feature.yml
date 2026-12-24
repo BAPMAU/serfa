@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a change or something Serfa does not do yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and where Serfa gets in the way or stops short.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The behavior you have in mind. An example command, schema, or page is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: Optional. A workaround, or another tool that handles it well.
