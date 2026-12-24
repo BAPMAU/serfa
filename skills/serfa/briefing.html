@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Envoi des emails · serfa</title>
+<title>serfa</title>
 <!--
   Example briefing page for serfa (see "Example pages" in SKILL.md): a decision the human makes cold, with context,
   diagrams, options with tradeoffs, a recommendation and a default. Its form is briefing.json.
@@ -37,7 +37,7 @@
   code { font: 0.88em var(--mono); background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
   .ask { background: var(--ink); color: var(--bg); border-radius: 8px; padding: 16px 20px; margin-bottom: 8px; font-size: 17px; }
   .ask strong { display: block; font: 600 12px var(--sans); text-transform: uppercase; letter-spacing: .08em; opacity: .7; margin-bottom: 4px; }
-  .ask p:last-child { margin-bottom: 0; }
+  .ask p:last-child { margin-bottom: 0; } .ask code { background: #8886; }
   .blocks > * { margin-bottom: 14px; }
 
   /* Blocks: pick each by the shape of the information */
@@ -128,7 +128,7 @@
   #fallback { display: none; margin-top: 20px; }
   @media (max-width: 700px) {
     main { padding-top: 24px; } h1 { font-size: 25px; }
-    table { display: block; overflow-x: auto; } th, td { padding: 8px; }
+    table { display: block; overflow-x: auto; } th, td { padding: 8px 5px; }
     footer.bar div { flex-wrap: wrap; gap: 4px 10px; padding: 10px 16px; }
     #progress { white-space: nowrap; } #progress a { margin-left: 4px; } footer.bar button { flex: auto; padding: 10px 12px; }
     #status { order: -1; flex-basis: 100%; } #status:empty { display: none; }
@@ -169,7 +169,8 @@
   </div>
 
   <form id="form">
-    <!-- One choice, options that differ in structure: cards with a mini-diagram (3 nodes at most) and pros/cons. -->
+    <!-- One choice, options that differ in structure: cards with a mini-diagram (3 nodes at most) and pros/cons.
+         "Autre": an option of value __other and a text input named KEY:other. It answers {"other": "…"}, which the schema allows with anyOf (briefing.json). -->
     <section class="q" data-key="archi">
       <h2><span class="num">01</span><span>Quelle architecture d’envoi ?</span><span class="tag costly">engageant</span></h2>
       <p class="why">Décide si on ajoute un composant à opérer.</p>
@@ -263,7 +264,7 @@
       <details class="comment"><summary>Ajouter une nuance</summary><textarea name="v1:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
     </section>
 
-    <!-- Words: a textarea named after the key. -->
+    <!-- Words: a textarea named after the key, or an input of type text for one line. -->
     <section class="q" data-key="constraints">
       <h2><span class="num">06</span><span>Une contrainte que je ne vois pas ?</span></h2>
       <textarea name="constraints" placeholder="Ex. : un client exige l’email avant la réponse HTTP…"></textarea>
@@ -288,7 +289,7 @@
 <script>
 // The serfa contract. Keep this script as is when you adapt the page: it reads the sections of the form.
 // - The page is hosted by serfa at /questions/<id>/page and calls serfa on the same origin only.
-// - It posts {answer, comment}: the answered sections in `answer`; "Autre", nuances and the free note in `comment`.
+// - It posts {answer, comment}: the answered sections in `answer`, "Autre" as {"other": "…"}; nuances and the free note in `comment`.
 // - It shows the outcome of every POST, valid: false and its errors included.
 // - Opened anywhere else, or when serfa refuses, it falls back to a text to copy into the conversation.
 const MERMAID = { src: 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js', // pinned and checked by SRI:
@@ -323,6 +324,7 @@ const id = hosted && hosted[1]; // kept URL-encoded: decoding a malformed % woul
 const base = id && `/questions/${id}`;
 const sections = [...form.querySelectorAll('section.q[data-key]')];
 const title = s => s.querySelector('h2 span:not(.num):not(.tag)').textContent;
+document.title = document.querySelector('h1').textContent + ' · serfa';
 
 if (id) fetch(base).then(r => r.json()).then(q => {
   const n = q.answers?.length;
@@ -382,12 +384,14 @@ function read(s) {
     const ol = s.querySelector('ol.rank');
     if (ol.dataset.touched) r.value = [...ol.children].map(li => li.dataset.value);
   } else {
-    const boxes = [...s.querySelectorAll(`input[name="${key}"]`)];
+    const boxes = [...s.querySelectorAll(`input[name="${key}"]:is([type=radio], [type=checkbox])`)];
     if (boxes.length) {
       const picked = boxes.filter(b => b.checked).map(b => b.value);
-      const vals = picked.filter(v => v !== '__other').map(v => s.dataset.type === 'integer' ? Number(v) : v);
-      if (boxes[0].type === 'checkbox' ? vals.length : vals.length === 1) r.value = boxes[0].type === 'checkbox' ? vals : vals[0];
-      if (picked.includes('__other')) r.other = text(key + ':other') || '(autre, non précisé)';
+      // "Autre" answers {"other": "<the text>"}: never taken for one of the options.
+      r.unspecified = picked.includes('__other') && !text(key + ':other');
+      const vals = picked.filter(v => v !== '__other' || !r.unspecified)
+        .map(v => v === '__other' ? { other: text(key + ':other') } : s.dataset.type === 'integer' ? Number(v) : v);
+      if (vals.length) r.value = boxes[0].type === 'checkbox' ? vals : vals[0];
     } else if (text(key)) r.value = text(key);
   }
   r.comment = text(key + ':comment');
@@ -399,16 +403,15 @@ function visible(s) {
   const ref = sections.find(x => x.dataset.key === key);
   return !!ref && visible(ref) && [].concat(read(ref).value ?? []).some(v => vals.split(',').includes(String(v)));
 }
-const answered = r => r.value !== undefined || !!r.other;
+const answered = r => r.value !== undefined && !r.unspecified;
 
 function collect() {
   const answer = {}, notes = [], lines = [];
   sections.filter(visible).forEach((s, i) => {
     const key = s.dataset.key, r = read(s);
     if (r.value !== undefined) answer[key] = r.value;
-    if (r.other) notes.push(`${key} — Autre : ${r.other}`);
     if (r.comment) notes.push(`${key} — Nuance : ${r.comment}`);
-    lines.push(`${i + 1}. ${title(s)}`, '   → ' + (r.value !== undefined ? JSON.stringify(r.value) : r.other ? 'Autre : ' + r.other : '(sans réponse)'));
+    lines.push(`${i + 1}. ${title(s)}`, '   → ' + (r.value !== undefined ? JSON.stringify(r.value) : '(sans réponse)'));
     if (r.comment) lines.push('   Nuance : ' + r.comment);
   });
   if (text('note')) { notes.push(text('note')); lines.push('', 'Remarque : ' + text('note')); }
@@ -474,6 +477,8 @@ async function submit() {
   const fb = document.getElementById('fallback');
   fb.style.display = 'none';
   say('', '');
+  const vague = sections.find(s => visible(s) && read(s).unspecified);
+  if (vague) { field(vague.dataset.key + ':other').focus(); return say('bad', `Précise « Autre » : ${title(vague)}`); }
   const c = collect();
   const submittedAction = action;
   const submittedRevision = revision;
