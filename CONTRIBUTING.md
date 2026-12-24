@@ -52,6 +52,16 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+The `links` job checks the relative links and the anchors of every tracked
+Markdown file with [lychee](https://github.com/lycheeverse/lychee). It
+requests no external link. Run it on Linux or in CI to catch a file name in
+the wrong case, which macOS accepts.
+
+```sh
+cargo install --locked --version 0.24.2 lychee
+git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
+```
+
 The Rust integration tests open local ports. A clone, the tools listed
 above, and access to the dependency registries are enough to run the checks.
 
