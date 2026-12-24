@@ -276,7 +276,7 @@ works: leave it in place.
 - [Standalone page and answer provenance contracts](docs/contract-v4.md)
 - [Closing, reopening, and linking forms contract](docs/contract-v5.md)
 - [Answer from your phone with Tailscale](docs/tailscale.md)
-- [Current contract](docs/contract-v9.md)
+- [Current contract](docs/contract-v8.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

@@ -57,6 +57,5 @@ every account of the machine could forge it.
 
 See the [server proof in contract v3](docs/contract-v3.md#server-proof-17) and
 the threat models in [contract v4](docs/contract-v4.md#threat-model),
-[contract v5](docs/contract-v5.md#threat-model),
-[contract v8](docs/contract-v8.md#threat-model) and
-[contract v9](docs/contract-v9.md#threat-model).
+[contract v5](docs/contract-v5.md#threat-model) and
+[contract v8](docs/contract-v8.md#threat-model).

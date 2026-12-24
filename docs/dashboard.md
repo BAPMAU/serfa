@@ -232,7 +232,7 @@ The command prints the link. The server already accepts it (#33).
   account can listen while Serfa runs on `127.0.0.1`. The command keeps the
   written address. Form page links use the host from the browser
   request and stay on that origin. With
-  [`--public-url`](contract-v9.md), both start with the public address.
+  [`--public-url`](contract-v8.md#a-public-address), both start with the public address.
 - **Destination.** The link goes to terminal standard output. Keep it
   out of command arguments, since `open <link>` exposes it to `ps`,
   and out of the `brew services` log. Run `serfa dashboard` as a person

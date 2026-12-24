@@ -1,5 +1,5 @@
 //! The address the browsers of other machines use, when an HTTPS proxy on
-//! this one publishes serfa (`serve --public-url`, contract v9). serfa itself
+//! this one publishes serfa (`serve --public-url`, contract v8). serfa itself
 //! still listens on loopback only.
 
 use std::sync::Arc;

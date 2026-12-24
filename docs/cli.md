@@ -93,7 +93,7 @@ serfa --help | --version
   address at which an HTTPS proxy of the machine publishes Serfa. Serfa then
   answers there too, and every link starts with it, including those of the
   other commands. Any other form gives exit code `2`. See
-  [contract v9](contract-v9.md) and the [Tailscale guide](tailscale.md).
+  [contract v8](contract-v8.md#a-public-address) and the [Tailscale guide](tailscale.md).
 - Long options use `--long` and can appear before or after a command.
   The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
   for formulas and plists that predate the CLI.
