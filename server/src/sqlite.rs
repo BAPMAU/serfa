@@ -13,6 +13,7 @@ use serfa_core::{
 };
 
 use crate::SERVICE;
+use crate::bounds::{ErrorList, MAX_ERROR_TEXT};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS questions (
@@ -39,9 +40,10 @@ CREATE INDEX IF NOT EXISTS answers_by_question ON answers(question_id, seq);
 /// A new version is one more step, the earlier ones untouched: [`shape`]
 /// compares a copy with the text they wrote. The step is a constant,
 /// appended to the batch of [`prepare`], with a branch on the version in
-/// [`check`], [`shape`] and [`copy_rows`]. Schema 6 changes no table, only
-/// what the pages say: [`with_new_addresses`].
-const SCHEMA_VERSION: i64 = 6;
+/// [`check`], [`shape`] and [`copy_rows`]. Schemas 6 and 7 change no table:
+/// 6 what the pages say ([`with_new_addresses`]), 7 how much the errors of
+/// an answer take ([`within_bounds`]).
+const SCHEMA_VERSION: i64 = 7;
 
 const PAGES_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS standalone_pages (
@@ -996,6 +998,8 @@ fn copy_rows(src: &Connection, new: &Connection) -> std::result::Result<(), Refu
             .map_err(|why| {
                 Refused::Invalid(format!("answer {seq} of form {question_id:?}: {why}"))
             })?;
+            // Whatever the version: a copy may have been edited.
+            let errors = within_bounds(&decode_errors(&errors));
             insert
                 .execute(params![
                     seq,
@@ -1475,7 +1479,10 @@ fn prepare(conn: &Connection) -> std::result::Result<(), (String, &'static str)>
         let migrate = || {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(&steps)?;
-            move_pages(&tx)?;
+            if version < 6 {
+                move_pages(&tx)?;
+            }
+            shorten_errors(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()
         };
@@ -1497,6 +1504,27 @@ fn move_pages(conn: &Connection) -> rusqlite::Result<()> {
         let moved = with_new_addresses(&page);
         if moved != page {
             write.execute(params![row, moved])?;
+        }
+    }
+    Ok(())
+}
+
+/// Schema 7: the errors stored before they were bounded take the bounds of
+/// the others.
+fn shorten_errors(conn: &Connection) -> rusqlite::Result<()> {
+    // A list no longer than one text holds nothing to shorten.
+    let rows: Vec<i64> = conn
+        .prepare("SELECT seq FROM answers WHERE octet_length(errors) > ?1")?
+        .query_map([MAX_ERROR_TEXT as i64], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut read = conn.prepare("SELECT errors FROM answers WHERE seq = ?1")?;
+    let mut write = conn.prepare("UPDATE answers SET errors = ?2 WHERE seq = ?1")?;
+    for row in rows {
+        let errors: String = read.query_row([row], |r| r.get(0))?;
+        let bounded = within_bounds(&decode_errors(&errors));
+        // An unreadable list reads as empty: left as it is.
+        if bounded != "[]" && bounded != errors {
+            write.execute(params![row, bounded])?;
         }
     }
     Ok(())
@@ -1643,6 +1671,17 @@ fn encode_errors(errors: &[SchemaError]) -> String {
     serde_json::Value::Array(list).to_string()
 }
 
+/// A stored list of errors, within the bounds of a new one.
+fn within_bounds(errors: &[SchemaError]) -> String {
+    let mut list = ErrorList::new();
+    for e in errors {
+        if !list.push(&e.path, &e.message) {
+            break;
+        }
+    }
+    encode_errors(&list.into_errors())
+}
+
 fn decode_errors(text: &str) -> Vec<SchemaError> {
     let list: Vec<serde_json::Value> = serde_json::from_str(text).unwrap_or_default();
     list.iter()
@@ -1739,6 +1778,81 @@ mod tests {
             store.append_answer("missing", &answer),
             Err(Error::NotFound)
         ));
+    }
+
+    /// What was stored before the bounds takes them once, when a base opens
+    /// or a copy restores; the rest of the row stays, and so does a list
+    /// within them.
+    #[test]
+    fn stored_errors_take_the_bounds() {
+        let (dir, store) = a_store();
+        let error = |path: String, message: String| SchemaError { path, message };
+        let long = error(
+            format!("/{}/end", "n".repeat(50_000)),
+            "m".repeat(50_000) + " is wrong",
+        );
+        let within = vec![error("/a".into(), "x".repeat(MAX_ERROR_TEXT))];
+        for errors in [vec![long; 60], within.clone()] {
+            let mut answer = an_answer(
+                AnswerProvenance::QuestionKey,
+                "kept".into(),
+                "2026-11-29T10:01:00Z",
+            );
+            (answer.answer, answer.valid, answer.errors) =
+                (Some(Json("[ 1 ]".into())), false, errors);
+            store.append_answer("q", &answer).unwrap();
+        }
+        // As an earlier serfa left it, a page of contract v7 included.
+        let page = "<script>'/questions/'</script>";
+        store.set_page("q", page).unwrap();
+        store.conn().pragma_update(None, "user_version", 6).unwrap();
+        let path = dir.path().join("serfa.db");
+        let copy = dir.path().join("copy.db");
+        store
+            .conn()
+            .execute("VACUUM INTO ?1", [copy.to_string_lossy()])
+            .unwrap();
+        drop(store);
+
+        let bounded = |store: &SqliteStore| {
+            let answers = store.question("q").unwrap().unwrap().answers;
+            assert_eq!(answers[1].errors, within);
+            let old = &answers[0];
+            assert_eq!(
+                (old.answer.clone(), old.comment.as_str(), old.valid),
+                (Some(Json("[ 1 ]".into())), "kept", false)
+            );
+            assert!(old.errors[0].path.starts_with("/nn") && old.errors[0].path.ends_with("/end"));
+            assert!(old.errors[0].message.ends_with(" is wrong"));
+            assert!(
+                old.errors
+                    .last()
+                    .unwrap()
+                    .message
+                    .starts_with("more errors are not listed")
+            );
+            let size: i64 = store
+                .conn()
+                .query_row("SELECT max(octet_length(errors)) FROM answers", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(size <= crate::bounds::MAX_ERRORS_BYTES as i64, "{size}");
+            assert_eq!(version(&store.conn()).unwrap(), SCHEMA_VERSION);
+            assert_eq!(store.page("q").unwrap().as_deref(), Some(page));
+        };
+        let store = SqliteStore::open(&path).unwrap();
+        bounded(&store);
+        store.restore(&copy, || ()).unwrap();
+        bounded(&store);
+        // A copy of this version, edited by hand.
+        let edited = Connection::open(&copy).unwrap();
+        edited
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        drop(edited);
+        store.restore(&copy, || ()).unwrap();
+        bounded(&store);
     }
 
     fn an_answer(provenance: AnswerProvenance, comment: String, at: &str) -> Answer {
