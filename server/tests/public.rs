@@ -1,5 +1,5 @@
 //! serfa behind an HTTPS proxy of its machine (`serve --public-url`,
-//! contract v8). The proxy ends TLS and passes `Host` and `Origin` on: these
+//! contract v9). The proxy ends TLS and passes `Host` and `Origin` on: these
 //! tests send what it sends.
 
 use std::path::Path;
