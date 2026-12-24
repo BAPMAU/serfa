@@ -705,6 +705,53 @@ async fn upload() {
     assert!(app.serfa.get("older").unwrap().closure.is_some());
 }
 
+/// A page whose script calls the addresses of before contract v7 goes
+/// through, as it is, with a warning: `upload` and `ask --page` alike. The
+/// address of another site and the example pages give none.
+#[tokio::test]
+async fn a_page_with_the_old_addresses_is_sent_with_a_warning() {
+    let (srv, app) = start_app(|_, app| logo(app)).await;
+    let path = srv.dir.path().join("page.html").display().to_string();
+    let warning = format!(
+        "warning: {path}: its script calls /questions/…, which is /forms/… since contract v7: correct it and send the page again\n"
+    );
+    let text = "<p>x</p><script>fetch(`/questions/${id}/answers`)</script>";
+    let regex = r"<p>x</p><script>location.pathname.match(/^\/questions\/(.+)\/page$/)</script>";
+    for html in [text, regex] {
+        std::fs::write(&path, html).unwrap();
+        for json in [false, true] {
+            let mut args = vec!["upload", "logo", &path];
+            args.extend(json.then_some("--json"));
+            let o = srv.cli(&args).await;
+            assert_eq!(exit(&o), 0, "{}", stderr(&o));
+            assert_eq!(stderr(&o), warning, "{html}");
+            assert!(stdout(&o).contains("/forms/logo/page?key="), "{html}");
+            assert_eq!(app.serfa.page("logo").unwrap(), html);
+        }
+    }
+    let ask = ["ask", "asked", "--schema", "-", "--page", &path];
+    let o = srv.cli_with(&ask, "{}").await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stderr(&o), warning);
+    assert_eq!(app.serfa.page("asked").unwrap(), regex);
+
+    let skill = concat!(env!("CARGO_MANIFEST_DIR"), "/../skills/serfa");
+    let example = |name: &str| std::fs::read_to_string(format!("{skill}/{name}")).unwrap();
+    for html in [
+        r#"<p>x</p><script>open("https://stackoverflow.com/questions/1")</script>"#.to_owned(),
+        r"<p>x</p><script>/^https:\/\/a\.b\/questions\/2/</script>".to_owned(),
+        "<p>GET /questions/{id}</p>".to_owned(),
+        example("page.html"),
+        example("briefing.html"),
+    ] {
+        std::fs::write(&path, &html).unwrap();
+        let o = srv.cli(&["upload", "logo", &path]).await;
+        assert_eq!(exit(&o), 0, "{}", stderr(&o));
+        assert_eq!(stderr(&o), "", "{html}");
+        assert_eq!(app.serfa.page("logo").unwrap(), html);
+    }
+}
+
 /// A serfa that proves itself, then gives each reply in turn to the next
 /// request, and closes: an empty reply is a connection cut.
 fn scripted(token: &str, replies: Vec<&'static str>) -> String {
