@@ -455,6 +455,13 @@ async fn token() {
             assert_eq!(r.headers()["www-authenticate"], "Bearer", "{what}");
             let body: Value = r.json().await.unwrap();
             assert_eq!(body["error"]["code"], "unauthorized", "{what}");
+            // The way out is the command, not the token by hand.
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("missing or wrong token: use the serfa command"),
+                "{message}"
+            );
+            assert!(message.contains("serfa upload <id> <page.html>"));
         }
         for scheme in ["Bearer", "bearer"] {
             let header = Some(("Authorization", format!("{scheme} {}", srv.token)));
@@ -2818,6 +2825,18 @@ async fn schema_validation() {
     assert_eq!(ask("pattern", pattern).await.0, 201);
     assert!(verdict("pattern", json!("abc1")).await);
     assert!(!verdict("pattern", json!("abc")).await);
+
+    // The example briefing: "Other" answers {"other": "…"}, even where an
+    // answer is required, and is never one of the options.
+    let mut briefing: Value =
+        serde_json::from_str(include_str!("../../skills/serfa/briefing.json")).unwrap();
+    briefing["required"] = json!(["archi"]);
+    assert_eq!(ask("briefing", briefing).await.0, 201);
+    assert!(verdict("briefing", json!({"archi": "queue", "v1": ["dlq"]})).await);
+    let other = json!({"other": "two queues"});
+    assert!(verdict("briefing", json!({"archi": other, "v1": ["dlq", other]})).await);
+    assert!(!verdict("briefing", json!({"archi": {"other": ""}})).await);
+    assert!(!verdict("briefing", json!({"archi": "two queues"})).await);
 
     // Strict keywords (Baptou's choice): a typo, at any depth, is refused
     // with its path; standard annotations and x- keys pass; false too.

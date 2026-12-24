@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright-core';
@@ -131,6 +132,58 @@ for (const outcome of ['valid', 'flagged', 'offline']) {
     }
   });
 }
+
+test('briefing: « Autre » answers {other}, and is asked for its text first', async t => {
+  const page = await formPage(t, 'briefing');
+  const posts = [];
+  await page.route(endpoint, route => route.fulfill({ json: question }));
+  await page.route(endpoint + '/answers', route => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: stored(true) });
+  });
+  await page.goto(endpoint + '/page');
+  assert.equal(await page.title(), 'Envoi des emails : sortir du chemin de la requête · serfa');
+  const other = page.locator('[name="archi:other"]');
+  assert.equal(await other.isVisible(), false);
+  await page.locator('[name=archi][value=__other]').check();
+  assert.match(await page.locator('#progress').innerText(), /^0 \//, 'not answered without its text');
+  await page.locator('#submit').click();
+  await page.getByText('Précise « Autre » : Quelle architecture d’envoi ?').waitFor();
+  assert.equal(await other.evaluate(n => n === document.activeElement), true);
+  assert.deepEqual(posts, []);
+
+  await other.fill('  deux files  ');
+  await page.locator('[name=v1][value=dlq]').check();
+  await page.locator('[name=v1][value=__other]').check();
+  await page.locator('[name="v1:other"]').fill('un journal');
+  assert.match(await page.locator('#progress').innerText(), /^2 \//);
+  await page.locator('#submit').click();
+  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  assert.deepEqual(posts, [{ answer: { archi: { other: 'deux files' }, v1: ['dlq', { other: 'un journal' }] }, comment: '' }]);
+});
+
+test('briefing: a question answered by one line of text or a number is sent', async t => {
+  const page = await formPage(t, 'briefing');
+  const posts = [];
+  await page.route(endpoint, route => route.fulfill({ json: question }));
+  await page.route(endpoint + '/answers', route => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: stored(true) });
+  });
+  // An agent may write a question as an input instead of a textarea or a scale.
+  await page.route(endpoint + '/page', async route => {
+    const html = (await readFile(new URL('../../../skills/serfa/briefing.html', import.meta.url), 'utf8'))
+      .replace(/<textarea name="constraints"[^]*?<\/textarea>/, '<input type="text" name="constraints">')
+      .replace(/<div class="scale">[^]*?<\/div>/, '<input type="number" name="delay">');
+    return route.fulfill({ body: html, contentType: 'text/html' });
+  });
+  await page.goto(endpoint + '/page');
+  await page.locator('input[name=constraints]').fill('avant la réponse HTTP');
+  await page.locator('input[name=delay]').fill('4');
+  await page.locator('#submit').click();
+  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  assert.deepEqual(posts, [{ answer: { delay: 4, constraints: 'avant la réponse HTTP' }, comment: '' }]);
+});
 
 for (const template of ['page', 'briefing']) {
   for (const valid of [true, false]) {

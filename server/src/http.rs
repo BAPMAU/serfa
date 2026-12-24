@@ -1095,7 +1095,7 @@ fn header_values(headers: &HeaderMap, name: header::HeaderName) -> impl Iterator
 fn unauthorized() -> Response {
     let error = ApiError::new(
         Code::Unauthorized,
-        "missing or wrong token: send Authorization: Bearer <token>, read from the token file beside serfa's database (~/.serfa/token by default); a page opens through the link that PUT /questions/{id}/page returns",
+        "missing or wrong token: use the serfa command, which sends it for you (serfa show <id> prints the link that opens a form's page, serfa upload <id> <page.html> replaces the page); a client of your own sends Authorization: Bearer <token>, read from the token file beside serfa's database (~/.serfa/token by default)",
     );
     ([(header::WWW_AUTHENTICATE, "Bearer")], error).into_response()
 }

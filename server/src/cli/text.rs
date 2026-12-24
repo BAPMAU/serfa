@@ -434,7 +434,7 @@ fn one_line(json: &str) -> String {
     out
 }
 
-/// `one of: blue, red`, `string`, `integer or null`, `any`.
+/// `one of: blue, red`, `string`, `integer or null`, `one of: blue, red, or object`, `any`.
 fn field_type(field: &Value) -> String {
     if let Some(values) = field["enum"].as_array() {
         let values: Vec<String> = values
@@ -442,6 +442,10 @@ fn field_type(field: &Value) -> String {
             .map(|v| v.as_str().map_or_else(|| v.to_string(), String::from))
             .collect();
         return format!("one of: {}", values.join(", "));
+    }
+    if let Some(options) = field["anyOf"].as_array() {
+        let options: Vec<String> = options.iter().map(field_type).collect();
+        return options.join(", or ");
     }
     match &field["type"] {
         Value::String(t) => t.clone(),
@@ -602,6 +606,13 @@ Answers (2)
 
 Page: http://h/questions/logo-color/page?key=k"#
         );
+    }
+
+    /// An "Other" option beside an `enum`, as in the example briefing.
+    #[test]
+    fn a_choice_with_other_still_lists_its_values() {
+        let field = json!({"anyOf": [{"enum": ["blue", "red"]}, {"type": "object"}]});
+        assert_eq!(field_type(&field), "one of: blue, red, or object");
     }
 
     #[test]
