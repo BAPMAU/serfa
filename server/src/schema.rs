@@ -533,8 +533,11 @@ fn message(error: &ValidationError) -> String {
     if whole {
         return text;
     }
-    let (excerpt, _) = start_of(error.instance(), MAX_EXCERPT);
-    let (text, whole) = start_of(&error.masked_with(format!("{excerpt}{CUT}")), max);
+    let (mut excerpt, whole) = start_of(error.instance(), MAX_EXCERPT);
+    if !whole {
+        excerpt.push_str(CUT);
+    }
+    let (text, whole) = start_of(&error.masked_with(excerpt), max);
     if whole { text } else { text + CUT }
 }
 
@@ -994,7 +997,17 @@ mod tests {
             errors[0].message,
             format!("\"{start}{CUT} is longer than 5 characters")
         );
-        // Too long without the value: cut at its end.
+        // Too long without the value: cut at its end, the value whole.
+        let errors = verdict(&json!({"pattern": long}), "\"a\"");
+        let message = &errors[0].message;
+        assert!(
+            message.starts_with(r#""a" does not match "xxx"#),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(CUT) && message.len() <= MAX_ERROR_TEXT,
+            "{message}"
+        );
         let closed = json!({"properties": {"a": true}, "additionalProperties": false});
         let errors = verdict(&closed, &named);
         let message = &errors[0].message;
