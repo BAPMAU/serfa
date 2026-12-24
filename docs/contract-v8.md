@@ -5,6 +5,10 @@ v4 and v3. V8 limits the answers a form takes from its link, so that a link is
 not enough to fill the disk. It only adds: one error code, `form_full`, and the
 first use of `rate_limited`, reserved until now.
 
+It also bounds the comment of a [closure](#closing-many-forms) of many forms,
+with the error code `closure_too_large`, and no longer repeats that comment in
+the result of `POST /closures`.
+
 ## Limits
 
 They apply to each form, to the answers whose `provenance` is `form_key`.
@@ -44,6 +48,39 @@ They apply to each form, to the answers whose `provenance` is `form_key`.
 Serfa never deletes an answer, so a full form stays full. To hear from more
 people, create another form, which can [follow](contract-v5.md#links) the first.
 
+## Closing many forms
+
+Each form keeps its own copy of the comment it was closed with, and `GET /forms`
+gives them all back. So the more forms `POST /closures` closes at once, the
+shorter the comment: `number of forms × bytes of the comment` is at most 1 MiB.
+
+| Forms closed at once | Longest comment, in UTF-8 bytes |
+|---|---|
+| 1 to 16 | 64 KiB, the limit of any comment |
+| 100 | 10,485 |
+| 1,000, the most | 1,048 |
+
+Past it, `413 closure_too_large` closes nothing, and its message gives the
+longest comment for that many forms. Shorten the comment, or close the forms in
+several requests. The limit is the same for the token and the dashboard key.
+
+**The result no longer holds the comment.** It would come back once per form, to
+the client that just sent it. The rest of each `closure` is as in
+[contract v5](contract-v5.md#http-routes):
+
+```json
+[{"id": "retention-v1", "closure": {"reason": "cancelled", "closed_at": "2026-12-24T10:00:00Z", "provenance": "account_token"}},
+ {"id": "retention-draft", "closure": {"reason": "cancelled", "closed_at": "2026-12-24T10:00:00Z", "provenance": "account_token"}}]
+```
+
+The comment still shows wherever a form is read: `GET /forms`,
+`GET /forms/{id}`, the `closed` event, `serfa show`, `serfa watch`, the
+dashboard, and the banner of the page. Of the CLI, only `serfa close --json`
+changes: its text output never held the comment.
+
+Forms closed before v8 keep their comments, whatever their size. They read,
+dump, and restore as before.
+
 ## A database from before v8
 
 Nothing migrates: the database keeps schema 6, and an earlier Serfa still opens
@@ -62,6 +99,13 @@ the person entered, to send again:
 409 · this form has no room for this answer: those from its link take at most 64 MiB
 ```
 
+On the dashboard, a comment too long for the forms picked archives nothing. The
+bar says so and what to do, and keeps the comment and the forms picked:
+
+```text
+Rien n’a été archivé : ce commentaire est trop long pour 1000 formulaires à la fois. Raccourcis-le, ou archive moins de formulaires à la fois.
+```
+
 A page that knew nothing of these codes reads their status, as for any
 [unknown code](errors.md#error-codes).
 
@@ -70,6 +114,7 @@ A page that knew nothing of these codes reads their status, as for any
 | Surface | Protection | Test |
 |---|---|---|
 | Disk filled by whoever holds a link | The three limits, checked with the write. One link adds at most 64 MiB of answers. | `a_link_sends_a_thousand_answers`, `a_link_sends_64_mib`, `a_link_fills_its_bytes_and_no_more`, `a_link_too_fast_says_when_to_retry`, `answers_sent_at_once_stop_at_the_limits` |
+| Memory and disk filled by closing many forms with a long comment | The comments of one closure take at most 1 MiB, checked before the write, and its result leaves them out. | `a_closure_bounds_its_comment_by_its_forms`, `closing_many_forms_bounds_the_comment` |
 | Form saturated by whoever holds its link | Not covered: they can use up its 1,000 answers, and nobody else can answer from the page. The token still can. Send a link only to people you expect an answer from. | — |
 | Disk filled with the account token | Not covered: the token already gives full access. | — |
 
@@ -80,4 +125,6 @@ A page that knew nothing of these codes reads their status, as for any
 | Who is limited | Links | Nobody: an answer is at most 1 MiB, but nothing bounded their number. The token and the whole database too: Serfa would end up refusing its owner's own forms. |
 | Counted by | Form | IP address: behind a proxy on the same machine, every request comes from `127.0.0.1`. |
 | Code of a full form | `form_full`, `409` | `rate_limited`: a client would retry for nothing. `403`: the skill's briefing page takes it for a lost access and offers the answer to copy, without the reason. |
+| Closing many forms with a long comment | Refused, past 1 MiB for the whole closure | The comment stored once per closure: a migration, and another shape for whoever reads a form. A shorter comment for every closure: one form alone would lose room for nothing. |
+| Code of a closure too large | `closure_too_large`, `413` | `request_invalid`: the comment is valid, and passes with fewer forms. A client could not tell what to do, nor the dashboard say it. |
 | Where the counts live | Read from the stored answers at each write | Counters in memory restart from zero with Serfa. Counters in the database need a migration, and can disagree with a restored copy. |

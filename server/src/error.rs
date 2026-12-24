@@ -35,10 +35,11 @@ pub enum Code {
     RateLimited,
     Internal,
     StorageUnavailable,
+    ClosureTooLarge,
 }
 
 impl Code {
-    pub const ALL: [Code; 17] = [
+    pub const ALL: [Code; 18] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
@@ -56,6 +57,7 @@ impl Code {
         Code::RateLimited,
         Code::Internal,
         Code::StorageUnavailable,
+        Code::ClosureTooLarge,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -77,6 +79,7 @@ impl Code {
             Code::RateLimited => "rate_limited",
             Code::Internal => "internal",
             Code::StorageUnavailable => "storage_unavailable",
+            Code::ClosureTooLarge => "closure_too_large",
         }
     }
 
@@ -99,7 +102,7 @@ impl Code {
             | Code::QuestionClosed
             | Code::QuestionOpen
             | Code::QuestionFull => StatusCode::CONFLICT,
-            Code::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Code::PayloadTooLarge | Code::ClosureTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Code::SchemaInvalid | Code::AnswerEmpty => StatusCode::UNPROCESSABLE_ENTITY,
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Code::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -116,6 +119,7 @@ impl Code {
             Code::QuestionNotFound | Code::PageNotFound => 3,
             Code::RequestInvalid
             | Code::PayloadTooLarge
+            | Code::ClosureTooLarge
             | Code::SchemaInvalid
             | Code::AnswerEmpty => 4,
             Code::QuestionExists
@@ -217,6 +221,7 @@ impl From<serfa_core::Error> for ApiError {
             Error::CommentTooLong | Error::CommentControl => {
                 ApiError::new(Code::RequestInvalid, "invalid comment").detail("/comment", message)
             }
+            Error::ClosureTooLarge { .. } => ApiError::new(Code::ClosureTooLarge, message),
             Error::Exists => ApiError::new(Code::QuestionExists, message),
             Error::NotFound | Error::UnknownQuestion(_) => {
                 ApiError::new(Code::QuestionNotFound, message)

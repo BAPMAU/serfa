@@ -12,7 +12,9 @@
   h1 { font-size: 22px; margin: 0 0 4px; }
   .muted { color: var(--muted); }
   .desc { margin: 8px 0 24px; white-space: pre-wrap; }
-  .field { margin: 0 0 20px; }
+  .field { margin: 0 0 20px; scroll-margin-top: 20px; }
+  .field.missing { border-left: 3px solid var(--bad); padding-left: 12px; }
+  .field .missing-note { color: var(--bad); font-weight: 600; margin: 0 0 6px; }
   label.name { display: block; font-weight: 600; margin-bottom: 4px; }
   .req { color: var(--bad); }
   .help { color: var(--muted); font-size: 13px; margin: 2px 0 6px; white-space: pre-wrap; }
@@ -97,7 +99,11 @@ async function showForm(id, confirmation) {
   const required = new Set(s.required || []);
   const readers = [];
   const fields = isObject
-    ? Object.entries(s.properties).map(([name, p]) => field(name, p, required.has(name), readers))
+    ? Object.entries(s.properties).map(([name, p]) => {
+        const box = field(name, p, required.has(name), readers);
+        box.dataset.key = name;
+        return box;
+      })
     : [rawField('Réponse (JSON)', s.description, readers, '')];
   const comment = el('textarea', { className: 'comment', placeholder: 'Facultatif' });
   const msg = el('div', { role: 'status' });
@@ -108,8 +114,9 @@ async function showForm(id, confirmation) {
     send, msg);
 
   let revision = 0;
-  form.addEventListener('input', () => {
+  form.addEventListener('input', e => {
     revision++;
+    unmark(e.target.closest('.field.missing'));
     confirmation?.querySelector('.authorization-text')?.parentElement.remove();
   });
   form.onsubmit = async e => {
@@ -119,6 +126,17 @@ async function showForm(id, confirmation) {
     try { answer = readers.length && isObject ? collect(readers) : readers[0]?.(); }
     catch (err) { msg.className = 'msg bad'; msg.textContent = err.message; return; }
     const body = { comment: comment.value.trim() };
+    const missing = isObject ? fields.filter(f => required.has(f.dataset.key) && !Object.hasOwn(answer ?? {}, f.dataset.key)) : [];
+    const showMissing = (intro, outro = '') => {
+      missing.forEach(mark);
+      const rest = missing.length - 1;
+      msg.className = 'msg bad';
+      msg.textContent = `${intro} : ${s.properties[missing[0].dataset.key].title || missing[0].dataset.key}`
+        + (rest ? ` (et ${rest} autre${rest > 1 ? 's' : ''})` : '') + outro;
+      missing[0].scrollIntoView();
+      missing[0].querySelector('input, select, textarea').focus({ preventScroll: true });
+    };
+    if (answer === undefined && !body.comment && missing.length) return showMissing('Rien à envoyer. Réponds d’abord à');
     const submittedRevision = revision;
     if (answer !== undefined) body.answer = answer;
     confirmation?.remove();
@@ -143,11 +161,22 @@ async function showForm(id, confirmation) {
       send.disabled = false;
       return;
     }
+    const alone = q.closure ? '\nFormulaire archivé : personne n’est prévenu.' : '';
+    // serfa keeps an answer without a required question, and flags it: the form stays filled in, to complete and send again.
+    // A comment alone is valid: the person says why they do not answer.
+    if (!out.valid && missing.length) {
+      send.disabled = false;
+      q.answers.push(out);
+      showHistory();
+      const names = missing.map(f => `"${f.dataset.key}" is a required property`);
+      return showMissing('Réponse enregistrée, mais incomplète. Complète puis renvoie',
+        out.errors.filter(e => !names.includes(e.message)).map(e => `\n${e.path || '/'} : ${e.message}`).join('') + alone);
+    }
     // An answer to a closed form is kept, but nobody waits for it (contract v5).
     msg.className = !out.valid ? 'msg bad' : q.closure ? 'msg wait' : 'msg ok';
     msg.textContent = (out.valid ? 'Réponse enregistrée.' : 'Réponse enregistrée, mais non conforme au schéma :\n'
         + out.errors.map(e => `${e.path || '/'} : ${e.message}`).join('\n'))
-      + (q.closure ? '\nFormulaire archivé : personne n’est prévenu.' : '');
+      + alone;
     if (out.valid === true && !q.closure && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
     form.replaceWith(msg);
     const retry = el('button', { type: 'button', textContent: 'Actualiser l’historique' });
@@ -161,18 +190,21 @@ async function showForm(id, confirmation) {
     await refreshHistory();
   };
 
+  const history = el('section');
+  const showHistory = () => history.replaceChildren(
+    el('h2', { textContent: `Réponses (${q.answers.length})` }),
+    ...q.answers.slice().reverse().map(a => el('div', { className: 'answer' },
+      el('div', { className: 'muted', textContent: fmt(a.created_at) + (a.valid === false ? ' · non conforme' : '') }),
+      a.answer !== undefined ? el('pre', { textContent: JSON.stringify(a.answer, null, 2) }) : null,
+      a.comment ? el('div', { textContent: a.comment }) : null)));
+  showHistory();
   app.replaceChildren(
     el('h1', { textContent: s.title || q.id }),
     el('div', { className: 'muted', textContent: `${q.id} · créé le ${fmt(q.created_at)}` }),
     s.description ? el('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
     ...(q.closure ? [closedBanner(q.closure)] : []),
     ...(action ? [el('p', { textContent: 'Action à autoriser dans le chat : ' + action })] : []),
-    ...(confirmation ? [confirmation] : []), form, el('hr'),
-    el('h2', { textContent: `Réponses (${q.answers.length})` }),
-    ...q.answers.slice().reverse().map(a => el('div', { className: 'answer' },
-      el('div', { className: 'muted', textContent: fmt(a.created_at) + (a.valid === false ? ' · non conforme' : '') }),
-      a.answer !== undefined ? el('pre', { textContent: JSON.stringify(a.answer, null, 2) }) : null,
-      a.comment ? el('div', { textContent: a.comment }) : null)));
+    ...(confirmation ? [confirmation] : []), form, el('hr'), history);
 }
 
 // A closed form (contract v5): cancelled, or superseded by another one, linked to its page.
@@ -184,6 +216,19 @@ function closedBanner(c) {
     c.comment ? el('blockquote', { textContent: c.comment }) : null,
     by ? el('p', {}, el('a', { href: `/forms/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` })) : null,
     el('p', { className: 'muted', textContent: 'Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.' }));
+}
+
+// A required question left empty says so next to its name, until the person touches it.
+function mark(box, i) {
+  unmark(box);
+  box.classList.add('missing');
+  const note = el('p', { className: 'missing-note', id: 'missing-' + i, textContent: 'Il manque ta réponse à cette question.' });
+  box.querySelector('.name').after(note);
+  box.querySelector('input, select, textarea').setAttribute('aria-describedby', note.id);
+}
+function unmark(box) {
+  box?.classList.remove('missing');
+  box?.querySelector('.missing-note')?.remove();
 }
 
 // Each reader returns the question's value, or undefined when left empty.
@@ -218,7 +263,7 @@ function field(name, p, isRequired, readers) {
     read = () => input.value === '' ? undefined : Number(input.value);
   } else if (p.type === 'string') {
     input = p.maxLength && p.maxLength <= 200 ? el('input', { type: 'text' }) : el('textarea', { className: 'comment' });
-    read = () => input.value === '' ? undefined : input.value;
+    read = () => input.value.trim() === '' ? undefined : input.value;
   } else {
     return rawField(p.title || name, p.description, readers, name, isRequired);
   }

@@ -305,7 +305,10 @@ async function closePicked() {
       headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
     if (!res.ok) {
       const e = (await res.json().catch(() => ({}))).error;
-      err.textContent = `Rien n’a été archivé : ${e?.message ?? `${res.status} ${res.statusText}`}`;
+      const why = e?.code === 'closure_too_large'
+        ? `ce commentaire est trop long pour ${body.ids.length} formulaires à la fois. Raccourcis-le, ou archive moins de formulaires à la fois.`
+        : e?.message ?? `${res.status} ${res.statusText}`;
+      err.textContent = `Rien n’a été archivé : ${why}`;
       return await load(k);
     }
     picked.clear();
