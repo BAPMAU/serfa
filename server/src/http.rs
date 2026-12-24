@@ -868,7 +868,9 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 ///
 /// The dashboard page at `/` opens without anything: it holds no data. It
 /// sends the dashboard key as `Authorization: Bearer`, which opens
-/// `GET /forms`, `POST /closures` and `POST /reopenings` only.
+/// `GET /forms`, `POST /closures` and `POST /reopenings` only. On
+/// `GET /questions`, gone since contract v7, it gets `404`: an inbox left open
+/// since before forgets its key at any `401`.
 /// `GET /proof` opens without anything too: a client calls it before it sends the token.
 /// So does a page link made before contract v7: it only redirects.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
@@ -879,7 +881,7 @@ pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: N
     {
         return next.run(req).await;
     }
-    let dashboard_route = method == Method::GET && path == "/forms"
+    let dashboard_route = method == Method::GET && matches!(path, "/forms" | "/questions")
         || method == Method::POST && matches!(path, "/closures" | "/reopenings");
     let dashboard = crate::token::dashboard_key(&token);
     let bearers: Vec<&str> = header_values(req.headers(), header::AUTHORIZATION)

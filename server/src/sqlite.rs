@@ -1506,7 +1506,7 @@ fn move_pages(conn: &Connection) -> rusqlite::Result<()> {
 /// `/questions/`, written as text or as a regular expression, becomes
 /// `/forms/`. What the page says outside its scripts stays, and so does the
 /// address of another site, such as `https://stackoverflow.com/questions/1`.
-fn with_new_addresses(page: &str) -> String {
+pub(crate) fn with_new_addresses(page: &str) -> String {
     // Lowering ASCII keeps every length: both are cut at the same places.
     let lower = page.to_ascii_lowercase();
     let (mut rest, mut lower) = (page, lower.as_str());
