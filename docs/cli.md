@@ -659,7 +659,7 @@ the mapping to HTTP and CLI. This table groups it by exit code.
 | `2` | Invalid command, option, argument, or non-loopback address, or `answer` without a value or comment | `usage` (CLI only) |
 | `3` | Form or page not found | `form_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large` |
-| `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open` |
+| `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open`, `form_full` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
 | `8` | `watch` only: the form closed, its closure printed last. Not an error. | |

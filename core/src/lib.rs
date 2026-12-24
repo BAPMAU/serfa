@@ -238,6 +238,55 @@ pub const MAX_REFERENCES: usize = 1000;
 /// common parsers stop at 128: half leaves room.
 pub const MAX_JSON_DEPTH: usize = 64;
 
+/// The most answers a form keeps from its link. Whoever holds the link can
+/// write: without the three limits below, a link would fill the disk.
+/// Nothing limits the account token.
+pub const MAX_LINK_ANSWERS: u64 = 1000;
+
+/// The most bytes these answers take: values, comments and schema errors.
+pub const MAX_LINK_BYTES: u64 = 64 << 20;
+
+/// The most answers a form takes from its link in [`LINK_RATE_PERIOD_MS`].
+pub const LINK_RATE: u64 = 30;
+
+/// One minute.
+pub const LINK_RATE_PERIOD_MS: i64 = 60_000;
+
+/// What a form already keeps from its link, for one more answer sent now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkUse {
+    pub answers: u64,
+    pub bytes: u64,
+    /// How long before the new answer the [`LINK_RATE`]-th latest one came,
+    /// in milliseconds; `None` when there are fewer.
+    pub burst_age_ms: Option<i64>,
+}
+
+impl LinkUse {
+    /// Whether one more answer of `bytes` fits. A full form says so first:
+    /// waiting would change nothing.
+    pub fn admit(&self, bytes: u64) -> Result<()> {
+        if self.answers >= MAX_LINK_ANSWERS {
+            return Err(Error::TooManyAnswers);
+        }
+        if self.bytes.saturating_add(bytes) > MAX_LINK_BYTES {
+            return Err(Error::TooManyBytes);
+        }
+        match self.burst_age_ms {
+            // Slightly negative: two answers sent at once, stored in the other
+            // order. A minute or more: the clock went back, and the form must
+            // not wait for it to catch up.
+            Some(age) if age > -LINK_RATE_PERIOD_MS && age < LINK_RATE_PERIOD_MS => {
+                let left = LINK_RATE_PERIOD_MS.saturating_sub(age.max(0));
+                Err(Error::TooFast {
+                    retry_after: left.unsigned_abs().div_ceil(1000),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// The id breaks the rule of [`check_id`].
@@ -266,6 +315,15 @@ pub enum Error {
     EmptyAnswer,
     EmptyPage,
     PageTooLarge,
+    /// The form keeps [`MAX_LINK_ANSWERS`] answers from its link already.
+    TooManyAnswers,
+    /// The answer would take those from the link past [`MAX_LINK_BYTES`].
+    TooManyBytes,
+    /// The form took [`LINK_RATE`] answers from its link within a minute:
+    /// the next one passes after `retry_after` seconds.
+    TooFast {
+        retry_after: u64,
+    },
     /// An adapter failed (disk, database…).
     Store(String),
     /// The store cannot serve now (busy, disk full, unreadable base): the
@@ -308,6 +366,20 @@ impl fmt::Display for Error {
             Error::EmptyAnswer => f.write_str("answer or comment is required"),
             Error::EmptyPage => f.write_str("page is empty"),
             Error::PageTooLarge => write!(f, "page is larger than {MAX_PAGE_BYTES} bytes"),
+            Error::TooManyAnswers => write!(
+                f,
+                "this form is full: it takes at most {MAX_LINK_ANSWERS} answers from its link"
+            ),
+            Error::TooManyBytes => write!(
+                f,
+                "this form has no room for this answer: those from its link take at most {} MiB",
+                MAX_LINK_BYTES >> 20
+            ),
+            Error::TooFast { retry_after } => write!(
+                f,
+                "this form takes at most {LINK_RATE} answers a minute from its link: \
+                 send yours again in {retry_after} s"
+            ),
             Error::Store(why) => f.write_str(why),
             Error::Unavailable(why) => write!(f, "storage unavailable: {why}"),
         }
@@ -328,7 +400,10 @@ pub trait Store: Send + Sync {
     /// taken, [`Error::UnknownQuestion`] for a linked question that does
     /// not exist, and [`Error::Closed`] for one to supersede that is closed.
     fn insert_question(&self, question: &Question, links: &Links, closure: &Closure) -> Result<()>;
-    /// Fails with [`Error::NotFound`] when the question is unknown.
+    /// Fails with [`Error::NotFound`] when the question is unknown. An answer
+    /// from the link ([`AnswerProvenance::QuestionKey`]) must first pass
+    /// [`LinkUse::admit`], in one step with the write: answers sent at once
+    /// do not pass a limit together.
     fn append_answer(&self, question_id: &str, answer: &Answer) -> Result<()>;
     /// Closes every question of `ids` with `closure`, or none, and records
     /// the question that supersedes them, if there is one: fails with
@@ -894,6 +969,61 @@ mod tests {
                 }]
             })
         }
+    }
+
+    /// Each limit of a link, on both sides of its bound.
+    #[test]
+    fn a_link_stops_at_each_limit() {
+        let few = LinkUse {
+            answers: 0,
+            bytes: 0,
+            burst_age_ms: None,
+        };
+        assert_eq!(few.admit(MAX_LINK_BYTES), Ok(()));
+        assert_eq!(few.admit(MAX_LINK_BYTES + 1), Err(Error::TooManyBytes));
+
+        let answers = |answers| LinkUse { answers, ..few }.admit(1);
+        assert_eq!(answers(MAX_LINK_ANSWERS - 1), Ok(()));
+        for full in [MAX_LINK_ANSWERS, MAX_LINK_ANSWERS + 1] {
+            assert_eq!(answers(full), Err(Error::TooManyAnswers));
+        }
+
+        let bytes = |bytes, more| LinkUse { bytes, ..few }.admit(more);
+        assert_eq!(bytes(MAX_LINK_BYTES - 7, 7), Ok(()));
+        assert_eq!(bytes(MAX_LINK_BYTES - 7, 8), Err(Error::TooManyBytes));
+        assert_eq!(bytes(u64::MAX, 1), Err(Error::TooManyBytes));
+
+        let burst = |age| {
+            let burst_age_ms = Some(age);
+            LinkUse {
+                burst_age_ms,
+                ..few
+            }
+            .admit(1)
+        };
+        for (age, retry_after) in [
+            (-59_999, 60),
+            (-1, 60),
+            (0, 60),
+            (1, 60),
+            (1_000, 59),
+            (58_999, 2),
+            (59_000, 1),
+            (59_999, 1),
+        ] {
+            assert_eq!(burst(age), Err(Error::TooFast { retry_after }), "{age}");
+        }
+        for age in [60_000, i64::MAX, -60_000, i64::MIN] {
+            assert_eq!(burst(age), Ok(()), "{age}");
+        }
+
+        // Full, and too fast: waiting would not help.
+        let both = LinkUse {
+            answers: MAX_LINK_ANSWERS,
+            bytes: 0,
+            burst_age_ms: Some(0),
+        };
+        assert_eq!(both.admit(1), Err(Error::TooManyAnswers));
     }
 
     struct FixedClock;

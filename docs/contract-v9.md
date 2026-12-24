@@ -1,7 +1,7 @@
 # Serfa contract v9 — A public address
 
-[Contract v7](contract-v7.md) still applies, and through it contracts v6, v5,
-v4 and v3. V9 lets a person open a form, answer it, and read the inbox from
+[Contract v8](contract-v8.md) still applies, and through it contracts v7, v6,
+v5, v4 and v3. V9 lets a person open a form, answer it, and read the inbox from
 another device, through an HTTPS proxy that runs on Serfa's machine. The
 [Tailscale guide](tailscale.md) sets one up. Serfa itself still listens on
 loopback only. Without the new option, nothing changes.
