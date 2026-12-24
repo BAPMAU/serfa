@@ -5388,7 +5388,7 @@ async fn a_page_over_the_limit_is_too_large_even_if_blank() {
 /// on this single-threaded runtime, another request is served while a
 /// page is still being analyzed. That page is slow to judge (end tags
 /// under deep inline nesting, inside a `<template>`): the analysis gives
-/// up within its budget and lets it through.
+/// up at its work cap and lets it through.
 #[tokio::test]
 async fn page_analysis_leaves_the_server_responsive() {
     let dir = tempfile::tempdir().unwrap();
