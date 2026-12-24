@@ -123,7 +123,7 @@ or claim the host will necessarily accept it. See
      )
      ```
 
-   - **In a subagent**, a background command stops with your final reply, and the answer is lost: wait in the foreground. Run the command as an ordinary shell call, with a timeout above S, and run it again in the same turn for each cycle. Wait for as long as your caller said, or 30 minutes if they gave no limit: cycle C is your last when (C + 1) × S exceeds 1800, so cycle 3 with S = 580. Then hand the wait back, even with the form open and no answer. Hand it back at once, without a cycle, if you could not open the page where the person reads: they may see nothing you write before your reply, and your caller can show them the link. However your wait ends, finish your reply with this line, so your caller goes on without reading the form again:
+   - **In a subagent**, a background command stops with your final reply, and the answer is lost: wait in the foreground. Run the command as an ordinary shell call, with a timeout above S, and run it again in the same turn for each cycle. Wait for as long as your caller said, or 30 minutes if they gave no limit: cycle C is your last when (C + 1) × S exceeds that limit in seconds, so cycle 3 for 30 minutes with S = 580. Then hand the wait back, even with the form open and no answer. Hand it back at once, without a cycle, if you could not open the page where the person reads: they may see nothing you write before your reply, and your caller can show them the link. However your wait ends, finish your reply with this line, so your caller goes on without reading the form again:
 
      ```json
      {"form": "<id>", "page": "<url>", "state": "<state>", "read": <N>, "position": <handled>, "next_cycle": <C>, "interval_seconds": <S>, "answers": []}
