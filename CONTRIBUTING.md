@@ -1,5 +1,17 @@
 # Contribute to Serfa
 
+- **Report a bug or suggest a change** with an
+  [issue](https://github.com/BAPMAU/serfa/issues/new/choose). A vulnerability
+  goes through the [security policy](SECURITY.md) instead.
+- **Send a small fix** directly as a pull request against `main`. For a change
+  to a command, a route, or a page, open an issue first so that we agree on the
+  behavior before you write it.
+- **Before review**, run the checks below. `test`, `rust`, `macos`,
+  `cargo-audit`, and `npm-audit` must pass to merge. Reviewers follow the
+  [coding standards](CODING_STANDARDS.md).
+
+The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in this project.
+
 ## Run the CI checks from a fresh clone
 
 Install Git, [rustup](https://rustup.rs/), a C compiler for bundled SQLite
@@ -60,9 +72,10 @@ above, and access to the dependency registries are enough to run the checks.
 The `commit-identities` job ([workflow](.github/workflows/commit-identities.yml))
 fails a pull request when one of its commits carries an author, committer or
 `Co-authored-by` address missing from
-[`.github/commit-identities`](.github/commit-identities). That file is public: to
-contribute under another address, add it in your pull request, or commit under
-your GitHub `noreply` address.
+[`.github/commit-identities`](.github/commit-identities). Add the
+address you commit with to that file in your first pull request. The file is
+public: to keep your own address private, commit under your GitHub `noreply`
+address and add that one.
 
 ## Platforms and installation
 
@@ -75,8 +88,8 @@ your GitHub `noreply` address.
   [release procedure](docs/release.md#test-the-installation-before-publishing)
   describes how to test the formula on a clean Mac. To verify the
   development channel from `main`, use Homebrew and the Xcode Command
-  Line Tools. You need access to the tap. Homebrew builds the formula
-  with its Rust toolchain, independently of `rust-toolchain.toml`.
+  Line Tools. Homebrew builds the formula with its Rust toolchain,
+  independently of `rust-toolchain.toml`.
 
   ```sh
   brew tap bapmau/serfa https://github.com/bapmau/serfa
@@ -99,8 +112,8 @@ Verify other installation targets before announcing support.
 ## Updates and security advisories
 
 The [Dependabot configuration](.github/dependabot.yml) covers Cargo, npm,
-and GitHub Actions. Automatic version update pull requests are paused at
-launch. The audit workflows remain active. GitHub Actions updates keep
+and GitHub Actions. Automatic version update pull requests are paused.
+The audit workflows remain active. GitHub Actions updates keep
 a full SHA from the official repository. Verify the upstream tag and
 commit during review.
 

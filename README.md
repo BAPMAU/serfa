@@ -281,5 +281,7 @@ works: leave it in place.
 ## License
 
 The [MIT license](LICENSE) covers the entire repository, including code,
-examples, and media. The Cargo metadata declares the same license.
+examples, and media, except the [code of conduct](CODE_OF_CONDUCT.md), which
+is adapted from the Contributor Covenant and credits its source. The Cargo
+metadata declares the same license.
 Copyright © 2026 BAPMAU SAS.
