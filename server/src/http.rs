@@ -346,19 +346,22 @@ pub const BLANK_PAGE: &str = "page shows nothing: its body is empty once parsed;
 /// an incomplete token at the cutoff. The remainder is not parsed.
 ///
 /// The parser reads the page in chunks and stops at the first confirmed
-/// content. Past [`ANALYSIS_BUDGET`] or [`ANALYSIS_NODES`] without it, the
-/// page is let through: it could not be shown blank.
+/// content. Past [`ANALYSIS_NODES`] or [`ANALYSIS_WORK`] without it, the
+/// page is let through: it could not be shown blank. The verdict depends on
+/// the page alone, unless the analysis runs into [`ANALYSIS_NET`].
 pub fn shows_nothing(html: &str) -> bool {
-    analyze(html).0
+    analyze(html, LIMITS).0
 }
 
-/// The verdict of [`shows_nothing`], and how many nodes the analysis built.
-fn analyze(html: &str) -> (bool, usize) {
+/// The verdict of [`shows_nothing`] within `limits`, then how many nodes the
+/// analysis built and the work it counted.
+fn analyze(html: &str, limits: Limits) -> (bool, usize, usize) {
     let end = html.floor_char_boundary(serfa_core::MAX_PAGE_BYTES);
     let prefix = html.get(..end).unwrap_or_default();
     let mut seen = 0;
     // Up to 1 MiB the prefix is the whole file: finish it at its real end.
-    let (document, read) = parse_bounded(
+    let (document, read, work) = parse_within(
+        limits,
         prefix,
         html.len() <= serfa_core::MAX_PAGE_BYTES,
         |document| {
@@ -368,21 +371,32 @@ fn analyze(html: &str) -> (bool, usize) {
         },
     );
     let nodes = document.tree.nodes().len();
-    (read && !has_page_content(&document, 0), nodes)
+    (read && !has_page_content(&document, 0), nodes, work)
 }
 
 /// The document `html` builds, and whether it was read to the end. The
 /// parser reads `html` in chunks of [`ANALYSIS_CHUNK`]: after each, it
-/// stops early, with a partial document, past [`ANALYSIS_BUDGET`] or
-/// [`ANALYSIS_NODES`] (html5ever takes more than linear time on some
-/// pages), or when `stop` says so. `at_end`: `html` ends where the file
-/// does, so a token still open there is finished; otherwise it stays
-/// incomplete.
+/// stops early, with a partial document, past [`ANALYSIS_NODES`],
+/// [`ANALYSIS_WORK`] or [`ANALYSIS_NET`] (html5ever takes more than linear
+/// time on some pages), or when `stop` says so. `at_end`: `html` ends where
+/// the file does, so a token still open there is finished; otherwise it
+/// stays incomplete.
 pub(crate) fn parse_bounded(
     html: &str,
     at_end: bool,
-    mut stop: impl FnMut(&scraper::Html) -> bool,
+    stop: impl FnMut(&scraper::Html) -> bool,
 ) -> (scraper::Html, bool) {
+    let (document, read, _) = parse_within(LIMITS, html, at_end, stop);
+    (document, read)
+}
+
+/// [`parse_bounded`] within `limits`, and the work counted.
+fn parse_within(
+    limits: Limits,
+    html: &str,
+    at_end: bool,
+    mut stop: impl FnMut(&scraper::Html) -> bool,
+) -> (scraper::Html, bool, usize) {
     use html5ever::TokenizerResult;
     use html5ever::tokenizer::{BufferQueue, Tokenizer};
     use html5ever::tree_builder::TreeSink;
@@ -391,84 +405,298 @@ pub(crate) fn parse_bounded(
     let mut rest = html;
     let sink = scraper::HtmlTreeSink::new(scraper::Html::new_document());
     let builder = html5ever::tree_builder::TreeBuilder::new(sink, Default::default());
-    let tokenizer = Tokenizer::new(Capped(builder), Default::default());
-    let document = || tokenizer.sink.0.sink.0.borrow();
+    let tokenizer = Tokenizer::new(Capped::new(builder, limits), Default::default());
+    let capped = &tokenizer.sink;
+    let mut tag = OpenTag::default();
     let input = BufferQueue::default();
     while !rest.is_empty() {
         let cut = rest.floor_char_boundary(ANALYSIS_CHUNK);
         let (chunk, tail) = rest.split_at_checked(cut).unwrap_or((rest, ""));
-        input.push_back(chunk.into());
-        // A script end tag or a charset <meta> suspends the tokenizer too:
-        // it goes on, as in html5ever's own driver, until the chunk is read
-        // or the node cap stopped it.
-        loop {
-            match tokenizer.feed(&input) {
-                TokenizerResult::Done => break,
-                TokenizerResult::Script(_) if document().tree.nodes().len() > ANALYSIS_NODES => {
-                    break;
-                }
-                _ => {}
+        // Each piece ends with the `<` that may open the next token: it holds
+        // one tag at most, so the caps apply after each tag, and `tag` knows
+        // where a token still open began.
+        for piece in chunk.split_inclusive('<') {
+            input.push_back(piece.into());
+            // A script end tag or a charset <meta> suspends the tokenizer: it
+            // goes on, as in html5ever's own driver, until the piece is read.
+            while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
+            capped.charge(tag.read(piece, capped.emitted.take()));
+            if capped.is_over() {
+                break;
             }
         }
         rest = tail;
-        let document = document();
-        if document.tree.nodes().len() > ANALYSIS_NODES
-            || started.elapsed() > ANALYSIS_BUDGET
-            || stop(&document)
-        {
-            drop(document);
-            return (tokenizer.sink.0.sink.finish(), false);
+        if capped.is_over() || started.elapsed() >= limits.net || stop(&capped.document()) {
+            let work = capped.work.get();
+            return (tokenizer.sink.builder.sink.finish(), false, work);
         }
     }
     if at_end {
         tokenizer.end();
     }
-    (tokenizer.sink.0.sink.finish(), true)
+    let work = tokenizer.sink.work.get();
+    (tokenizer.sink.builder.sink.finish(), true, work)
 }
 
-/// html5ever's tree builder, whose tokenizer stops after a tag once the
-/// document holds more than [`ANALYSIS_NODES`] nodes: a tag, or the text
-/// before it, can reopen every formatting element still listed. Only a
-/// tag may stop the tokenizer; html5ever asserts that text never does,
-/// and no tag is emitted at the end of input.
-struct Capped<H>(html5ever::tree_builder::TreeBuilder<H, scraper::HtmlTreeSink>);
+type Handle = <scraper::HtmlTreeSink as html5ever::tree_builder::TreeSink>::Handle;
 
-impl<H: Clone> html5ever::tokenizer::TokenSink for Capped<H>
-where
-    scraper::HtmlTreeSink: html5ever::tree_builder::TreeSink<Handle = H>,
-{
-    type Handle = H;
+/// html5ever's tree builder, which counts the nodes and the work of the
+/// tokens it takes, against its limits.
+struct Capped {
+    builder: html5ever::tree_builder::TreeBuilder<Handle, scraper::HtmlTreeSink>,
+    /// The work counted so far.
+    work: std::cell::Cell<usize>,
+    limits: Limits,
+    /// Whether a token came since the last look.
+    emitted: std::cell::Cell<bool>,
+}
+
+impl Capped {
+    fn new(
+        builder: html5ever::tree_builder::TreeBuilder<Handle, scraper::HtmlTreeSink>,
+        limits: Limits,
+    ) -> Self {
+        Self {
+            builder,
+            work: Default::default(),
+            limits,
+            // The start of the page: its first `<` can open a tag.
+            emitted: true.into(),
+        }
+    }
+
+    fn document(&self) -> std::cell::Ref<'_, scraper::Html> {
+        self.builder.sink.0.borrow()
+    }
+
+    fn charge(&self, work: usize) {
+        self.work.set(self.work.get().saturating_add(work));
+    }
+
+    fn is_over(&self) -> bool {
+        self.document().tree.nodes().len() > self.limits.nodes || self.work.get() > self.limits.work
+    }
+}
+
+/// What the tree builder holds when a token comes: the elements open or to
+/// be reopened, and their attributes. A token can make it scan, compare or
+/// copy them all.
+struct Held<'a> {
+    document: std::cell::Ref<'a, scraper::Html>,
+    elements: std::cell::Cell<usize>,
+    attributes: std::cell::Cell<usize>,
+}
+
+impl html5ever::tree_builder::Tracer for Held<'_> {
+    type Handle = Handle;
+
+    fn trace_handle(&self, node: &Handle) {
+        let node = self.document.tree.get(*node);
+        let element = node.and_then(|n| n.value().as_element());
+        let attributes = element.map_or(0, |e| e.attrs.len());
+        self.elements.set(self.elements.get().saturating_add(1));
+        self.attributes
+            .set(self.attributes.get().saturating_add(attributes));
+    }
+}
+
+impl Held<'_> {
+    /// The work `token` can take.
+    fn work(&self, token: &html5ever::tokenizer::Token) -> usize {
+        use html5ever::local_name;
+        use html5ever::tokenizer::{Tag, TagKind, Token};
+
+        let (elements, attributes) = (self.elements.get(), self.attributes.get());
+        let of_tag = match token {
+            Token::TagToken(Tag {
+                kind: TagKind::StartTag,
+                name,
+                attrs,
+                ..
+            }) => match *name {
+                // To find three alike, its attributes and theirs are copied
+                // and sorted for each formatting element held: about twice
+                // the time of a unit each.
+                local_name!("a")
+                | local_name!("b")
+                | local_name!("big")
+                | local_name!("code")
+                | local_name!("em")
+                | local_name!("font")
+                | local_name!("i")
+                | local_name!("nobr")
+                | local_name!("s")
+                | local_name!("small")
+                | local_name!("strike")
+                | local_name!("strong")
+                | local_name!("tt")
+                | local_name!("u") => attrs
+                    .len()
+                    .saturating_mul(elements)
+                    .saturating_add(attributes)
+                    .saturating_mul(2),
+                // A second one adds its attributes to the first, each
+                // inserted among those already there and those just added.
+                local_name!("html") | local_name!("body") => {
+                    let merged = attributes.saturating_add(attrs.len());
+                    attrs.len().saturating_mul(merged) / INSERTIONS_PER_WORK
+                }
+                _ => 0,
+            },
+            _ => 0,
+        };
+        elements.saturating_add(attributes).saturating_add(of_tag)
+    }
+}
+
+impl html5ever::tokenizer::TokenSink for Capped {
+    type Handle = Handle;
 
     fn process_token(
         &self,
         token: html5ever::tokenizer::Token,
         line_number: u64,
-    ) -> html5ever::tokenizer::TokenSinkResult<H> {
-        use html5ever::tree_builder::TreeSink;
+    ) -> html5ever::tokenizer::TokenSinkResult<Handle> {
+        use html5ever::tokenizer::Token;
 
-        let tag = matches!(token, html5ever::tokenizer::Token::TagToken(_));
-        let result = self.0.process_token(token, line_number);
-        if tag && self.0.sink.0.borrow().tree.nodes().len() > ANALYSIS_NODES {
-            return html5ever::tokenizer::TokenSinkResult::Script(self.0.sink.get_document());
+        match token {
+            // Comes in the middle of a token, and scans nothing.
+            Token::ParseError(_) => {}
+            // Dropped without a scan.
+            Token::NullCharacterToken => self.emitted.set(true),
+            _ => {
+                self.emitted.set(true);
+                let held = Held {
+                    document: self.document(),
+                    elements: Default::default(),
+                    attributes: Default::default(),
+                };
+                self.builder.trace_handles(&held);
+                self.charge(held.work(&token));
+            }
         }
-        result
+        // One tag can hold the whole cost: past a cap, it is not built. The
+        // analysis stops after it, and lets the page through.
+        if matches!(token, Token::TagToken(_)) && self.is_over() {
+            return html5ever::tokenizer::TokenSinkResult::Continue;
+        }
+        self.builder.process_token(token, line_number)
     }
 
     fn end(&self) {
-        self.0.end();
+        self.builder.end();
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
-        self.0
+        self.builder
             .adjusted_current_node_present_but_not_in_html_namespace()
     }
 }
 
-/// How long a page analysis may run: the blank-page check of the server,
-/// the reference check of `serfa publish`. html5ever takes more than
-/// linear time on some pages: nested elements, the attributes of one tag,
-/// end tags under deep nesting. About 80 ms for a blank 1 MiB in release.
-const ANALYSIS_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// The attributes of a tag the tokenizer has not emitted yet. It compares
+/// each with all those before it, and nothing else shows until the tag ends.
+/// Those named twice count too, though the tokenizer drops them: only a page
+/// with tens of thousands of them in one tag could tell.
+#[derive(Default)]
+struct OpenTag {
+    state: TagState,
+    attributes: usize,
+}
+
+/// The states of the HTML tokenizer that tell where an attribute begins.
+#[derive(Clone, Copy, Default)]
+enum TagState {
+    /// Just after `<` or `</`.
+    #[default]
+    Opened,
+    /// A comment, a doctype.
+    NotATag,
+    TagName,
+    BeforeName,
+    Name,
+    AfterName,
+    BeforeValue,
+    Quoted(u8),
+    Unquoted,
+}
+
+impl OpenTag {
+    /// Follows `piece`, just read, and returns the work of its attributes.
+    /// `emitted`: a token ended in it, so only its last `<` can open one;
+    /// without that `<`, what follows is text, and comes as a token too.
+    fn read(&mut self, piece: &str, emitted: bool) -> usize {
+        use TagState::*;
+
+        if emitted {
+            self.attributes = 0;
+            self.state = Opened;
+            return 0;
+        }
+        let before = self.attributes;
+        for byte in piece.bytes() {
+            let space = byte.is_ascii_whitespace();
+            self.state = match (self.state, byte) {
+                (Opened, b'/') => Opened,
+                (Opened, _) if byte.is_ascii_alphabetic() => TagName,
+                (Opened, _) => NotATag,
+                (TagName | BeforeName | Unquoted, _) if space => BeforeName,
+                (Name | AfterName, _) if space => AfterName,
+                (BeforeValue, _) if space => BeforeValue,
+                (TagName | BeforeName | Name | AfterName, b'/') => BeforeName,
+                (Name | AfterName, b'=') => BeforeValue,
+                (BeforeName | AfterName, _) => {
+                    self.attributes = self.attributes.saturating_add(1);
+                    Name
+                }
+                (BeforeValue, b'"' | b'\'') => Quoted(byte),
+                (BeforeValue, _) => Unquoted,
+                (Quoted(quote), _) if byte == quote => BeforeName,
+                (state, _) => state,
+            };
+        }
+        let new = self.attributes.saturating_sub(before);
+        new.saturating_mul(self.attributes) / ATTRIBUTES_PER_WORK
+    }
+}
+
+/// What an analysis may take.
+#[derive(Clone, Copy)]
+struct Limits {
+    nodes: usize,
+    work: usize,
+    net: std::time::Duration,
+}
+
+const LIMITS: Limits = Limits {
+    nodes: ANALYSIS_NODES,
+    work: ANALYSIS_WORK,
+    net: ANALYSIS_NET,
+};
+
+/// The work an analysis may take: the blank-page check of the server, the
+/// reference check of `serfa publish`. It is counted, not timed: a page gets
+/// the same verdict on a busy machine. html5ever takes more than linear time
+/// on some pages: nested elements, the attributes of one tag, end tags under
+/// deep nesting. For each token, one unit is an element the parser holds, or
+/// an attribute of it; [`Held::work`] adds what one tag multiplies. In
+/// release, a unit takes about 20 to 60 ns, by the shape of the page: about
+/// 2 s at worst for the whole of it, against 2,300,000 units and 100 ms for
+/// 1 MiB of ordinary markup in a `<template>`.
+const ANALYSIS_WORK: usize = 33_554_432;
+
+/// How many attributes of one tag the tokenizer compares for one unit of
+/// work: about 0.3 ns for each comparison in release, 20 ns for a unit.
+const ATTRIBUTES_PER_WORK: usize = 64;
+
+/// How many attributes of a second `<html>` or `<body>` are inserted among
+/// those of the first for one unit of work: about 1.7 ns each in release.
+const INSERTIONS_PER_WORK: usize = 16;
+
+/// How long an analysis may run, whatever it counted: a net against a cost
+/// the caps would miss. Far above what they allow, so that it does not decide
+/// a verdict. It is looked at between two chunks: it does not interrupt a
+/// token. A page it stops is let through, as past a cap.
+const ANALYSIS_NET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many nodes the analysis may build: reopened formatting elements
 /// multiply them. A blank 1 MiB of comments and spaces builds about
@@ -1504,6 +1732,17 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// The limits of the server without its clock: these tests give the same
+    /// result on a busy machine.
+    const UNTIMED: Limits = Limits {
+        net: Duration::MAX,
+        ..LIMITS
+    };
+
+    fn shows_nothing(html: &str) -> bool {
+        analyze(html, UNTIMED).0
+    }
+
     #[test]
     fn page_analysis_does_not_read_past_one_mib() {
         let mut html = "\0".repeat(serfa_core::MAX_PAGE_BYTES);
@@ -1558,14 +1797,6 @@ mod tests {
         }
     }
 
-    /// The verdict on `html`, or `None` past `limit`: the analysis runs on
-    /// its own thread, so a slow one fails the test instead of hanging it.
-    fn analyzed_within(limit: Duration, html: String) -> Option<bool> {
-        let (verdict, received) = std::sync::mpsc::channel();
-        std::thread::spawn(move || verdict.send(shows_nothing(&html)));
-        received.recv_timeout(limit).ok()
-    }
-
     /// A template page whose `k` formatting elements each `<p>x` reopens,
     /// up to 1 MiB. Twelve names in turn, distinct attributes.
     fn reopening(k: usize) -> String {
@@ -1583,54 +1814,274 @@ mod tests {
         html
     }
 
+    /// `open`, then `n` attributes with distinct names; the tag stays open.
+    fn attributes(open: &str, n: usize) -> String {
+        let mut html = String::from(open);
+        for i in 0..n {
+            html.push_str(&format!(" a{i}"));
+        }
+        html
+    }
+
     /// One start tag per nesting level: html5ever scans the stack of open
     /// elements on each, about six minutes for 1 MiB in release. Body
-    /// content shows in the first element: the analysis stops there, long
-    /// before its budget.
+    /// content shows in the first element: the analysis stops there, after
+    /// its first chunk.
     #[test]
-    fn nested_elements_are_analyzed_in_bounded_time() {
+    fn nested_elements_are_analyzed_in_one_chunk() {
         let html = "<div>".repeat(serfa_core::MAX_PAGE_BYTES / 5);
-        let verdict = analyzed_within(ANALYSIS_BUDGET / 2, html);
-        assert_eq!(verdict, Some(false));
+        let (blank, nodes, _) = analyze(&html, UNTIMED);
+        assert!(!blank);
+        assert!(nodes < ANALYSIS_CHUNK, "{nodes}");
     }
 
     /// Pages that confirm no body content and cost the parser more than
-    /// linear time: the analysis gives up within its budget and lets them
-    /// through, since it could not show that they are blank.
+    /// linear time. Each is blank: below the work cap the analysis says so;
+    /// past it, it lets them through, since it could not show it. A small
+    /// cap keeps the test short, and the pages past it are about twice as
+    /// costly: without a cap, this test fails instead of hanging. The
+    /// server's own cap decides `page_analysis_leaves_the_server_responsive`.
     #[test]
-    fn a_page_too_slow_to_analyze_is_let_through() {
-        let mib = serfa_core::MAX_PAGE_BYTES;
-        let mut attributes = String::from("<head><link");
-        for i in 0.. {
-            if attributes.len() > mib - 16 {
-                break;
-            }
-            attributes.push_str(&format!(" a{i}"));
+    fn a_page_too_costly_to_analyze_is_let_through() {
+        let cap = 1 << 20;
+        let limits = Limits {
+            work: cap,
+            ..UNTIMED
+        };
+        let nested = |n: usize| format!("<template>{}", "<div>".repeat(n));
+        let end_tags = |n: usize| {
+            let spans = "<span>".repeat(500);
+            format!("<template>{spans}{}", "</x>".repeat(n))
+        };
+        let link = |n: usize| attributes("<head><link", n);
+        for (name, below, past) in [
+            ("template nesting", nested(1_300), nested(2_000)),
+            ("attributes", link(10_000), link(16_000)),
+            ("end tags", end_tags(1_500), end_tags(4_000)),
+        ] {
+            let (blank, _, work) = analyze(&below, limits);
+            assert!(blank, "{name}");
+            assert!((cap / 2..cap).contains(&work), "{name}: {work}");
+            // It stops just past the cap, not at the end of the page.
+            let (blank, _, work) = analyze(&past, limits);
+            assert!(!blank, "{name}");
+            assert!((cap..cap / 4 * 5).contains(&work), "{name}: {work}");
         }
-        for (name, html) in [
+    }
+
+    /// One tag that costs the parser its attributes times what it holds: a
+    /// formatting element compared with those before it, a second `<html>`
+    /// merged into the first. Past the cap, the parser does not get it.
+    #[test]
+    fn a_tag_too_costly_to_build_is_let_through() {
+        let cap = 1 << 20;
+        let limits = Limits {
+            work: cap,
+            ..UNTIMED
+        };
+        let formatting = |n: usize| {
+            let held: String = (0..150).map(|i| format!("<b c={i}>")).collect();
+            attributes(&format!("<template>{held}<b"), n) + ">"
+        };
+        let merged = |n: usize| {
+            let first = attributes("<html", n).replace(" a", " b");
+            attributes(&format!("{first}><html"), n) + ">"
+        };
+        // Names in descending order: each goes before all those just added.
+        let descending = |open: &str, n: usize| {
+            let names: String = (0..n).rev().map(|i| format!(" a{i:05}")).collect();
+            format!("{open}{names}>")
+        };
+        for (name, below, past) in [
+            ("formatting", formatting(1_000), formatting(3_000)),
+            ("merged", merged(2_000), merged(5_000)),
             (
-                "template nesting",
-                format!("<template>{}", "<div>".repeat(mib / 5 - 2)),
+                "added to none",
+                descending("<html><html", 3_000),
+                descending("<html><html", 5_000),
             ),
-            ("attributes", attributes),
             (
-                "end tags",
-                format!(
-                    "<template>{}{}",
-                    "<span>".repeat(500),
-                    "</x>".repeat((mib - 3010) / 4)
-                ),
+                "added to a body",
+                descending("<body><body", 3_000),
+                descending("<body><body", 5_000),
             ),
         ] {
-            assert!(html.len() <= mib, "{name}");
-            let verdict = analyzed_within(Duration::from_secs(10), html);
-            assert_eq!(verdict, Some(false), "{name}");
+            let (blank, _, work) = analyze(&below, limits);
+            assert!(blank, "{name}");
+            assert!((cap / 2..cap).contains(&work), "{name}: {work}");
+            let (blank, _, work) = analyze(&past, limits);
+            assert!(!blank, "{name}");
+            assert!(work > cap, "{name}: {work}");
+        }
+        // Not even <html> is built for this <p>: only the document is there.
+        let none = Limits { work: 0, ..UNTIMED };
+        assert_eq!(analyze("<p>", none), (false, 1, 1));
+        // The text that ends a page is still read: no chunk follows it.
+        assert!(!analyze("&", none).0);
+    }
+
+    /// Every element html5ever reopens after a block costs the same.
+    #[test]
+    fn page_analysis_bills_every_formatting_element() {
+        let work = |name: &str| {
+            let html = format!("<template><{name} c d e>");
+            analyze(&html, UNTIMED).2
+        };
+        for name in [
+            "a", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt",
+            "u",
+        ] {
+            assert_eq!(work(name), work("b"), "{name}");
+        }
+        assert!(work("b") > work("q"));
+    }
+
+    /// A cap is what an analysis may take, not the first value refused.
+    #[test]
+    fn page_analysis_may_take_its_whole_caps() {
+        let work = |work: usize| Limits { work, ..UNTIMED };
+        assert!(analyze("<!---->", work(1)).0);
+        assert!(!analyze("<!---->", work(0)).0);
+        // The document and the comment.
+        let nodes = |nodes: usize| Limits { nodes, ..UNTIMED };
+        assert!(analyze("<!---->", nodes(2)).0);
+        assert!(!analyze("<!---->", nodes(1)).0);
+    }
+
+    /// 1 MiB of ordinary markup in a `<template>`, with nothing in the body,
+    /// is far below the caps: it is still found blank.
+    #[test]
+    fn page_analysis_judges_a_large_template() {
+        let card = "<div class=card><h2>t</h2><p>x <a href=y class=z>l</a></p></div>\n";
+        let html = format!(
+            "<template><main><section class=a id=b>{}</section></main></template>",
+            card.repeat(serfa_core::MAX_PAGE_BYTES / card.len() - 2)
+        );
+        let (blank, _, work) = analyze(&html, UNTIMED);
+        assert!(blank);
+        assert!(work < ANALYSIS_WORK / 8, "{work}");
+    }
+
+    /// The clock is a net, tested with no time left rather than with a slow
+    /// page: the blank page it stops is let through.
+    #[test]
+    fn page_analysis_out_of_time_lets_the_page_through() {
+        let no_time = Limits {
+            net: Duration::ZERO,
+            ..LIMITS
+        };
+        assert!(analyze("<!--", UNTIMED).0);
+        assert!(!analyze("<!--", no_time).0);
+    }
+
+    /// The work of a page is counted from the page alone: what the parser
+    /// holds when each token comes.
+    #[test]
+    fn page_analysis_counts_the_elements_held() {
+        let work = |html: &str| analyze(html, UNTIMED).2;
+        // The document, for the comment and for the end of the page.
+        assert_eq!(work("<!---->"), 1 + 1);
+        // A NUL opens <html> and <body>, but is dropped without a scan.
+        assert_eq!(work("\0\0\0<!---->"), 4 + 4);
+        // <html>, and <head>, both open and remembered, after its tag.
+        assert_eq!(work("<head><!---->"), 1 + 4 + 4);
+        // An attribute of a held element counts as an element does.
+        assert_eq!(work("<html a b><!---->"), 1 + 4 + 4);
+        // A formatting element sorts the attributes held, 4 in the stack and
+        // 4 in the list of those to reopen, twice; it then is in both.
+        let after = |tag: &str| work(&format!("<template><b c d e f><{tag}>"));
+        assert_eq!(after("b"), after("q") + 2 * (4 + 4) + 1);
+        // A second <html> merges its attribute into the 16 held and itself.
+        let first = attributes("<html", 16);
+        let merged = work(&format!("{first}><html b>"));
+        assert_eq!(merged, work(&format!("{first}><html>")) + 17 / 16 + 1);
+        // Those of an end tag are dropped.
+        assert_eq!(work("<b></b a b>"), work("<b></b>"));
+    }
+
+    /// Attributes are counted while their tag is still open, wherever it
+    /// starts; words in a comment, a script or a value are not attributes.
+    #[test]
+    fn page_analysis_counts_only_attributes() {
+        let work = |html: &str| analyze(html, UNTIMED).2;
+        // Chunk by chunk, up to twice the exact number of comparisons.
+        let least = 5_000 * 5_000 / 2 / ATTRIBUTES_PER_WORK;
+        let nuls = "\0".repeat(ANALYSIS_CHUNK + 1) + "<link";
+        for open in [
+            "<link",
+            &nuls,
+            "<template><link",
+            "<template>&<link",
+            "<template><<link",
+            "\0<link",
+            "<template></title",
+            "<!-- < --><link",
+            "<template><p/",
+        ] {
+            let work = work(&attributes(open, 5_000));
+            assert!((least..2 * least).contains(&work), "{open}: {work}");
+        }
+        let words = " <a one two=three".repeat(50_000);
+        let json = r#"{"a": "b", "c": 1}, "#.repeat(40_000);
+        for html in [
+            format!("<!--{words}"),
+            format!("<!doctype{words}"),
+            format!("<head><title>{}", words.replace('<', "</")),
+            format!("<body data-page='{json}'>"),
+            format!("<body data-page = '{json}"),
+            // Each tag counts its own attributes.
+            format!("<template>{}", "<wbr a b='<'>".repeat(50_000)),
+        ] {
+            let (blank, _, work) = analyze(&html, UNTIMED);
+            assert!(blank, "{html:.40}");
+            assert!(work < ANALYSIS_WORK / 16, "{html:.40}: {work}");
+        }
+    }
+
+    /// An open tag has as many attributes for the analysis as html5ever
+    /// gives it once closed.
+    #[test]
+    fn an_open_tag_counts_its_attributes_as_the_parser_does() {
+        for tag in [
+            "x",
+            "x ",
+            "x/",
+            "x a",
+            "x a b",
+            "x\na\tb",
+            "x/a/b",
+            "x a/b",
+            "x a /b",
+            "x a=1 b=2",
+            "x a = 1 b",
+            "x a = 'b c' d",
+            "x a=1/2 b",
+            "x a='b c' d",
+            "x a=\"b ' c\"d e",
+            "x a='b \" c'/d",
+            "x a=b'c d'e",
+            "x =a b",
+            "x =\" b c",
+            "x= a b",
+            "x=\"a b c",
+            "x a'b c",
+        ] {
+            let mut open = OpenTag::default();
+            open.read("<", true);
+            open.read(tag, false);
+            let html = scraper::Html::parse_document(&format!("<{tag}>"));
+            let element = html
+                .root_element()
+                .descendent_elements()
+                .find(|e| e.value().name().starts_with('x'))
+                .unwrap();
+            assert_eq!(open.attributes, element.value().attrs().count(), "{tag}");
         }
     }
 
     /// Formatting elements a template reopens in each new block: nodes
     /// multiply (2 GB in 2 s in release). The analysis stops at its node
-    /// cap, well before its time budget. A blank body of comments and
+    /// cap, well before its work cap. A blank body of comments and
     /// spaces stays below that cap.
     #[test]
     fn page_analysis_caps_the_nodes_it_builds() {
@@ -1643,9 +2094,10 @@ mod tests {
         while reopened.len() < mib - 16 {
             reopened.push_str("<div>x</div>");
         }
-        let started = std::time::Instant::now();
-        assert!(!shows_nothing(&reopened));
-        assert!(started.elapsed() < ANALYSIS_BUDGET);
+        let (blank, nodes, work) = analyze(&reopened, UNTIMED);
+        assert!(!blank);
+        assert!(nodes > ANALYSIS_NODES, "{nodes}");
+        assert!(work < ANALYSIS_WORK / 2, "{work}");
         let comments = format!("<body>{}", " <!---->".repeat(mib / 8 - 1));
         assert!(shows_nothing(&comments));
     }
@@ -1668,7 +2120,7 @@ mod tests {
     fn page_analysis_caps_nodes_after_each_tag() {
         let k = 2000;
         let html = reopening(k);
-        let (blank, nodes) = analyze(&html);
+        let (blank, nodes, _) = analyze(&html, UNTIMED);
         assert!(!blank);
         assert!(nodes > ANALYSIS_NODES, "stopped by its node cap: {nodes}");
         assert!(nodes <= ANALYSIS_NODES + 2 * k, "{nodes}");
@@ -1684,8 +2136,18 @@ mod tests {
             "<head><script>go()</script></head>",
         ] {
             assert!(!shows_nothing(&format!("{head}<p>x")), "{head}");
+            assert!(!shows_nothing(&format!("{head}x")), "{head}");
             assert!(shows_nothing(&format!("{head}<!--<p>x")), "{head}");
         }
+    }
+
+    /// `<![CDATA[` holds text inside an SVG alone; elsewhere it is a comment
+    /// up to the next `>`.
+    #[test]
+    fn page_analysis_reads_cdata_only_in_foreign_content() {
+        assert!(shows_nothing("<![CDATA[x]]>"));
+        let svg = "<template><svg><![CDATA[></svg></template><p>x]]></svg></template>";
+        assert!(shows_nothing(svg));
     }
 
     /// The analysis reads its input in chunks: a cut never splits a
