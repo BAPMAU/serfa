@@ -52,7 +52,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 |---|---|---|---|
 | `request_invalid` | 400 | 4 | Unreadable body or wrong object shape, more than 64 fields, unknown field, invalid ID, comment too long or containing a control character, invalid path encoding for the ID, non-numeric `?after=`, empty page or a parsed `<body>` without elements or text, a [standalone entry point](contract-v4.md#http-routes) larger than 1 MiB without confirmed body content or a frameset in its first MiB, invalid UTF-8, closure, reopening, or link body of the wrong shape, closure, reopening, or link that names a form twice, names itself, or names more than 1,000 forms, or `answer` or `schema` deeper than 64 levels |
 | `unauthorized` | 401 | 7 | Missing or invalid token, or invalid page key |
-| `forbidden_origin` | 403 | 7 | Non-loopback or repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
+| `forbidden_origin` | 403 | 7 | `Host` other than loopback or the [public address](contract-v9.md), repeated `Host`, invalid port in `Host`, absolute-form target, or write from a different `Origin` |
 | `form_not_found` | 404 | 3 | No form has that ID |
 | `page_not_found` | 404 | 3 | The form has no page |
 | `route_not_found` | 404 | 1 | Unknown route. The CLI may be newer than the server. |

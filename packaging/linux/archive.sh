@@ -16,7 +16,7 @@ install -D -m 644 packaging/linux/serfa.service "$stage/serfa/share/systemd/user
 # their relative links.
 mkdir -p "$share"
 git archive HEAD LICENSE GLOSSARY.md skills 'docs/contract-v*.md' docs/cli.md docs/dashboard.md \
-  docs/errors.md docs/linux.md docs/adr/0001-reecriture-rust.md | tar -x -C "$share"
+  docs/errors.md docs/linux.md docs/tailscale.md docs/adr/0001-reecriture-rust.md | tar -x -C "$share"
 
 # Files only: an entry for bin/ or share/ would reset the mode of the folders
 # already in ~/.local. Fixed order, owner, modes and date: the same files
