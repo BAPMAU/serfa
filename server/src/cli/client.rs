@@ -15,6 +15,8 @@ use crate::error::Code;
 pub struct Client {
     http: reqwest::Client,
     addr: String,
+    /// The public address the server gave with its proof, if it has one.
+    public: Option<String>,
     token: String,
 }
 
@@ -35,9 +37,11 @@ impl Client {
         let mut client = Self {
             http: http_client(None)?,
             addr: addr.to_owned(),
+            public: None,
             token,
         };
-        let proven = client.verify().await?;
+        let (proven, public) = client.verify().await?;
+        client.public = public;
         // `localhost` names two addresses: every later connection goes to
         // the one that proved itself.
         if numeric_addr {
@@ -54,8 +58,8 @@ impl Client {
     /// otherwise receive it, and one on `[::1]` that relays the challenge to
     /// serfa on `127.0.0.1` gets a proof for serfa's address, not its own.
     /// Nothing the server says is shown unless it proved itself. Returns
-    /// the address that proved itself.
-    async fn verify(&self) -> Result<std::net::SocketAddr, Failure> {
+    /// the address that proved itself, and serfa's public one if it has one.
+    async fn verify(&self) -> Result<(std::net::SocketAddr, Option<String>), Failure> {
         let challenge = crate::token::random_hex().map_err(|e| {
             Failure::cli(Code::Internal, 1, format!("cannot draw a challenge: {e}"))
         })?;
@@ -79,12 +83,13 @@ impl Client {
         #[derive(serde::Deserialize)]
         struct Proof {
             proof: String,
+            public_url: Option<String>,
         }
         let proof = serde_json::from_slice::<Proof>(&body).ok();
         if let (StatusCode::OK, Some(remote), Some(proof)) = (status, remote, proof) {
             let expected = crate::token::proof(&self.token, &challenge, &remote.to_string());
             if crate::token::matches(&expected, &proof.proof) {
-                return Ok(remote);
+                return Ok((remote, proof.public_url));
             }
         }
         let why = if status == StatusCode::SERVICE_UNAVAILABLE {
@@ -171,12 +176,20 @@ impl Client {
         res.text().await.map_err(|e| self.broken(e, Some(lost)))
     }
 
-    /// `http://<addr>/#key=<dashboard key>`, the address as given: the
+    /// What the links start with, as the server's own (`http::base`).
+    fn base(&self) -> String {
+        match &self.public {
+            Some(public) => public.clone(),
+            None => format!("http://{}", self.addr),
+        }
+    }
+
+    /// `<base>/#key=<dashboard key>`, the address as given: the
     /// dashboard keeps its key per origin, and `127.0.0.1` and `localhost`
     /// are two. The fragment never reaches a server nor a `Referer`.
     pub fn dashboard_link(&self) -> String {
         let key = crate::token::dashboard_key(&self.token);
-        format!("http://{}/#key={key}", self.addr)
+        format!("{}/#key={key}", self.base())
     }
 
     /// The open stream of `GET …/events?after=N`, once the server said yes.
@@ -207,7 +220,7 @@ impl Client {
     /// The page link, with the question key: the server's own function, so
     /// the same link as `PUT …/page`; the token is not in it.
     pub fn page_link(&self, id: &str) -> String {
-        crate::http::page_link(&self.addr, &self.token, id)
+        crate::http::page_link(&self.base(), &self.token, id)
     }
 
     async fn send(&self, method: Method, path: &str) -> Result<reqwest::Response, Failure> {

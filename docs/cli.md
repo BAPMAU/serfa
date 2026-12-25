@@ -74,7 +74,7 @@ On Linux, the messages name the
 ## Invocation
 
 ```text
-serfa [serve] [--addr ADDR] [--data PATH]
+serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
 serfa <command> [--addr ADDR] [--data PATH] [--json] …
 serfa --help | --version
 ```
@@ -89,6 +89,11 @@ serfa --help | --version
   `/etc/hosts` gives exit code `2` before listening or creating a
   database or token. A `Host` guard alone is insufficient because network
   clients can set `Host: 127.0.0.1`.
+- **`--public-url https://HOST[:PORT]`** goes with `serve` only. It gives the
+  address at which an HTTPS proxy of the machine publishes Serfa. Serfa then
+  answers there too, and every link starts with it, including those of the
+  other commands. Any other form gives exit code `2`. See
+  [contract v8](contract-v8.md#a-public-address) and the [Tailscale guide](tailscale.md).
 - Long options use `--long` and can appear before or after a command.
   The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
   for formulas and plists that predate the CLI.
@@ -104,7 +109,7 @@ serfa --help | --version
 
 | Command | Purpose | Route | Success |
 |---|---|---|---|
-| `serve [--addr] [--data]` | Start the server | | Runs until `SIGTERM` |
+| `serve [--addr] [--data] [--public-url]` | Start the server | | Runs until `SIGTERM` |
 | `list` | List forms | `GET /forms` (all pages) | `0` |
 | `show <id>` | Show a form, its schema, and its answers | `GET /forms/{id}` | `0` |
 | `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /forms/{id}/answers` | `0`, even when stored with `valid: false` |
@@ -458,7 +463,8 @@ An unknown ID gives exit code `3`.
 
 ### `dashboard` (#34)
 
-Prints only `http://<address>/#key=<dashboard key>` on standard output.
+Prints only `http://<address>/#key=<dashboard key>` on standard output, or
+`https://HOST[:PORT]/#key=<dashboard key>` if Serfa runs with `--public-url`.
 See [What serfa dashboard computes](dashboard.md#what-serfa-dashboard-computes-34).
 The CLI derives the key from the token with the server function
 `serfa::token::dashboard_key`. It contacts the server only for proof (#17).
