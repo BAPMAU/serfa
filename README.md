@@ -53,7 +53,7 @@ Use `brew install --HEAD serfa` to build the development version from `main`.
 
 ### Linux
 
-Releases after 0.1.1 include static archives for x86_64 and aarch64, with a
+Releases since 0.2.0 include static archives for x86_64 and aarch64, with a
 systemd user service and the agent skill. The [Linux guide](docs/linux.md)
 covers installation, updates, removal, and access from another computer
 through an SSH tunnel.
@@ -235,9 +235,12 @@ From a clone, use `ln -sfn "$PWD/skills/serfa" ~/.claude/skills/serfa`.
 ## Update
 
 This repository is also the Homebrew tap. To install a newer stable release,
-update the tap, upgrade Serfa, and restart the service.
+save a copy of the database, update the tap, upgrade Serfa, and restart the
+service. An earlier version cannot open a database that a newer one has
+updated: the copy is the way back.
 
 ```sh
+serfa dump ~/"serfa-$(date +%F).db"
 brew update
 brew upgrade serfa
 brew services restart serfa
@@ -262,12 +265,12 @@ symlink goes through `opt/serfa`, so new sessions use the updated skill.
 If you installed the Go prototype, see the
 [migration guide](docs/migration-go.md).
 
-Versions after 0.1.1, `--HEAD` included, no longer speak MCP. If you connected
-Claude Code to Serfa that way, run `claude mcp remove serfa -s user` once you
-run one of them, and [link the skill](#agent-skill). See
+From 0.1.1 or earlier, read the [notes of version 0.2.0](docs/releases/v0.2.0.md)
+first. It no longer speaks MCP: if you connected Claude Code to Serfa that way,
+run `claude mcp remove serfa -s user` after the update and
+[link the skill](#agent-skill). See
 [contract v6](docs/contract-v6.md#move-from-mcp-to-the-command-line) for the
-command that replaces each tool. With 0.1.1 or earlier, the registration still
-works: leave it in place.
+command that replaces each tool.
 
 ## Reference and contribution
 

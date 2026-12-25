@@ -1,0 +1,49 @@
+name: Homebrew formula
+
+# Installs the candidate release with Homebrew; publishing it is a maintainer's step (docs/release.md).
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/homebrew.yml'
+      - 'Formula/**'
+      - 'docs/release.md'
+      - 'Cargo.toml'
+
+permissions:
+  contents: read
+
+# As in ci.yml: a new push to a PR cancels its running build; a tag's never is.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  homebrew:
+    name: homebrew
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ANALYTICS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Runs the guide's own commands, so a mistake in them fails here.
+      - name: Build the archive and install it with the commands of docs/release.md
+        run: |
+          # The guide wants a commit of origin/main: here, the one under test.
+          git clone --quiet --bare . "$RUNNER_TEMP/origin.git"
+          git -C "$RUNNER_TEMP/origin.git" update-ref refs/heads/main "$(git rev-parse HEAD)"
+          git remote set-url origin "$RUNNER_TEMP/origin.git"
+          for section in 'Build the candidate archive' 'Test the installation before publishing'; do
+            awk -v title="## $section" '$0 == title { on = 1; next } /^## / { on = 0 }
+              /^```/ { code = on && /^```sh$/; next } code' docs/release.md > "$RUNNER_TEMP/section.sh"
+            test -s "$RUNNER_TEMP/section.sh"
+            cat "$RUNNER_TEMP/section.sh" >> "$RUNNER_TEMP/guide.sh"
+          done
+          sh -x "$RUNNER_TEMP/guide.sh"

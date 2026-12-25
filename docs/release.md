@@ -1,8 +1,9 @@
-# Prepare and publish the first stable release
+# Prepare and publish a release
 
-The proposed first tag is `v0.1.0`. The release includes a source archive,
-two Linux archives, and their SHA-256 checksums. Homebrew builds with the `Cargo.lock` in the
-archive. This repository remains the Homebrew tap, and the `--HEAD`
+A pull request first sets the version in `Cargo.toml` and in both `Cargo.lock`
+files, and adds the release notes, `docs/releases/v<version>.md`. The release
+includes a source archive, two Linux archives, and their SHA-256 checksums.
+Homebrew builds with the `Cargo.lock` in the archive. This repository remains the Homebrew tap, and the `--HEAD`
 channel follows `main`.
 
 ## Build the candidate archive
@@ -10,16 +11,16 @@ channel follows `main`.
 Choose the release commit from the repository root. The following block
 uses the current `HEAD` and stops if the commit is absent from
 `origin/main`. Before publishing, verify that the
-[release notes](releases/v0.1.0.md) match that commit.
+[release notes](releases/) match that commit.
 
 Run the blocks in this guide in a dedicated POSIX shell (`sh`). With
 `set -eu`, the shell stops at the first error and your terminal stays open.
 
 ```sh
 set -eu
-tag=v0.1.0
-version=${tag#v}
 commit=$(git rev-parse --verify 'HEAD^{commit}')
+version=$(git show "$commit:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p')
+tag=v$version
 git fetch --quiet origin main
 git merge-base --is-ancestor "$commit" origin/main
 stage=$(mktemp -d)
@@ -31,7 +32,7 @@ git -c tar.umask=0022 -c 'tar.tar.gz.command=gzip -n -6' \
 sha256=$(cut -d ' ' -f 1 "$stage/$asset.sha256")
 tar -xzf "$stage/$asset" -C "$stage"
 test -f "$stage/serfa-$version/LICENSE"
-grep -qx "version = \"$version\"" "$stage/serfa-$version/Cargo.toml"
+test -f "$stage/serfa-$version/docs/releases/$tag.md"
 ```
 
 `git archive` takes the tracked files from the commit. This includes the
@@ -44,40 +45,43 @@ verify that its checksum matches.
 
 ## Test the installation before publishing
 
-On a test Mac without a Serfa tap or installation, create a local tap in
-the temporary directory. The tap uses the candidate archive through
-`file://` and clones the same commit for the HEAD test. Run these blocks
-in the same shell as the previous step.
+The [Homebrew workflow](../.github/workflows/homebrew.yml) runs the blocks of
+this section and of the previous one on a clean macOS runner, for each version
+tag and for pull requests that touch the version, the formula, or this guide.
+To run them yourself, use a test Mac without a Serfa tap or installation, and
+the same shell as the previous step.
+
+They create a local tap in the temporary directory. The tap uses the candidate
+archive through `file://` and clones the same commit for the HEAD test.
 
 ```sh
 git init --bare --initial-branch=main "$stage/source.git"
 git -C "$stage/source.git" fetch --no-tags "$(pwd -P)" "$commit:refs/heads/main"
 mkdir -p "$stage/tap/Formula"
 git init --initial-branch=main "$stage/tap"
-git show "$commit:Formula/serfa.rb" > "$stage/tap/Formula/serfa.rb"
-printf '  url "file://%s/%s"\n  sha256 "%s"\n' "$stage" "$asset" "$sha256"
-printf '  head "file://%s/source.git", branch: "main", using: :git\n' "$stage"
+git show "$commit:Formula/serfa.rb" | sed \
+  -e "s|^  url .*|  url \"file://$stage/$asset\"|" \
+  -e "s|^  sha256 .*|  sha256 \"$sha256\"|" \
+  -e "s|^  head .*|  head \"file://$stage/source.git\", branch: \"main\", using: :git|" \
+  > "$stage/tap/Formula/serfa.rb"
 ```
 
-In `$stage/tap/Formula/serfa.rb`, add the printed `url` and `sha256` lines
-after `homepage` and replace `head` with the third line. If Homebrew asks
-you to trust the tap, inspect the formula and run
-`brew trust --tap bapmau/serfa` after `brew tap`. The local tap contains
-only the candidate formula. The approval covers both installations,
-even after uninstalling the stable version. After `brew untap`, remove
-the approval with `brew untrust --tap bapmau/serfa` so the public tap
-test in step 4 asks for its own approval.
+Homebrew loads only the formulas of a tap you trust. The local tap contains
+only the candidate formula, and the approval covers both installations. It is
+removed at the end, so the public tap test in step 4 asks for its own.
 
 ```sh
 git -C "$stage/tap" add Formula/serfa.rb
 git -C "$stage/tap" -c user.name=Serfa -c user.email=serfa@example.invalid \
   commit -m "Stage the local release candidate"
 brew tap bapmau/serfa "$stage/tap"
+brew trust --tap bapmau/serfa
 brew install serfa
 brew test serfa
 test "$(serfa --version)" = "$version"
 share="$(brew --prefix serfa)/share/serfa"
 diff -r "$stage/serfa-$version/skills" "$share/skills"
+cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
 docs="$stage/serfa-$version/docs"
 for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
   cmp "$doc" "$share/docs/${doc#"$docs"/}"
@@ -87,6 +91,7 @@ brew install --HEAD serfa
 brew test --HEAD serfa
 brew uninstall serfa
 brew untap bapmau/serfa
+brew untrust --tap bapmau/serfa
 ```
 
 ## Publish and enable the stable channel
@@ -128,14 +133,8 @@ brew untap bapmau/serfa
    ```
 
 3. Once the release is public, verify the download without credentials.
-   In `Formula/serfa.rb`, insert the printed lines after `homepage` so
-   they appear before `license`, as required by `brew style`. In the
-   same pull request, change the end-user commands from `--HEAD` to
-   `brew install serfa` in the README and Go migration guide. An existing
-   HEAD installation must be stopped, uninstalled, then installed without
-   `--HEAD` and started again; `brew reinstall` preserves its channel.
-   Link to the Cargo instructions below. Keep the
-   release assets associated with the tag.
+   In a pull request, replace `url` and `sha256` in `Formula/serfa.rb`
+   with the printed lines. Keep the release assets associated with the tag.
 
    ```sh
    url="https://github.com/bapmau/serfa/releases/download/$tag/$asset"
@@ -156,7 +155,7 @@ brew untap bapmau/serfa
 
    ```sh
    set -eu
-   tag=v0.1.0
+   tag=v0.2.0
    version=${tag#v}
    stage=$(mktemp -d)
    curl --disable --fail --silent --show-error --location \
@@ -167,6 +166,7 @@ brew untap bapmau/serfa
    test "$(serfa --version)" = "$version"
    share="$(brew --prefix serfa)/share/serfa"
    diff -r "$stage/serfa-$version/skills" "$share/skills"
+   cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
    docs="$stage/serfa-$version/docs"
    for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
      cmp "$doc" "$share/docs/${doc#"$docs"/}"
@@ -186,8 +186,8 @@ With Rust and Cargo installed, clone the tag and build from it. The agent
 skill, example pages, and contracts are available in the clone.
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/bapmau/serfa.git serfa-v0.1.0
-cd serfa-v0.1.0
+git clone --branch v0.2.0 --depth 1 https://github.com/bapmau/serfa.git serfa-v0.2.0
+cd serfa-v0.2.0
 cargo install --locked --path server
 serfa --version
 ```

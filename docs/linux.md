@@ -1,7 +1,7 @@
 # Install Serfa on Linux
 
 The archives run on x86_64 and aarch64 without Rust, Homebrew, or a
-particular C library. They are part of each release after 0.1.1. The
+particular C library. They are part of each release since 0.2.0. The
 service needs systemd. Serfa runs under your account, listens on
 `127.0.0.1:7777`, and keeps its data in `~/.serfa`.
 
