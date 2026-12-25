@@ -24,6 +24,7 @@ use serfa_core::{Answer, AnswerProvenance, Closure, ClosureProvenance, Json, Lin
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::error::{ApiError, Code, RequestId, panic_message};
+use crate::public::PublicUrl;
 use crate::{AnswerView, App, ClosureView, QuestionView, blocking};
 
 /// The largest body of `POST /forms/{id}/answers`.
@@ -124,7 +125,8 @@ impl
 /// `GET /proof?challenge=<64 hex>`: proves to a client that this serfa
 /// holds its token, and that the client reached it at this address, before
 /// the client sends the token (`token::proof`). Open without a token: the
-/// proof tells nothing of it.
+/// proof tells nothing of it. The public address comes along, if serfa has
+/// one: the CLI writes its links with it.
 async fn proof(
     State(app): State<App>,
     local: Option<axum::Extension<axum::extract::ConnectInfo<Local>>>,
@@ -143,7 +145,11 @@ async fn proof(
             .into_response();
     };
     let proof = crate::token::proof(&app.token, &challenge, &addr.to_string());
-    json(StatusCode::OK, serde_json::json!({ "proof": proof }))
+    let mut body = serde_json::json!({ "proof": proof });
+    if let (Some(public), Some(fields)) = (&app.public, body.as_object_mut()) {
+        fields.insert("public_url".into(), public.origin().into());
+    }
+    json(StatusCode::OK, body)
 }
 
 /// Newest first, each with its page link (`null` without a page): the
@@ -151,9 +157,9 @@ async fn proof(
 async fn list(State(app): State<App>, headers: HeaderMap) -> Response {
     match blocking(&app.serfa, |s| s.list()).await {
         Ok(qs) => {
-            let host = host(&headers);
+            let base = base(&app, &headers);
             let views = qs.into_iter().map(|q| {
-                let url = q.has_page.then(|| page_link(host, &app.token, &q.id));
+                let url = q.has_page.then(|| page_link(&base, &app.token, &q.id));
                 QuestionView {
                     page_url: Some(url),
                     ..QuestionView::from(q)
@@ -322,7 +328,7 @@ async fn set_page(
         return ApiError::new(Code::RequestInvalid, "page is not UTF-8").into_response();
     };
     let html = html.to_owned();
-    let url = page_link(host(&headers), &app.token, &id);
+    let url = page_link(&base(&app, &headers), &app.token, &id);
     match blocking(&app.serfa, move |s| {
         if !html.is_empty() && shows_nothing(&html) {
             return Ok(false);
@@ -743,18 +749,28 @@ pub const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 /// The page link of a question, with its key: the same for `PUT …/page`,
-/// `GET /forms` and `serfa show`.
-pub fn page_link(host: &str, token: &str, id: &str) -> String {
+/// `GET /forms` and `serfa show`. `base` is what [`base`] gives.
+pub fn page_link(base: &str, token: &str, id: &str) -> String {
     let key = crate::token::question_key(token, id);
     let id = utf8_percent_encode(id, SEGMENT);
-    format!("http://{host}/forms/{id}/page?key={key}")
+    format!("{base}/forms/{id}/page?key={key}")
 }
 
-pub(crate) fn host(headers: &HeaderMap) -> &str {
+fn host(headers: &HeaderMap) -> &str {
     headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default()
+}
+
+/// What the links start with: the public address if serfa has one, whoever
+/// asks, since an agent beside serfa gives its link to a person elsewhere;
+/// else the address the request came to.
+pub(crate) fn base(app: &App, headers: &HeaderMap) -> String {
+    match &app.public {
+        Some(public) => public.origin().to_owned(),
+        None => format!("http://{}", host(headers)),
+    }
 }
 
 /// The page; through its link (`?key=`), the transition page that sets the
@@ -763,10 +779,15 @@ async fn page(
     State(app): State<App>,
     Id(id): Id,
     uri: axum::http::Uri,
+    headers: HeaderMap,
     relayed: Option<Extension<Relayed>>,
 ) -> Response {
     if let Some(Extension(relayed)) = relayed {
-        return transition(&app, id, uri.path(), relayed).await;
+        let secure = app
+            .public
+            .as_ref()
+            .is_some_and(|p| p.is_host(host(&headers)));
+        return transition(&app, id, uri.path(), relayed, secure).await;
     }
     match blocking(&app.serfa, move |s| s.page(&id)).await {
         Ok(html) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response(),
@@ -1198,7 +1219,7 @@ pub struct Relayed {
 /// for a closed one, a banner that says so and lets the human choose:
 /// open the question that replaces it, or answer anyway.
 /// The cookie is set either way.
-async fn transition(app: &App, id: String, path: &str, relayed: Relayed) -> Response {
+async fn transition(app: &App, id: String, path: &str, relayed: Relayed, secure: bool) -> Response {
     let Relayed { raw_id, key } = relayed;
     let question = blocking(&app.serfa, move |s| s.get(&id)).await;
     // An unknown question, or a failure: the page itself will say so.
@@ -1209,7 +1230,7 @@ async fn transition(app: &App, id: String, path: &str, relayed: Relayed) -> Resp
         ..
     }) = question
     else {
-        return relay(path, &raw_id, &key);
+        return relay(path, &raw_id, &key, secure);
     };
     let successor = match &closure.reason {
         Reason::SupersededBy(by) => {
@@ -1234,7 +1255,7 @@ async fn transition(app: &App, id: String, path: &str, relayed: Relayed) -> Resp
         .and_then(|s| s.get("title").and_then(|t| t.as_str()).map(str::to_owned))
         .unwrap_or(id);
     let html = banner(&title, &closure, successor, path);
-    let mut res = transition_response(&raw_id, &key, html);
+    let mut res = transition_response(&raw_id, &key, secure, html);
     // It shows text from clients: nothing on it runs, nothing loads.
     res.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
@@ -1314,17 +1335,20 @@ fn escape(text: &str) -> String {
 /// the redirect would still count as cross-site and the browser would hold
 /// back a SameSite=Strict cookie. The refresh starts from serfa's own
 /// origin, so it carries the cookie.
-fn relay(page: &str, raw_id: &str, key: &str) -> Response {
+fn relay(page: &str, raw_id: &str, key: &str, secure: bool) -> Response {
     let page = page.replace('&', "&amp;").replace('"', "&quot;");
     let html = format!(r#"<!doctype html><meta http-equiv="refresh" content="0; url={page}">"#);
-    transition_response(raw_id, key, html)
+    transition_response(raw_id, key, secure, html)
 }
 
 /// A transition page: it sets the question key's cookie, and stays out of
-/// caches and of the `Referer` of the next page.
-fn transition_response(raw_id: &str, key: &str, html: String) -> Response {
+/// caches and of the `Referer` of the next page. `secure`: opened at the
+/// public address, over HTTPS; on loopback, over HTTP, Safari would drop a
+/// `Secure` cookie.
+fn transition_response(raw_id: &str, key: &str, secure: bool, html: String) -> Response {
     let cookie = format!(
-        "serfa_key={key}; HttpOnly; SameSite=Strict; Path=/forms/{}",
+        "serfa_key={key}; HttpOnly; SameSite=Strict;{} Path=/forms/{}",
+        if secure { " Secure;" } else { "" },
         raw_id.replace(';', "%3B")
     );
     (
@@ -1355,13 +1379,26 @@ fn unauthorized() -> Response {
 }
 
 /// Keeps the web out of a server meant for this machine:
-/// - a `Host` other than loopback is refused, which defeats DNS rebinding;
+/// - a `Host` other than loopback, or than the public address if serfa has
+///   one, is refused, which defeats DNS rebinding;
 /// - a target that names a host (absolute form) is refused: RFC 9112 puts
 ///   it before `Host`, and serfa is no proxy;
 /// - a write (anything but GET, HEAD, OPTIONS) whose `Origin` is not serfa's
 ///   own is refused, which defeats a blind POST from another site, and from
 ///   another port of the same host: the browser sends the page key there too.
-pub async fn loopback_only(req: Request, next: Next) -> Response {
+///
+/// `Host` and `Origin` alone decide. `X-Forwarded-*` and the identity headers
+/// of a proxy open nothing: any account of this machine reaches the port and
+/// writes them.
+pub async fn own_address_only(
+    State(public): State<Option<PublicUrl>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let answers = match public {
+        Some(_) => "serfa only answers on loopback and at its --public-url",
+        None => "serfa only answers on loopback",
+    };
     if req.uri().authority().is_some() {
         return ApiError::new(
             Code::ForbiddenOrigin,
@@ -1376,12 +1413,13 @@ pub async fn loopback_only(req: Request, next: Next) -> Response {
         (Some(_), Some(_)) => {
             return ApiError::new(
                 Code::ForbiddenOrigin,
-                "send one Host header: serfa only answers on loopback",
+                format!("send one Host header: {answers}"),
             )
             .into_response();
         }
     };
-    if crate::cli::loopback_addr(host).is_err() {
+    let public = public.filter(|p| p.is_host(host));
+    if public.is_none() && crate::cli::loopback_addr(host).is_err() {
         // Cut and escaped: the client does not write what it wants into the
         // answer. `to_str` left visible ASCII and tabs: 64 bytes, 64 chars.
         let shown = match host.get(..64) {
@@ -1390,17 +1428,17 @@ pub async fn loopback_only(req: Request, next: Next) -> Response {
         };
         return ApiError::new(
             Code::ForbiddenOrigin,
-            format!("host {shown} is not allowed: serfa only answers on loopback"),
+            format!("host {shown} is not allowed: {answers}"),
         )
         .into_response();
     }
+    let own = |origin: &HeaderValue| match &public {
+        // The proxy speaks HTTPS only: `http://` is not a page of serfa.
+        Some(public) => origin == public.origin(),
+        None => own_origin(origin, host),
+    };
     let write = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if write
-        && req
-            .headers()
-            .get(header::ORIGIN)
-            .is_some_and(|o| !own_origin(o, host))
-    {
+    if write && req.headers().get(header::ORIGIN).is_some_and(|o| !own(o)) {
         return ApiError::new(Code::ForbiddenOrigin, "origin is not allowed to write")
             .into_response();
     }

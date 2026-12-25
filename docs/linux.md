@@ -87,8 +87,11 @@ logged out, run `loginctl disable-linger "$USER"`. If you changed the unit with
 
 ## Use it from another computer
 
-Serfa accepts connections from its own machine only. To reach it from
-another computer, open an SSH tunnel there and leave it running.
+To open forms and answer from your phone or another computer, publish Serfa on
+your private network: see the [Tailscale guide](tailscale.md).
+
+Serfa itself accepts connections from its own machine only. To reach it from
+another computer without Tailscale, or with the CLI, open an SSH tunnel there and leave it running.
 
 ```sh
 ssh -N -L 7777:127.0.0.1:7777 you@server

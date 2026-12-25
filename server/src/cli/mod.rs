@@ -11,12 +11,13 @@ mod watch;
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::public::PublicUrl;
 use client::Client;
 pub use client::Failure;
 pub(crate) use client::loopback_addr;
 
 pub const USAGE: &str = "\
-usage: serfa [serve] [--addr ADDR] [--data PATH]
+usage: serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
        serfa list [--json]
        serfa show <id> [--json]
        serfa answer <id> <json | -> [--comment TEXT] [--json]
@@ -39,7 +40,8 @@ usage: serfa [serve] [--addr ADDR] [--data PATH]
 
 serfa alone, or serfa serve, runs the server. The other commands talk to the
 serfa that runs: --addr ADDR (or SERFA_ADDR, default 127.0.0.1:7777) and
---data PATH (default ~/.serfa/serfa.db, whose token file they read).";
+--data PATH (default ~/.serfa/serfa.db, whose token file they read).
+--public-url https://HOST[:PORT] is where an HTTPS proxy publishes serfa.";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -47,6 +49,7 @@ pub enum Invocation {
     Serve {
         addr: String,
         data: PathBuf,
+        public: Option<PublicUrl>,
     },
     /// `--help`, `--version`: text for the standard output.
     Print(String),
@@ -116,7 +119,7 @@ pub enum Name {
 }
 
 /// The options that go with one command only.
-const COMMAND_OPTIONS: [&str; 9] = [
+const COMMAND_OPTIONS: [&str; 10] = [
     "comment",
     "schema",
     "page",
@@ -126,6 +129,7 @@ const COMMAND_OPTIONS: [&str; 9] = [
     "supersedes",
     "follows",
     "superseded-by",
+    "public-url",
 ];
 
 /// `a,b`: question ids, which never hold a comma.
@@ -261,11 +265,16 @@ pub fn parse(
             if let Err(why) = client::loopback_addr(&addr) {
                 return Err(Failure::argument(format!("cannot listen on {addr}: {why}")));
             }
+            let public = own.remove("public-url").map(|url| PublicUrl::parse(&url));
+            let public = public
+                .transpose()
+                .map_err(|why| Failure::argument(format!("--public-url: {why}")))?;
             return match words.next() {
                 Some(extra) => usage(format!("unexpected argument {extra}")),
                 None => Ok(Invocation::Serve {
                     addr,
                     data: data()?,
+                    public,
                 }),
             };
         }
@@ -878,6 +887,7 @@ mod tests {
             Ok(Invocation::Serve {
                 addr: addr.into(),
                 data: data.into(),
+                public: None,
             })
         };
         let default = serve("127.0.0.1:7777", "/home/me/.serfa/serfa.db");

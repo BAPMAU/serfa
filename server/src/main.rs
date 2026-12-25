@@ -21,6 +21,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serfa::cli::Invocation;
+use serfa::public::PublicUrl;
 
 #[tokio::main]
 async fn main() {
@@ -30,9 +31,9 @@ async fn main() {
     let parsed = serfa::cli::args(std::env::args_os().skip(1))
         .and_then(|args| serfa::cli::parse(args, std::env::var("SERFA_ADDR").ok(), home.clone()));
     let code = match parsed {
-        Ok(Invocation::Serve { addr, data }) => {
+        Ok(Invocation::Serve { addr, data, public }) => {
             prepare();
-            serve(&addr, &data, &home, serfa::cli::resolve).await
+            serve(&addr, &data, &home, public, serfa::cli::resolve).await
         }
         Ok(Invocation::Print(text)) => {
             println!("{text}");
@@ -60,6 +61,7 @@ async fn serve(
     addr: &str,
     data: &std::path::Path,
     home: &std::path::Path,
+    public: Option<PublicUrl>,
     resolve: impl AsyncFnOnce(&str) -> std::io::Result<Vec<std::net::SocketAddr>>,
 ) -> u8 {
     if data == home.join(".serfa").join("serfa.db") {
@@ -87,12 +89,16 @@ async fn serve(
         }
         Err(e) => return fail(&format!("cannot listen on {addr}: {e}")),
     };
-    let app = serfa::App::open(data);
+    let mut app = serfa::App::open(data);
+    app.public = public;
     serfa::log!(
         "serfa {} listening on http://{addr} (data in {})",
         serfa::VERSION,
         data.display()
     );
+    if let Some(public) = &app.public {
+        serfa::log!("serfa links start with {}", public.origin());
+    }
     let stopping = app.stopping.clone();
     let server = axum::serve(listener, app.service()).with_graceful_shutdown(async move {
         stop_signal().await;
@@ -178,7 +184,7 @@ mod tests {
         let addr = format!("localhost:{port}");
         let served = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            serve(&addr, &db, dir.path(), off_loopback),
+            serve(&addr, &db, dir.path(), None, off_loopback),
         )
         .await;
         assert_eq!(served, Ok(2));
@@ -248,6 +254,7 @@ mod tests {
                 "localhost:1",
                 &dir.path().join("serfa.db"),
                 dir.path(),
+                None,
                 off_loopback,
             ),
         )
@@ -280,7 +287,7 @@ mod tests {
     async fn stopped(data: &std::path::Path, home: &std::path::Path) -> u8 {
         let off_loopback =
             async |_: &str| Ok(vec![std::net::SocketAddr::from(([192, 0, 2, 1], 1))]);
-        bounded(serve("localhost:1", data, home, off_loopback)).await
+        bounded(serve("localhost:1", data, home, None, off_loopback)).await
     }
 
     /// `served`, bounded as in `serve_leaves_the_process_alone`.
@@ -364,10 +371,13 @@ mod tests {
         let db = dir.path().join("serfa.db");
         let addr = at.to_string();
         let taken_at = async |_: &str| Ok(vec![at]);
-        assert_eq!(bounded(serve(&addr, &db, dir.path(), taken_at)).await, 2);
+        assert_eq!(
+            bounded(serve(&addr, &db, dir.path(), None, taken_at)).await,
+            2
+        );
         let nowhere = async |_: &str| Ok(vec![]);
         assert_eq!(
-            bounded(serve("localhost:1", &db, dir.path(), nowhere)).await,
+            bounded(serve("localhost:1", &db, dir.path(), None, nowhere)).await,
             2
         );
         assert!(!db.exists());

@@ -24,6 +24,7 @@ pub mod http;
 pub mod json;
 pub mod log;
 mod pages;
+pub mod public;
 pub mod schema;
 pub mod sqlite;
 pub mod token;
@@ -61,6 +62,9 @@ pub struct App {
     pub serfa: Arc<Serfa>,
     pub answers: broadcast::Sender<String>,
     pub token: Arc<str>,
+    /// Where the browsers of other machines reach serfa, if a proxy publishes
+    /// it: every link starts with it.
+    pub public: Option<public::PublicUrl>,
     /// The store itself, for `dump` and `restore`; `None` when serfa runs
     /// degraded, its base unusable.
     pub store: Option<sqlite::SqliteStore>,
@@ -79,7 +83,7 @@ impl App {
     ///
     /// A base or a token that cannot be served (another serfa holds the
     /// base, damaged, newer, rights, folder) does not stop serfa: it starts
-    /// degraded, every request but the loopback guard's answering
+    /// degraded, every request but the address guard's answering
     /// `storage_unavailable`, and its log says why and what to do. Exiting
     /// would only have launchd restart it every 10 seconds, and clients
     /// would see a server that does not answer instead of the cause.
@@ -115,6 +119,7 @@ impl App {
             serfa: Arc::new(serfa),
             answers,
             token: token.into(),
+            public: None,
             store: admin,
             restores: Default::default(),
             degraded,
@@ -133,7 +138,7 @@ impl App {
     }
 
     /// The whole server: the dashboard at `/` and the HTTP API, all behind
-    /// the loopback guard, then the token; every error leaves in the format
+    /// the address guard, then the token; every error leaves in the format
     /// of `docs/errors.md`.
     pub fn router(&self) -> axum::Router {
         let mut router = http::router(self.clone()).layer(axum::middleware::from_fn_with_state(
@@ -147,7 +152,10 @@ impl App {
             ));
         }
         router
-            .layer(axum::middleware::from_fn(http::loopback_only))
+            .layer(axum::middleware::from_fn_with_state(
+                self.public.clone(),
+                http::own_address_only,
+            ))
             .layer(axum::middleware::from_fn(error::catch_panic))
             .layer(axum::middleware::from_fn(error::render))
             .layer(axum::middleware::from_fn(pages::isolate))

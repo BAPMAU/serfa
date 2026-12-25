@@ -136,9 +136,9 @@ pub struct Listing {
     pub updated_at: String,
 }
 
-fn link(host: &str, secret: &str, id: &str) -> String {
+fn link(base: &str, secret: &str, id: &str) -> String {
     let key = token::page_key(secret, id);
-    format!("http://{host}/p/{key}/{id}/")
+    format!("{base}/p/{key}/{id}/")
 }
 
 fn id_from_uri(uri: &Uri) -> Result<String, ApiError> {
@@ -187,7 +187,7 @@ async fn publish_page(app: App, req: Request) -> Result<String, ApiError> {
     if !is_tar {
         return Err(invalid("", "send an application/x-tar body"));
     }
-    let url = link(crate::http::host(req.headers()), &app.token, &id);
+    let url = link(&crate::http::base(&app, req.headers()), &app.token, &id);
     let store = crate::http::admin_store(&app)?;
     let bytes = to_bytes(req.into_body(), MAX_TAR).await.map_err(|e| {
         if std::error::Error::source(&e)
@@ -212,8 +212,9 @@ pub async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Response
     let mut entries = tokio::task::spawn_blocking(move || store.standalone_pages())
         .await
         .map_err(|e| ApiError::internal(e.to_string()))??;
+    let base = crate::http::base(&app, &headers);
     for entry in &mut entries {
-        entry.url = link(crate::http::host(&headers), &app.token, &entry.id);
+        entry.url = link(&base, &app.token, &entry.id);
     }
     Ok(crate::http::json(StatusCode::OK, entries))
 }
