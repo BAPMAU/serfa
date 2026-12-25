@@ -26,6 +26,9 @@ checks. Use this document for decisions that require reviewer judgment.
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a
   pull request changes the behavior they describe.
+- **One contract number per release.** Until a release ships the latest
+  contract, changes go into its file. The first change after that release
+  opens the next number.
 
 ## Review guidelines
 
