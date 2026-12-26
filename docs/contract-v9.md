@@ -7,7 +7,8 @@ public address it gives to the CLI. It adds the error code `forbidden_funnel`.
 It also lets a service [keep that address](#where-the-address-comes-from).
 
 Last, it limits the answers and the pages Serfa [works on at once](#work-at-once),
-with the error code `server_busy`.
+with the error code `server_busy`, and the size of
+[what `publish` and `show` print](#what-publish-and-show-print).
 
 ## What is refused
 
@@ -111,6 +112,19 @@ does not answer.
   attributes. As past its [other bounds](contract-v4.md#http-routes), the page is
   accepted.
 
+## What `publish` and `show` print
+
+The text of these two commands could grow far larger than the page or the schema
+it describes. It now has bounds. `--json` does not change, and neither does what
+Serfa stores or serves.
+
+| Output | Bound | Past it |
+|---|---|---|
+| Missing references that `publish` names | 100 | One last line counts the others: `warning: other references outside this bundle, not listed: 12` |
+| A reference in such a line | 1,000 bytes | Its start and its end, around `[…]`. The longest path of a page, percent-encoded, still shows whole. |
+| Width of a column of fields in `show` | 64 characters | The longer name or type shows whole, and only its own row leaves the alignment |
+| Indentation of a schema that `show` prints as JSON | 16 levels | Deeper lines stay at this level. Nothing is left out. |
+
 ## Threat model
 
 | Surface | Protection | Test |
@@ -140,3 +154,4 @@ does not answer.
 | Work past the limit | Wait 10 seconds, then refuse | Refuse at once: two people who answer together would see an error for nothing. Wait without end: a client would not know whether Serfa still works. |
 | Limits of answers and of pages | One each | One for both: whoever holds a link could keep the account from publishing. |
 | Code past the wait | `server_busy`, `503` | `rate_limited`: the one who waited did nothing too fast. `storage_unavailable`: it sends the reader to the log, where there is no cause to find. |
+| Long name or type in `show` | Whole, out of the alignment | Cut: the name is what an answer has to repeat. |
