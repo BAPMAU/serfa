@@ -37,10 +37,11 @@ pub enum Code {
     StorageUnavailable,
     ClosureTooLarge,
     ForbiddenFunnel,
+    ServerBusy,
 }
 
 impl Code {
-    pub const ALL: [Code; 19] = [
+    pub const ALL: [Code; 20] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
@@ -60,6 +61,7 @@ impl Code {
         Code::StorageUnavailable,
         Code::ClosureTooLarge,
         Code::ForbiddenFunnel,
+        Code::ServerBusy,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +85,7 @@ impl Code {
             Code::StorageUnavailable => "storage_unavailable",
             Code::ClosureTooLarge => "closure_too_large",
             Code::ForbiddenFunnel => "forbidden_funnel",
+            Code::ServerBusy => "server_busy",
         }
     }
 
@@ -109,7 +112,7 @@ impl Code {
             Code::SchemaInvalid | Code::AnswerEmpty => StatusCode::UNPROCESSABLE_ENTITY,
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Code::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            Code::StorageUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Code::StorageUnavailable | Code::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -129,7 +132,7 @@ impl Code {
             | Code::QuestionClosed
             | Code::QuestionOpen
             | Code::QuestionFull => 5,
-            Code::RateLimited | Code::StorageUnavailable => 6,
+            Code::RateLimited | Code::StorageUnavailable | Code::ServerBusy => 6,
             Code::Unauthorized | Code::ForbiddenOrigin | Code::ForbiddenFunnel => 7,
         }
     }

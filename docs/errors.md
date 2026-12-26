@@ -69,6 +69,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `rate_limited` | 429 | 6 | The form took 30 answers from its link within a minute ([contract v8](contract-v8.md)). `Retry-After` gives the seconds to wait. |
 | `internal` | 500 | 1 | Serfa failed. See the log for the cause. |
 | `storage_unavailable` | 503 | 6 | Database busy or disk full. Retry later. If an unreadable database or token caused degraded mode on startup, fix the cause in the log and restart Serfa. |
+| `server_busy` | 503 | 6 | Too many answers or pages at once: this one got no turn within 10 seconds ([contract v9](contract-v9.md#work-at-once)). Nothing was stored. Retry later. |
 | `usage` | — | 2 | CLI only. Invalid command, option, or argument. |
 | `server_unreachable` | — | 6 | CLI only. Serfa does not answer at the configured address. |
 | `server_unverified` | — | 7 | CLI only. The server failed `GET /proof` (#17), so the CLI kept the token private. Another account may hold the port, or Serfa may use a different database or an older version. |

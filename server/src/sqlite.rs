@@ -352,7 +352,7 @@ impl SqliteStore {
     /// answers themselves: a base that was already over a limit, or restored,
     /// needs no counter brought up to date. An `unknown` answer is not
     /// counted: nothing says it came from the link.
-    fn link_use(conn: &Connection, id: &str, at: &Timestamp) -> Result<LinkUse> {
+    fn link_use_in(conn: &Connection, id: &str, at: &Timestamp) -> Result<LinkUse> {
         let (answers, bytes) = conn
             .prepare_cached(
                 "SELECT count(*), coalesce(sum(
@@ -592,6 +592,10 @@ impl Store for SqliteStore {
         tx.commit().map_err(db)
     }
 
+    fn link_use(&self, id: &str, at: &Timestamp) -> Result<LinkUse> {
+        Self::link_use_in(&self.conn(), id, at)
+    }
+
     fn append_answer(&self, id: &str, a: &Answer) -> Result<()> {
         let conn = self.conn();
         if !Self::exists(&conn, id)? {
@@ -603,7 +607,7 @@ impl Store for SqliteStore {
             // once are counted one after the other.
             let value = a.answer.as_ref().map_or(0, |j| j.0.len());
             let bytes = [value, a.comment.len(), errors.len()].iter().sum::<usize>();
-            Self::link_use(&conn, id, &a.created_at)?.admit(bytes as u64)?;
+            Self::link_use_in(&conn, id, &a.created_at)?.admit(bytes as u64)?;
         }
         conn.execute(
             "INSERT INTO answers (question_id, answer, comment, valid, errors, created_at, provenance)

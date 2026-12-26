@@ -198,12 +198,12 @@ async fn publish_page(app: App, req: Request) -> Result<String, ApiError> {
             invalid("", "could not read tar body").with_cause(e.to_string())
         }
     })?;
-    tokio::task::spawn_blocking(move || {
-        let files = unpack(&bytes)?;
-        store.publish_page(&id, &files).map_err(ApiError::from)
-    })
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))??;
+    app.analyses
+        .run(move || {
+            let files = unpack(&bytes)?;
+            store.publish_page(&id, &files).map_err(ApiError::from)
+        })
+        .await?;
     Ok(url)
 }
 
