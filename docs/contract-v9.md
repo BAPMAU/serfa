@@ -10,7 +10,8 @@ It limits the answers and the pages Serfa [works on at once](#work-at-once),
 with the error code `server_busy`.
 
 Last, the [command line](#the-command-line) refuses the options it used to
-ignore, and `serfa list` says which Serfa it read.
+ignore, and `serfa list` says which Serfa it read. What
+[`publish` and `show` print](#what-publish-and-show-print) has bounds.
 
 ## What is refused
 
@@ -126,6 +127,19 @@ The other commands refused such options already. `serfa list --json` does not
 change. A service whose command line holds an option that `serve` ignored stops
 at its next start, and its log names the option: remove it.
 
+## What `publish` and `show` print
+
+The text of these two commands could grow far larger than the page or the schema
+it describes. It now has bounds. `--json` does not change, and neither does what
+Serfa stores or serves.
+
+| Output | Bound | Past it |
+|---|---|---|
+| Missing references that `publish` names | 100 | One last line counts the others: `warning: other references outside this bundle, not listed: 12` |
+| A reference in such a line | 1,000 bytes | Its start and its end, around `[…]`. The longest path of a page, percent-encoded, still shows whole. |
+| Width of a column of fields in `show` | 64 characters | The longer name or type shows whole, and only its own row leaves the alignment |
+| Indentation of a schema that `show` prints as JSON | 16 levels | Deeper lines stay at this level. Nothing is left out. |
+
 ## Threat model
 
 | Surface | Protection | Test |
@@ -158,3 +172,4 @@ at its next start, and its log names the option: remove it.
 | An option that a command does not take | Refused | Ignored: the person believes it took effect. |
 | `serfa public-url --addr` | Refused | Taking effect: the command writes a file and contacts no server, so there is nothing to aim at. |
 | Where `serfa list` says the address | Standard error, after the list | Standard output: a script that reads the list would get one more line. |
+| Long name or type in `show` | Whole, out of the alignment | Cut: the name is what an answer has to repeat. |

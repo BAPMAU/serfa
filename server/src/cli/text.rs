@@ -4,9 +4,19 @@
 //! shows it as `\u{…}`; JSON as `\uXXXX`.
 
 use jiff::tz::TimeZone;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::ser::{PrettyFormatter, Serializer};
 use serde_json::value::RawValue;
+
+/// The widest a column of `show` gets to align its rows, in characters: an
+/// ordinary field name, or a choice of a few values. A longer cell shows
+/// whole, and only its own row leaves the alignment.
+const MAX_COLUMN: usize = 64;
+
+/// The deepest level `show` indents a schema to: about seven objects inside
+/// one another. Deeper lines stay at this one.
+const MAX_INDENT: usize = 16;
 
 /// C0, DEL, C1 (`U+009B` is an 8-bit CSI), the bidirectional controls,
 /// which show a text in another order than the one it is read in, and the
@@ -201,8 +211,8 @@ pub fn show(q: &Question, page: Option<String>, tz: &TimeZone) -> String {
                     ]
                 })
                 .collect();
-            let w0 = rows.iter().map(|r| width(&r[0])).max().unwrap_or(0);
-            let w1 = rows.iter().map(|r| width(&r[1])).max().unwrap_or(0);
+            let w0 = column(rows.iter().map(|r| r[0].as_str()), MAX_COLUMN);
+            let w1 = column(rows.iter().map(|r| r[1].as_str()), MAX_COLUMN);
             for [name, kind, about] in rows {
                 let (p0, p1) = (
                     w0.saturating_sub(width(&name)),
@@ -215,12 +225,10 @@ pub fn show(q: &Question, page: Option<String>, tz: &TimeZone) -> String {
         _ => {
             out.push_str("Schema\n");
             let pretty = match schema {
-                Value::Null => one_line(q.schema.get()),
-                schema => serde_json::to_string_pretty(&schema).unwrap_or_default(),
+                Value::Null => format!("  {}", one_line(q.schema.get())),
+                schema => indented(&schema, MAX_INDENT),
             };
-            let pretty = json_safe(&pretty);
-            let indented: Vec<String> = pretty.lines().map(|l| format!("  {l}")).collect();
-            out.push_str(&indented.join("\n"));
+            out.push_str(&json_safe(&pretty));
         }
     }
 
@@ -403,6 +411,39 @@ fn answer(position: Option<usize>, a: &Answer, tz: &TimeZone) -> String {
     out
 }
 
+/// `value` over several lines, two spaces per level from the first one,
+/// `max` levels at most.
+fn indented(value: &Value, max: usize) -> String {
+    // Without spaces: written before the bound, they would take the memory
+    // the bound saves.
+    let mut json = Vec::new();
+    let flat = PrettyFormatter::with_indent(b"");
+    if value
+        .serialize(&mut Serializer::with_formatter(&mut json, flat))
+        .is_err()
+    {
+        return String::new();
+    }
+    let mut out = String::with_capacity(json.len());
+    let mut level: usize = 0;
+    // A string holds no newline and ends with its quote: a bracket at either
+    // end of a line is one of the structure.
+    for line in String::from_utf8_lossy(&json).lines() {
+        if line.starts_with([']', '}']) {
+            level = level.saturating_sub(1);
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&"  ".repeat(level.min(max).saturating_add(1)));
+        out.push_str(line);
+        if line.ends_with(['[', '{']) {
+            level = level.saturating_add(1);
+        }
+    }
+    out
+}
+
 /// `{"color": "blue"}`: JSON text on one line, spaced for reading. A walk
 /// over the characters, so that no depth is too deep; strings keep their
 /// bytes.
@@ -478,6 +519,11 @@ fn str_of(v: &Value) -> &str {
 
 fn width(s: &str) -> usize {
     s.chars().count()
+}
+
+/// The width of the widest cell among those of `max` characters or fewer.
+fn column<'a>(cells: impl Iterator<Item = &'a str>, max: usize) -> usize {
+    cells.map(width).filter(|w| *w <= max).max().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -622,6 +668,69 @@ Page: http://h/forms/logo-color/page?key=k"#
             show(&question(q), None, &TimeZone::UTC),
             "q · created x\n\nSchema\n  {\n    \"type\": \"string\"\n  }\n\nAnswers (0)"
         );
+    }
+
+    /// A cell past the bound widens no other row; one at the bound does.
+    #[test]
+    fn a_column_ignores_the_cells_past_its_bound() {
+        assert_eq!(column(["a", "four", "longer"].into_iter(), 4), 4);
+        assert_eq!(column(["a", "four", "longer"].into_iter(), 3), 1);
+        assert_eq!(column(["longer"].into_iter(), 3), 0);
+    }
+
+    /// A long name, or a long list of values, shows whole on its own row, and
+    /// the others stay aligned among themselves.
+    #[test]
+    fn a_long_field_leaves_the_alignment_alone() {
+        let (name, value) = ("n".repeat(MAX_COLUMN + 1), "v".repeat(MAX_COLUMN));
+        let schema = json!({"type": "object", "properties": {
+            "a": {"type": "string", "description": "A"},
+            "long": {"enum": [value], "description": "L"},
+            &name: {"type": "integer", "description": "N"}}});
+        let q = json!({"id": "q", "schema": schema, "created_at": "x", "answers": []});
+        let text = show(&question(q), None, &TimeZone::UTC);
+        for row in [
+            "\n  a      string    A\n".to_owned(),
+            format!("\n  long   one of: {value}   L\n"),
+            format!("\n  {name}   integer   N\n"),
+        ] {
+            assert!(text.contains(&row), "{row:?} missing from: {text}");
+        }
+    }
+
+    /// Lines past the bound stay at its level, and those that come back
+    /// under it find theirs again. Brackets in strings, and empty arrays and
+    /// objects, are no level.
+    #[test]
+    fn indentation_stops_at_its_bound() {
+        let value = json!([[[["x["], {}], []], "]", {"k": "{"}]);
+        assert_eq!(
+            indented(&value, 2),
+            r#"  [
+    [
+      [
+      [
+      "x["
+      ],
+      {}
+      ],
+      []
+    ],
+    "]",
+    {
+      "k": "{"
+    }
+  ]"#
+        );
+    }
+
+    /// Under the bound, the layout is the one of any pretty JSON.
+    #[test]
+    fn a_schema_under_the_bound_keeps_its_indentation() {
+        let value = sample();
+        let pretty = serde_json::to_string_pretty(&value).unwrap();
+        let expected: Vec<String> = pretty.lines().map(|l| format!("  {l}")).collect();
+        assert_eq!(indented(&value, MAX_INDENT), expected.join("\n"));
     }
 
     /// Properties do not make a form of a schema that is not an object.

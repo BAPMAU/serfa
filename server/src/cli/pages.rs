@@ -11,12 +11,18 @@ use rustix::fs::{Dir, Mode, OFlags, open, openat};
 use serde::Deserialize;
 
 use super::{Client, Failure, client, out, text};
+use crate::bounds::shortened;
 use crate::pages::{Listing, MAX_BYTES, MAX_FILES, content_type, valid_id, valid_path};
 
 const READ: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK);
+
+/// The most missing references `publish` names; one more line counts the
+/// others. A forgotten folder of figures shows whole, and past a hundred
+/// names the count says more than the list.
+const MAX_MISSING: usize = 100;
 
 pub async fn publish(
     client: &Client,
@@ -137,7 +143,12 @@ fn archive(page: &Path, resources: &[PathBuf]) -> Result<Vec<u8>, Failure> {
         };
         bundle.add_resource(&directory, relative)?;
     }
-    warn_missing(&html, &bundle.paths)?;
+    warn_missing(
+        &html,
+        &bundle.paths,
+        MAX_MISSING,
+        &mut std::io::stderr().lock(),
+    )?;
     bundle.tar.into_inner().map_err(|e| local_error(page, e))
 }
 
@@ -260,11 +271,18 @@ fn local_error(path: &Path, why: impl std::fmt::Display) -> Failure {
     Failure::invalid(text::visible(&message, false))
 }
 
-fn warn_missing(html: &[u8], paths: &BTreeSet<String>) -> Result<(), Failure> {
+/// One line per reference to a file that `paths` lacks, `max` at most, then
+/// how many more there are. A line keeps the start and the end of a long
+/// reference: no path of a bundle is long enough to be cut.
+fn warn_missing(
+    html: &[u8],
+    paths: &BTreeSet<String>,
+    max: usize,
+    stderr: &mut impl Write,
+) -> Result<(), Failure> {
     let base = Url::parse("http://127.0.0.1/bundle/index.html")
         .map_err(|e| client::unexpected(&e.to_string()))?;
     let (html, read) = crate::http::parse_bounded(&String::from_utf8_lossy(html), true, |_| false);
-    let mut stderr = std::io::stderr().lock();
     if !read {
         return writeln!(
             stderr,
@@ -272,6 +290,7 @@ fn warn_missing(html: &[u8], paths: &BTreeSet<String>) -> Result<(), Failure> {
         )
         .map_err(Failure::output);
     }
+    let mut missing: usize = 0;
     for element in html.root_element().descendent_elements() {
         for attribute in ["src", "href"] {
             let Some(reference) = element.attr(attribute).map(str::trim) else {
@@ -290,15 +309,69 @@ fn warn_missing(html: &[u8], paths: &BTreeSet<String>) -> Result<(), Failure> {
                     })
                 })
             });
-            if !present {
+            if present {
+                continue;
+            }
+            missing = missing.saturating_add(1);
+            if missing <= max {
                 writeln!(
                     stderr,
                     "warning: {} references a file outside this bundle",
-                    text::visible(reference, false)
+                    text::visible(&shortened(reference), false)
                 )
                 .map_err(Failure::output)?;
             }
         }
     }
+    let more = missing.saturating_sub(max);
+    if more > 0 {
+        writeln!(
+            stderr,
+            "warning: other references outside this bundle, not listed: {more}"
+        )
+        .map_err(Failure::output)?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warnings(html: &str, max: usize) -> String {
+        let mut out = Vec::new();
+        let paths = BTreeSet::from(["here.png".to_owned()]);
+        assert!(warn_missing(html.as_bytes(), &paths, max, &mut out).is_ok());
+        String::from_utf8(out).unwrap()
+    }
+
+    /// Past the bound, one line counts the rest; at the bound, none does. A
+    /// file of the bundle counts for neither.
+    #[test]
+    fn missing_references_past_the_bound_are_counted() {
+        let page = "<img src=a.png><img src=here.png><a href=b.html>b</a><img src=c.png>";
+        let two = "warning: a.png references a file outside this bundle\n\
+                   warning: b.html references a file outside this bundle\n";
+        let c = "warning: c.png references a file outside this bundle\n";
+        assert_eq!(
+            warnings(page, 2),
+            format!("{two}warning: other references outside this bundle, not listed: 1\n")
+        );
+        assert_eq!(warnings(page, 3), format!("{two}{c}"));
+    }
+
+    /// The longest path a bundle takes shows whole, percent-encoded too; past
+    /// that, a warning keeps both ends of the reference.
+    #[test]
+    fn a_warning_shortens_a_long_reference() {
+        let longest = "%C3%A9".repeat(128);
+        assert!(warnings(&format!("<img src={longest}>"), 1).contains(&longest));
+        let line = warnings(&format!("<img src=start{}end.png>", "a".repeat(1_000)), 1);
+        assert!(line.starts_with("warning: starta"), "{line}");
+        assert!(
+            line.contains("a[…]a") && line.contains("aend.png references"),
+            "{line}"
+        );
+        assert!(line.len() < 1_100, "{}", line.len());
+    }
 }
