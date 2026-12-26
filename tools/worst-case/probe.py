@@ -25,6 +25,10 @@ line. Write your own: this repository holds no attack recipe.
   headers  an object, added to Host, Connection, Content-Length and
            Authorization or replacing them; ${kept} values are filled in
   token    false leaves the token out
+  at_once  sends the request this many times at the same moment, one thread and
+           one connection each, held back until all are ready: the row gives
+           the count of each status, the sums of the bytes, and the time until
+           the last answer
   keep     for a request without a name: values of its JSON answer for the
            next requests, each as "kept": ["member", "pattern"], where the
            group of the regular expression is what is kept
@@ -61,6 +65,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -193,6 +199,25 @@ def exchange(port, raw, answer=None):
     if not first.startswith(b"HTTP/1.1 "):
         raise ConnectionError("the connection closed without an answer")
     return int(first[9:12]), returned
+
+
+def exchange_at_once(port, raw, times):
+    """Sends the same request `times` times at once: how many got each status,
+    the bytes returned to them all."""
+    ready = threading.Barrier(times)
+
+    def one():
+        ready.wait()
+        try:
+            return exchange(port, raw)
+        except OSError:
+            return "no answer", 0
+
+    with ThreadPoolExecutor(times) as pool:
+        answers = [sent.result() for sent in [pool.submit(one) for _ in range(times)]]
+    counts = sorted(Counter(str(status) for status, _ in answers).items())
+    returned = sum(size for _, size in answers)
+    return ", ".join(f"{status} × {count}" for status, count in counts), returned
 
 
 def proc_status(pid, field):
@@ -337,22 +362,27 @@ def measure(binary, requests, port=None):
 
 def measure_one(binary, home, port, request):
     base = base_size(home)
+    times = request.get("at_once", 1)
     with serving(binary, home, port) as server:
         raw = on_the_wire(server.port, request, server.token)
         log = server.log_size()
         start = time.monotonic()
         try:
-            status, returned = exchange(server.port, raw)
+            if times > 1:
+                status, returned = exchange_at_once(server.port, raw, times)
+            else:
+                status, returned = exchange(server.port, raw)
         except OSError as e:
             if not server.too_big:
                 raise Failure(f"{request['name']}: {e}") from e
+        if server.too_big:
             status, returned = f"killed past {MAX_MEMORY // MIB:,} MiB", 0
         seconds = time.monotonic() - start
         log = server.log_size() - log
     return {
         "name": request["name"],
         "status": status,
-        "sent": len(raw),
+        "sent": len(raw) * times,
         "returned": returned,
         "base": base_size(home) - base,
         "log": log,
