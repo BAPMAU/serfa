@@ -92,8 +92,9 @@ serfa --help | --version
 - **`--public-url https://HOST[:PORT]`** goes with `serve` only. It gives the
   address at which an HTTPS proxy of the machine publishes Serfa. Serfa then
   answers there too, and every link starts with it, including those of the
-  other commands. Any other form gives exit code `2`. See
-  [contract v8](contract-v8.md#a-public-address) and the [Tailscale guide](tailscale.md).
+  other commands. Any other form gives exit code `2`. Without the option,
+  `serve` reads the address kept by [`public-url`](#public-url-httpshostport--off).
+  See [contract v8](contract-v8.md#a-public-address) and the [Tailscale guide](tailscale.md).
 - Long options use `--long` and can appear before or after a command.
   The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
   for formulas and plists that predate the CLI.
@@ -123,12 +124,13 @@ serfa --help | --version
 | `publish <id> <page.html> [<asset>…]` | Publish or replace a standalone page | `PUT /pages/{id}` | `0` |
 | `pages [<prefix>]` | List standalone pages | `GET /pages` | `0` |
 | `unpublish <id>` | Remove a standalone page | `DELETE /pages/{id}` | `0` |
+| `public-url <https://HOST[:PORT] \| off>` | Keep the public address for the next starts, or forget it | None | `0` |
 | `dump <file>` | Copy the database to a SQLite file | `GET /admin/dump` | `0` |
 | `restore <file>` | Replace the database with a backup | `POST /admin/restore` | `0` |
 | `dashboard` | Print the dashboard link | `GET /proof` only | `0` |
 
-Each client command calls `GET /proof` before sending the token (#17).
-The CLI leaves retries to the caller because a second attempt could
+Each client command, except `public-url`, calls `GET /proof` before sending
+the token (#17). The CLI leaves retries to the caller because a second attempt could
 create a duplicate (#11).
 
 ### `list`
@@ -464,7 +466,7 @@ An unknown ID gives exit code `3`.
 ### `dashboard` (#34)
 
 Prints only `http://<address>/#key=<dashboard key>` on standard output, or
-`https://HOST[:PORT]/#key=<dashboard key>` if Serfa runs with `--public-url`.
+`https://HOST[:PORT]/#key=<dashboard key>` if Serfa has a public address.
 See [What serfa dashboard computes](dashboard.md#what-serfa-dashboard-computes-34).
 The CLI derives the key from the token with the server function
 `serfa::token::dashboard_key`. It contacts the server only for proof (#17).
@@ -476,6 +478,31 @@ listen while Serfa uses `127.0.0.1`. The command prints the link for manual
 opening because passing it to `open` would expose the key in `ps`.
 Use the command from a human terminal to keep the link out of agent
 conversations. It accepts no `--json` option.
+
+### `public-url <https://HOST[:PORT] | off>`
+
+Keeps the address that `serve` otherwise takes from `--public-url`, for a
+service whose command line you do not write.
+
+```text
+$ serfa public-url https://box.example.ts.net
+public address: https://box.example.ts.net, once serfa restarts (brew services restart serfa)
+```
+
+- **The same rule as `--public-url`.** Any other form gives exit code `2`, says
+  what to write, and leaves the address kept as it was.
+- **Where.** In the file `public-url`, mode 0600, beside the database of
+  `--data`. Serfa need not run: the command contacts no server, and ignores
+  `--addr`. `dump` does not copy the file.
+- **When.** `serve` reads it when it starts, never after. `--public-url` wins,
+  and the file is then not read. The log says which one gave the address:
+  `serfa links start with https://box.example.ts.net (from /Users/me/.serfa/public-url)`.
+- **A file `serve` cannot use stops it** with exit code `2` before it listens,
+  for the same reason as the option: a wrong address, a symbolic link, or a file
+  that another account owns or can write. That account could otherwise send your
+  links, and their keys, to an address of its own.
+- **`off`** removes the file. With `--json`, the command returns
+  `{"public_url": "https://…"}`, or `null` after `off`.
 
 ### `dump <file>` and `restore <file>` (#23)
 

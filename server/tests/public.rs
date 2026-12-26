@@ -441,3 +441,92 @@ fn the_commands_print_public_links() {
         );
     }
 }
+
+/// serfa started on `db`, once it answers: its log, and the start of its links.
+fn started(args: &[&str], db: &Path) -> (KillOnDrop, String, String) {
+    let addr = format!("127.0.0.1:{}", free_port());
+    let log = db.with_file_name("log");
+    let mut serve = serfa(&[&["serve", "--addr", &addr], args].concat(), db);
+    let serve = serve.stderr(std::fs::File::create(&log).unwrap());
+    let serve = KillOnDrop(serve.spawn().unwrap());
+    let started = std::time::Instant::now();
+    loop {
+        let link = serfa(&["dashboard", "--addr", &addr], db).spawn().unwrap();
+        let link = bounded::output(link, bounded::LIMIT);
+        let log = std::fs::read_to_string(&log).unwrap();
+        if link.status.success() {
+            let link = String::from_utf8(link.stdout).unwrap();
+            let (origin, _) = link.split_once("/#key=").unwrap();
+            return (serve, log, origin.replace(&addr, "ADDR"));
+        }
+        assert!(started.elapsed() < bounded::LIMIT, "not serving: {log}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `serfa public-url`, then `serve` as a service runs it, without the option:
+/// at each start, until `off`. The option wins, and the log says which one.
+#[test]
+fn a_service_starts_with_the_address_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let set = |args: &[&str]| {
+        let set = serfa(&[&["public-url"], args].concat(), &db);
+        let out = bounded::output({ set }.spawn().unwrap(), bounded::LIMIT);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = set(&[ORIGIN]);
+    assert!(
+        said.contains(ORIGIN) && said.contains("restart serfa"),
+        "{said}"
+    );
+    let file = dir.path().join("public-url");
+    let from = format!("links start with {ORIGIN} (from {})", file.display());
+    for _ in 0..2 {
+        let (_serfa, log, origin) = started(&[], &db);
+        assert_eq!(origin, ORIGIN);
+        assert!(log.contains(&from), "{log}");
+    }
+
+    // Whatever the file holds: it is not even read.
+    let other = "https://other.example";
+    std::fs::write(&file, "nonsense").unwrap();
+    let (serve, log, origin) = started(&["--public-url", other], &db);
+    assert_eq!(origin, other);
+    let from = format!("links start with {other} (from --public-url)");
+    assert!(log.contains(&from), "{log}");
+    drop(serve);
+
+    let json: Value = serde_json::from_str(&set(&[ORIGIN, "--json"])).unwrap();
+    assert_eq!(json, json!({"public_url": ORIGIN}));
+    let json: Value = serde_json::from_str(&set(&["off", "--json"])).unwrap();
+    assert_eq!(json, json!({"public_url": null}));
+    let (_serfa, log, origin) = started(&[], &db);
+    assert_eq!(origin, "http://ADDR");
+    assert!(!log.contains("links start with"), "{log}");
+}
+
+/// A file serfa cannot use stops it as the option does, for the same reason:
+/// never a serfa that runs without the address it was given.
+#[test]
+fn a_wrong_address_kept_stops_serve_as_the_option_does() {
+    let addr = format!("127.0.0.1:{}", free_port());
+    let refused = |args: &[&str], db: &Path, source: &str| {
+        let args = [&["serve", "--addr", &addr], args].concat();
+        let out = bounded::output(serfa(&args, db).spawn().unwrap(), bounded::LIMIT);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(!db.exists() && !db.with_file_name("token").exists());
+        let why = stderr.split_once(&format!("{source}: "));
+        why.unwrap_or_else(|| panic!("{stderr}")).1.to_owned()
+    };
+    for wrong in ["", "http://box.example", "https://box.example/"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("serfa.db");
+        let option = refused(&["--public-url", wrong], &db, "--public-url");
+        let file = dir.path().join("public-url");
+        std::fs::write(&file, format!("{wrong}\n")).unwrap();
+        assert_eq!(refused(&[], &db, file.to_str().unwrap()), option);
+    }
+}
