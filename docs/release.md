@@ -94,6 +94,26 @@ brew untap bapmau/serfa
 brew untrust --tap bapmau/serfa
 ```
 
+## Try the update before publishing
+
+Try the update from the latest published release to the candidate, on
+disposable data. It needs Google Chrome, and takes a few minutes the first
+time, to build both versions.
+
+```sh
+(cd server/tests/browser && npm ci --include=dev --no-audit)
+node tools/upgrade/upgrade.mjs --to "$commit" || echo "Read each FAIL line before going on."
+```
+
+[The script](../tools/upgrade/upgrade.mjs) checks that forms, answers, and pages
+are kept, that links and tabs opened before the update still work, and that one
+can go back to the old version with a copy of the database. Each `FAIL` line is
+a regression to fix, or a break that the release notes must announce.
+
+`--from` takes another version to update from. For a prerelease that no commit
+gives, pass its program and the `skills/serfa` folder installed with it, with
+`--from-binary` and `--from-skill`.
+
 ## Publish and enable the stable channel
 
 1. Verify that CI passed on `main` for this commit. The following command
