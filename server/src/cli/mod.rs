@@ -11,7 +11,8 @@ mod watch;
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::public::PublicUrl;
+use crate::SERVICE;
+use crate::public::{self, PublicUrl};
 use client::Client;
 pub use client::Failure;
 pub(crate) use client::loopback_addr;
@@ -34,6 +35,7 @@ usage: serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
        serfa pages [<prefix>] [--json]
        serfa unpublish <id> [--json]
        serfa dashboard
+       serfa public-url <https://HOST[:PORT] | off> [--json]
        serfa dump <file> [--json]
        serfa restore <file> [--json]
        serfa --help | --version
@@ -41,7 +43,8 @@ usage: serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
 serfa alone, or serfa serve, runs the server. The other commands talk to the
 serfa that runs: --addr ADDR (or SERFA_ADDR, default 127.0.0.1:7777) and
 --data PATH (default ~/.serfa/serfa.db, whose token file they read).
---public-url https://HOST[:PORT] is where an HTTPS proxy publishes serfa.";
+--public-url https://HOST[:PORT] is where an HTTPS proxy publishes serfa;
+serfa public-url keeps it beside the database, for each start without the option.";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -114,6 +117,8 @@ pub enum Name {
     Pages(Option<String>),
     Unpublish(String),
     Dashboard,
+    /// `None`: `off`.
+    PublicUrl(Option<PublicUrl>),
     Dump(PathBuf),
     Restore(PathBuf),
 }
@@ -316,6 +321,15 @@ pub fn parse(
             return usage("dashboard does not take --json".into());
         }
         Some("dashboard") => Name::Dashboard,
+        Some("public-url") => match words.next().as_deref() {
+            None => return usage("public-url needs https://HOST[:PORT], or off".into()),
+            Some("off") => Name::PublicUrl(None),
+            Some(url) => {
+                Name::PublicUrl(Some(PublicUrl::parse(url).map_err(|why| {
+                    Failure::argument(format!("public-url: {why}")).json(json)
+                })?))
+            }
+        },
         Some(command @ ("dump" | "restore")) => match words.next() {
             Some(file) if command == "dump" => Name::Dump(file.into()),
             Some(file) => Name::Restore(file.into()),
@@ -428,6 +442,10 @@ impl Command {
     }
 
     async fn execute(self) -> Result<(), Failure> {
+        // Serfa reads it when it starts: it need not run now.
+        if let Name::PublicUrl(url) = &self.name {
+            return keep_public_url(&self.data, url.as_ref(), self.json);
+        }
         // `localhost` names 127.0.0.1 and [::1]: the CLI keeps to the one
         // that proved itself, but the browser resolves it again on each
         // connection, and may reach a squatter on the other.
@@ -550,6 +568,8 @@ impl Command {
             }
             // Printed, never passed to `open`: `ps` shows arguments to every account.
             Name::Dashboard => out(&client.dashboard_link()),
+            // Done above, without a server.
+            Name::PublicUrl(_) => Ok(()),
             Name::Dump(file) => {
                 let counts = admin::dump(&client, &file).await?;
                 let file = std::path::absolute(&file).unwrap_or(file);
@@ -658,6 +678,26 @@ impl Command {
             }
         }
     }
+}
+
+/// `serfa public-url`: what the next start of serfa reads.
+fn keep_public_url(
+    data: &std::path::Path,
+    url: Option<&PublicUrl>,
+    json: bool,
+) -> Result<(), Failure> {
+    public::keep(data, url).map_err(|e| {
+        let file = public::file(data);
+        Failure::argument(format!("cannot write {}: {e}", file.display()))
+    })?;
+    let url = url.map(PublicUrl::origin);
+    if json {
+        return out(&serde_json::json!({ "public_url": url }).to_string());
+    }
+    out(&format!(
+        "public address: {}, once serfa restarts ({SERVICE} restart serfa)",
+        url.unwrap_or("none")
+    ))
 }
 
 /// Puts `html` as the page of the question; its link.
@@ -1205,6 +1245,32 @@ mod tests {
             "link v2 v1 --follows v0",
             "show q --follows v0",
             "answer q 1 --superseded-by v2",
+        ] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn public_url_takes_an_address_or_off() {
+        let kept = |url: Option<&str>| {
+            Ok(command(
+                Name::PublicUrl(url.map(|url| PublicUrl::parse(url).unwrap())),
+                "127.0.0.1:7777",
+                "/home/me/.serfa/serfa.db",
+                false,
+            ))
+        };
+        let url = "https://box.example:8443";
+        assert_eq!(parse(&format!("public-url {url}"), None), kept(Some(url)));
+        assert_eq!(parse("public-url off", None), kept(None));
+        for args in [
+            "public-url",
+            "public-url OFF",
+            "public-url http://box.example",
+            "public-url https://box.example/",
+            "public-url off off",
+            "public-url off --comment x",
+            "public-url --public-url https://box.example",
         ] {
             assert_eq!(parse(args, None), Err(2), "{args}");
         }

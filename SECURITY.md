@@ -36,10 +36,11 @@ port, and prefer an explicit loopback IP address to `localhost`.
 
 ## Access from other devices
 
-`serfa serve --public-url` lets an HTTPS proxy on the same machine, such as
-[Tailscale Serve](docs/tailscale.md), publish Serfa on a private network. Serfa
-answers at that address and on loopback, and refuses any other `Host`. A
-browser can write only from a page served at the same address.
+With a public address (`serfa public-url`, or `serfa serve --public-url`), an
+HTTPS proxy on the same machine, such as [Tailscale Serve](docs/tailscale.md),
+can publish Serfa on a private network. Serfa answers at that address and on
+loopback, and refuses any other `Host`. A browser can write only from a page
+served at the same address.
 
 Serfa has no user accounts. Whoever reaches the address and holds a link can
 use it, from any device. Serfa ignores the identity a proxy sends, because

@@ -1415,7 +1415,7 @@ pub async fn own_address_only(
     next: Next,
 ) -> Response {
     let answers = match public {
-        Some(_) => "serfa only answers on loopback and at its --public-url",
+        Some(_) => "serfa only answers on loopback and at its public address",
         None => "serfa only answers on loopback",
     };
     if req.headers().contains_key(FUNNEL) {

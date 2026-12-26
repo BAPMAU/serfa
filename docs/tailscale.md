@@ -1,9 +1,8 @@
 # Answer from your phone with Tailscale
 
 Serfa listens on its own machine only. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
-can publish it over HTTPS to the devices of your private network. You need a
-version of Serfa that knows `--public-url` (`serfa --help` lists it), Tailscale
-on both devices, and
+can publish it over HTTPS to the devices of your private network. You need
+Serfa 0.2.1 or later, Tailscale on both devices, and
 [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled for
 your network. A certificate puts the full name of the machine in a public
 register: the name becomes public, not the access.
@@ -34,28 +33,25 @@ answers `403` there until the next step.
 
 Give it without the final `/`, with the port unless it is 443.
 
-On Linux, with the [service](linux.md), run `systemctl --user edit serfa` and
-add these lines.
-
-```ini
-[Service]
-ExecStart=
-ExecStart=%h/.local/bin/serfa serve --public-url https://box.example.ts.net
+```sh
+serfa public-url https://box.example.ts.net
 ```
 
-Then restart Serfa.
+Serfa keeps the address and reads it each time it starts, so restart it now. On
+macOS, with the Homebrew service:
+
+```sh
+brew services restart serfa
+```
+
+On Linux, with the [service](linux.md):
 
 ```sh
 systemctl --user restart serfa
 ```
 
-On macOS, the Homebrew service takes no option. Stop it, and run Serfa
-yourself.
-
-```sh
-brew services stop serfa
-serfa serve --public-url https://box.example.ts.net
-```
+If you gave `--public-url` to `serfa serve` before, in a terminal or with
+`systemctl --user edit serfa`, remove it: it wins over the address kept.
 
 ## 3. Open the inbox
 
@@ -70,8 +66,9 @@ The link opens every form: send it to yourself only. From now on, `serfa ask`,
 links in `127.0.0.1` still open on the machine itself. `serfa show <id>` gives
 the new one.
 
-If the page says `forbidden_origin`, `--public-url` is not the address in the
-browser: compare the name and the port.
+If the page says `forbidden_origin`, the address given to Serfa is not the one in
+the browser: compare the name and the port. The log of the service says which
+address Serfa uses, and where it read it.
 
 If it says `forbidden_funnel`, the address is open to the Internet:
 [turn Funnel off](#keep-it-private).
@@ -97,6 +94,7 @@ If it says `forbidden_funnel`, the address is open to the Internet:
 
 ```sh
 tailscale serve --https=443 off
+serfa public-url off
 ```
 
-Then remove `--public-url` and restart Serfa. Its links use `127.0.0.1` again.
+Then restart Serfa. Its links use `127.0.0.1` again.

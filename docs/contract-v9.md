@@ -4,6 +4,7 @@
 v5, v4 and v3. V9 tightens the [public address](contract-v8.md#a-public-address):
 Serfa refuses what Tailscale Funnel brings from the Internet, and signs the
 public address it gives to the CLI. It adds one error code, `forbidden_funnel`.
+It also lets a service [keep that address](#where-the-address-comes-from).
 
 ## What is refused
 
@@ -46,6 +47,21 @@ public address, the answer holds `proof` alone, as before.
 | v9 | 0.2.0, without a public address | Works |
 | v9 | 0.2.0, with a public address | Exit code `7`, `server_unverified`, until Serfa restarts: its address is not signed |
 
+## Where the address comes from
+
+`serve` takes the public address from the first of these that gives one, when it
+starts:
+
+1. The option `--public-url`, as in [contract v8](contract-v8.md#the-option).
+2. The file `public-url`, beside the database. The command
+   [`serfa public-url`](cli.md#public-url-httpshostport--off) writes and removes
+   it. A service finds the address there without a change to its command line.
+
+Both follow the same rule, and a wrong address in either stops `serve` with exit
+code `2`, before it listens or creates a file. With the option, `serve` does not
+read the file. Without either, nothing changes. A Serfa of 0.2.0 ignores the
+file.
+
 ## `/favicon.ico`
 
 Browsers ask for it by themselves, without a key. `GET` and `HEAD` answer `204`
@@ -63,6 +79,7 @@ without a key, like `/` and `/proof`, and holds no data either.
 | Key of one form used on another, at the public address | Refused, as on loopback. | `a_form_key_opens_no_other_form` |
 | Key of the inbox used on `/admin/*` or `/pages`, at the public address | Refused, as on loopback. | `the_inbox_key_opens_no_admin_route_and_no_page` |
 | Cookie of a form, and a page of another port of the same host, in a real browser | The cookie is `Secure`. The browser sends it to every port, and Serfa refuses the write. | `server/tests/browser/https.test.mjs` |
+| Public address chosen by another account of the machine, to receive the links and their keys | `serve` stops on a file that is a symbolic link, that another account owns, or that one can write. | `a_public_url_others_could_write_is_refused`, except for the owner: that needs a second account |
 
 ## Decisions (26 December 2026)
 
@@ -73,3 +90,5 @@ without a key, like `/` and `/proof`, and holds no data either.
 | Signature of the public address | A member of its own | In `proof`: a CLI of 0.2.0 would refuse the server. |
 | Public address without a signature | Refused | Links in `127.0.0.1`: the person would get, without a word, a link that opens nowhere else. Accepted: the signature would protect nothing. |
 | `/favicon.ico` | `204` | `404`: still a refusal in the log. |
+| How a service gets the address | A command of Serfa, which writes a file beside the database | An environment variable: each service manager has its own file for it, and a mistake would show only in the log of a service that no longer starts. |
+| A file `serve` cannot use | `serve` stops | Starting without the address: links in `127.0.0.1`, without a word. |

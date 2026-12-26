@@ -75,6 +75,13 @@ async fn serve(
             _ => {}
         }
     }
+    let (public, from) = match public {
+        Some(public) => (Some(public), "--public-url".to_owned()),
+        None => match serfa::public::kept(data) {
+            Ok(kept) => (kept, serfa::public::file(data).display().to_string()),
+            Err(why) => return fail(&why),
+        },
+    };
     // Listen first: a wrong address creates no base.
     let addrs = match serfa::cli::listen_addrs(addr, resolve).await {
         Ok(addrs) => addrs,
@@ -97,7 +104,7 @@ async fn serve(
         data.display()
     );
     if let Some(public) = &app.public {
-        serfa::log!("serfa links start with {}", public.origin());
+        serfa::log!("serfa links start with {} (from {from})", public.origin());
     }
     let stopping = app.stopping.clone();
     let server = axum::serve(listener, app.service()).with_graceful_shutdown(async move {
