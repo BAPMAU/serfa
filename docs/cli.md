@@ -457,7 +457,10 @@ into separate files so the body starts within that prefix. The 64 MiB
 bundle limit is unchanged. Missing relative `src` or `href`
 references are reported on standard error. Absolute URLs, paths
 starting with `/` (including `//host/…`), fragment-only references,
-and empty references are excluded from this check. The check has the
+and empty references are excluded from this check. The CLI names the first
+100, then says how many others there are, and cuts the middle of a
+reference longer than 1,000 bytes
+([contract v9](contract-v9.md#what-publish-and-show-print)). The check has the
 node and work bounds of the server's page analysis, and its 30-second
 [safety net](contract-v4.md#http-routes): past them, `publish`
 reports no reference, says `warning: references not checked: the HTML
