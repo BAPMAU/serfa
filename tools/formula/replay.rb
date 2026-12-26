@@ -86,7 +86,7 @@ class Formula
   end
 end
 
-raise "SKIP_BUILD is --skip-build, not #{SKIP_BUILD}" unless [nil, "--skip-build"].include?(SKIP_BUILD)
+raise "unknown option: #{SKIP_BUILD}" unless [nil, "--skip-build"].include?(SKIP_BUILD)
 
 load File.expand_path(FORMULA)
 serfa = Serfa.new
