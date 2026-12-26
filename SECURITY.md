@@ -4,7 +4,9 @@
 
 Security fixes land on `main` and ship in the next
 [release](https://github.com/BAPMAU/serfa/releases). Earlier releases do not
-receive them: [update](README.md#update) to the latest one.
+receive them:
+[update](https://github.com/BAPMAU/serfa/blob/main/README.md#update) to the
+latest one.
 
 ## Report a vulnerability privately
 
@@ -27,6 +29,11 @@ and rejects other values, including `0.0.0.0`, even with `--public-url`.
 Use the CLI to contact the server. It verifies the server's proof before
 sending the token. Open links only while your server is running on that
 port, and prefer an explicit loopback IP address to `localhost`.
+
+The token and the [public address](docs/cli.md#public-url-httpshostport--off)
+are files beside the database. Serfa checks their mode, not the access control
+lists (ACLs) of macOS: one that you add to these files, or that they inherit
+from their folder, can open them to another account. `ls -le` shows it.
 
 | Surface | Access and precautions |
 | --- | --- |

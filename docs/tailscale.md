@@ -37,6 +37,17 @@ Give it without the final `/`, with the port unless it is 443.
 serfa public-url https://box.example.ts.net
 ```
 
+If you start Serfa with `--data`, give the same `--data` to every `serfa` command
+of this guide. Without it, the address goes beside the default database, where
+your Serfa does not read it.
+
+```sh
+serfa public-url https://box.example.ts.net --data ~/work/serfa.db
+```
+
+If you start it with `--addr`, put that address after `http://` in
+[step 1](#1-publish-serfa), and give the same `--addr` to `serfa dashboard`.
+
 Serfa keeps the address and reads it each time it starts, so restart it now. On
 macOS, with the Homebrew service:
 
