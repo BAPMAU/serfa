@@ -182,7 +182,7 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
 
    ```sh
    set -eu
-   tag=v0.2.0
+   tag=v0.2.1
    version=${tag#v}
    stage=$(mktemp -d)
    curl --disable --fail --silent --show-error --location \
@@ -214,8 +214,8 @@ With Rust and Cargo installed, clone the tag and build from it. The agent
 skill, example pages, and contracts are available in the clone.
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/bapmau/serfa.git serfa-v0.2.0
-cd serfa-v0.2.0
+git clone --branch v0.2.1 --depth 1 https://github.com/bapmau/serfa.git serfa-v0.2.1
+cd serfa-v0.2.1
 cargo install --locked --path server
 serfa --version
 ```
