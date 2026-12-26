@@ -72,7 +72,7 @@ impl Client {
             .await
             .map_err(|e| self.unproven(e))?;
         let (status, remote) = (res.status(), res.remote_addr());
-        // A proof is 80 bytes or so: a server that sends more is not serfa.
+        // Two proofs and an address: a server that sends more is not serfa.
         let mut body = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(|e| self.unproven(e))? {
             body.extend_from_slice(&chunk);
@@ -84,11 +84,20 @@ impl Client {
         struct Proof {
             proof: String,
             public_url: Option<String>,
+            public_proof: Option<String>,
         }
         let proof = serde_json::from_slice::<Proof>(&body).ok();
         if let (StatusCode::OK, Some(remote), Some(proof)) = (status, remote, proof) {
-            let expected = crate::token::proof(&self.token, &challenge, &remote.to_string());
-            if crate::token::matches(&expected, &proof.proof) {
+            let addr = remote.to_string();
+            let expected = crate::token::proof(&self.token, &challenge, &addr);
+            // Signed since contract v9: a serfa of 0.2.0 has to restart.
+            let signed = proof.public_url.as_ref().is_none_or(|url| {
+                let expected = crate::token::public_proof(&self.token, &challenge, &addr, url);
+                proof
+                    .public_proof
+                    .is_some_and(|p| crate::token::matches(&expected, &p))
+            });
+            if signed && crate::token::matches(&expected, &proof.proof) {
                 return Ok((remote, proof.public_url));
             }
         }

@@ -79,7 +79,7 @@ accordingly.
 
 | Route | Access | Behavior |
 |---|---|---|
-| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Only `/` and `GET /proof` (#17) are open without a token or key. Serfa still validates `Host`. |
+| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Only `/`, `GET /proof` (#17), and the empty `/favicon.ico` ([contract v9](contract-v9.md#faviconico)) are open without a token or key. Serfa still validates `Host`. |
 | `GET /forms` | Bearer or dashboard key | Returns forms newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each form also carries its `closure`, `links`, and `reopened_at`. |
 | `POST /closures` | Bearer or dashboard key | Closes one or several forms, all or none ([contract v5](contract-v5.md#http-routes)). |
 | `POST /reopenings` | Bearer or dashboard key | Reopens one or several forms, all or none ([contract v5](contract-v5.md#reopening)). |

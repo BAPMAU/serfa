@@ -41,6 +41,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/proof", get(proof))
+        .route("/favicon.ico", get(no_favicon))
         .route(
             "/forms",
             get(list)
@@ -103,6 +104,12 @@ async fn dashboard() -> Response {
         .into_response()
 }
 
+/// A browser asks for it by itself, without a key, for a page that names no
+/// icon: a `401` in the log would look like somebody turned away.
+async fn no_favicon() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
 #[derive(Deserialize)]
 struct Challenge {
     challenge: String,
@@ -126,7 +133,7 @@ impl
 /// holds its token, and that the client reached it at this address, before
 /// the client sends the token (`token::proof`). Open without a token: the
 /// proof tells nothing of it. The public address comes along, if serfa has
-/// one: the CLI writes its links with it.
+/// one, with a proof of its own: the CLI writes its links with it.
 async fn proof(
     State(app): State<App>,
     local: Option<axum::Extension<axum::extract::ConnectInfo<Local>>>,
@@ -144,10 +151,14 @@ async fn proof(
         return ApiError::internal("the local address of the connection is unknown")
             .into_response();
     };
-    let proof = crate::token::proof(&app.token, &challenge, &addr.to_string());
+    let addr = addr.to_string();
+    let proof = crate::token::proof(&app.token, &challenge, &addr);
     let mut body = serde_json::json!({ "proof": proof });
     if let (Some(public), Some(fields)) = (&app.public, body.as_object_mut()) {
-        fields.insert("public_url".into(), public.origin().into());
+        let url = public.origin();
+        let proof = crate::token::public_proof(&app.token, &challenge, &addr, url);
+        fields.insert("public_url".into(), url.into());
+        fields.insert("public_proof".into(), proof.into());
     }
     json(StatusCode::OK, body)
 }
@@ -1107,10 +1118,12 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 /// since before forgets its key at any `401`.
 /// `GET /proof` opens without anything too: a client calls it before it sends the token.
 /// So does a page link made before contract v7: it only redirects.
+/// So does `/favicon.ico`, which is empty.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method(), req.uri().path());
     if method == Method::GET && (path == "/" || path == "/proof")
-        || matches!(*method, Method::GET | Method::HEAD) && path.starts_with("/p/")
+        || matches!(*method, Method::GET | Method::HEAD)
+            && (path.starts_with("/p/") || path == "/favicon.ico")
         || method == Method::GET && is_old_link(path)
     {
         return next.run(req).await;
@@ -1378,18 +1391,24 @@ fn unauthorized() -> Response {
     ([(header::WWW_AUTHENTICATE, "Bearer")], error).into_response()
 }
 
+/// The header Tailscale adds to each HTTP request that Funnel brings from the
+/// Internet, after it removed any that the client wrote (since Tailscale 1.72).
+const FUNNEL: &str = "tailscale-funnel-request";
+
 /// Keeps the web out of a server meant for this machine:
+/// - a request that Tailscale Funnel brought is refused, whatever it holds;
 /// - a `Host` other than loopback, or than the public address if serfa has
 ///   one, is refused, which defeats DNS rebinding;
 /// - a target that names a host (absolute form) is refused: RFC 9112 puts
 ///   it before `Host`, and serfa is no proxy;
 /// - a write (anything but GET, HEAD, OPTIONS) whose `Origin` is not serfa's
 ///   own is refused, which defeats a blind POST from another site, and from
-///   another port of the same host: the browser sends the page key there too.
+///   another port of the same host: the browser sends the page key there too;
+/// - a repeated `Host` or `Origin` is refused: serfa does not choose.
 ///
-/// `Host` and `Origin` alone decide. `X-Forwarded-*` and the identity headers
+/// `Host` and `Origin` alone open. `X-Forwarded-*` and the identity headers
 /// of a proxy open nothing: any account of this machine reaches the port and
-/// writes them.
+/// writes them. The mark of Funnel only closes.
 pub async fn own_address_only(
     State(public): State<Option<PublicUrl>>,
     req: Request,
@@ -1399,6 +1418,13 @@ pub async fn own_address_only(
         Some(_) => "serfa only answers on loopback and at its --public-url",
         None => "serfa only answers on loopback",
     };
+    if req.headers().contains_key(FUNNEL) {
+        return ApiError::new(
+            Code::ForbiddenFunnel,
+            "serfa does not answer the Internet, and Tailscale Funnel opens this address to it: turn Funnel off and use Tailscale Serve, see https://github.com/BAPMAU/serfa/blob/main/docs/tailscale.md",
+        )
+        .into_response();
+    }
     if req.uri().authority().is_some() {
         return ApiError::new(
             Code::ForbiddenOrigin,
@@ -1437,8 +1463,13 @@ pub async fn own_address_only(
         Some(public) => origin == public.origin(),
         None => own_origin(origin, host),
     };
+    let mut origins = req.headers().get_all(header::ORIGIN).iter();
+    let origin = origins.next();
+    if origins.next().is_some() {
+        return ApiError::new(Code::ForbiddenOrigin, "send one Origin header").into_response();
+    }
     let write = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if write && req.headers().get(header::ORIGIN).is_some_and(|o| !own(o)) {
+    if write && origin.is_some_and(|o| !own(o)) {
         return ApiError::new(Code::ForbiddenOrigin, "origin is not allowed to write")
             .into_response();
     }

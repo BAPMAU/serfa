@@ -2,7 +2,7 @@
   "name": "serfa-form-tests",
   "private": true,
   "scripts": {
-    "test": "node --test forms.test.mjs inbox.test.mjs"
+    "test": "node --test forms.test.mjs inbox.test.mjs https.test.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.65.1"

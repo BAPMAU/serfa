@@ -73,11 +73,19 @@ the new one.
 If the page says `forbidden_origin`, `--public-url` is not the address in the
 browser: compare the name and the port.
 
+If it says `forbidden_funnel`, the address is open to the Internet:
+[turn Funnel off](#keep-it-private).
+
 ## Keep it private
 
 - **Never use Tailscale Funnel for Serfa.** `tailscale funnel` takes the same
   options as `tailscale serve`, and opens the address to the whole Internet.
-  `tailscale serve status` must say `tailnet only`.
+  `tailscale serve status` must say `tailnet only`. If Funnel is on, turn it off
+  with `tailscale funnel --https=443 off`, or the port you chose, then publish
+  Serfa again as in [step 1](#1-publish-serfa).
+- **Do not count on Serfa to notice.** Serfa refuses what Funnel brings, with
+  `403 forbidden_funnel`, when Tailscale marks it: since Tailscale 1.72, and not
+  when Funnel forwards TCP ([contract v9](contract-v9.md#what-is-refused)).
 - **Every device your Tailscale rules let in reaches the address.** A key or the
   token is still needed to read or write anything. To let in fewer devices,
   change your [access rules](https://tailscale.com/docs/features/access-control/acls).
