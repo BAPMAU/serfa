@@ -8,14 +8,14 @@ use std::sync::atomic::Ordering;
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Router};
+use axum::{Extension, RequestExt, Router};
 use futures_util::{Stream, StreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
@@ -296,27 +296,35 @@ async fn question(State(app): State<App>, Id(id): Id) -> Response {
 
 /// The body is read as JSON whatever its Content-Type, so a page can post
 /// `text/plain` and skip the CORS preflight, and `curl -d` works as is.
+///
+/// A link that can send nothing now is refused first, its body dropped. Then
+/// the answer waits for its turn as it came: reading it as JSON and validating
+/// it both take many times its size.
 async fn add_answer(
     State(app): State<App>,
     Id(id): Id,
     Extension(provenance): Extension<AnswerProvenance>,
-    body: Result<Bytes, BytesRejection>,
+    request: Request,
 ) -> Response {
-    let body = match body {
+    if provenance == AnswerProvenance::QuestionKey {
+        let form = id.clone();
+        if let Err(e) = blocking(&app.serfa, move |s| s.check_link(&form, 0)).await {
+            return refuse_unread(request, e.into()).await;
+        }
+    }
+    let body = match Bytes::from_request(request, &app).await {
         Ok(b) => b,
         Err(e) => return body_error(e),
     };
-    let (answer, comment) = match answer_in(&body) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    match blocking(&app.serfa, move |s| {
-        s.add_answer_with_provenance(&id, answer, comment, provenance)
-    })
-    .await
-    {
+    let serfa = app.serfa.clone();
+    let added = app.validations.run(move || {
+        let (answer, comment) = answer_in(&body)?;
+        let added = serfa.add_answer_with_provenance(&id, answer, comment, provenance)?;
+        Ok(added)
+    });
+    match added.await {
         Ok(a) => json(StatusCode::CREATED, AnswerView::from(a)),
-        Err(e) => ApiError::from(e).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -340,17 +348,16 @@ async fn set_page(
     };
     let html = html.to_owned();
     let url = page_link(&base(&app, &headers), &app.token, &id);
-    match blocking(&app.serfa, move |s| {
+    let serfa = app.serfa.clone();
+    let set = app.analyses.run(move || {
         if !html.is_empty() && shows_nothing(&html) {
-            return Ok(false);
+            return Err(ApiError::new(Code::RequestInvalid, BLANK_PAGE));
         }
-        s.set_page(&id, &html).map(|()| true)
-    })
-    .await
-    {
-        Ok(true) => json(StatusCode::OK, serde_json::json!({ "url": url })),
-        Ok(false) => ApiError::new(Code::RequestInvalid, BLANK_PAGE).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
+        Ok(serfa.set_page(&id, &html)?)
+    });
+    match set.await {
+        Ok(()) => json(StatusCode::OK, serde_json::json!({ "url": url })),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -363,9 +370,10 @@ pub const BLANK_PAGE: &str = "page shows nothing: its body is empty once parsed;
 /// an incomplete token at the cutoff. The remainder is not parsed.
 ///
 /// The parser reads the page in chunks and stops at the first confirmed
-/// content. Past [`ANALYSIS_NODES`] or [`ANALYSIS_WORK`] without it, the
-/// page is let through: it could not be shown blank. The verdict depends on
-/// the page alone, unless the analysis runs into [`ANALYSIS_NET`].
+/// content. Past [`ANALYSIS_NODES`], [`ANALYSIS_ATTRIBUTES`] or
+/// [`ANALYSIS_WORK`] without it, the page is let through: it could not be
+/// shown blank. The verdict depends on the page alone, unless the analysis
+/// runs into [`ANALYSIS_NET`].
 pub fn shows_nothing(html: &str) -> bool {
     analyze(html, LIMITS).0
 }
@@ -394,10 +402,10 @@ fn analyze(html: &str, limits: Limits) -> (bool, usize, usize) {
 /// The document `html` builds, and whether it was read to the end. The
 /// parser reads `html` in chunks of [`ANALYSIS_CHUNK`]: after each, it
 /// stops early, with a partial document, past [`ANALYSIS_NODES`],
-/// [`ANALYSIS_WORK`] or [`ANALYSIS_NET`] (html5ever takes more than linear
-/// time on some pages), or when `stop` says so. `at_end`: `html` ends where
-/// the file does, so a token still open there is finished; otherwise it
-/// stays incomplete.
+/// [`ANALYSIS_ATTRIBUTES`], [`ANALYSIS_WORK`] or [`ANALYSIS_NET`] (html5ever
+/// takes more than linear time on some pages), or when `stop` says so.
+/// `at_end`: `html` ends where the file does, so a token still open there is
+/// finished; otherwise it stays incomplete.
 pub(crate) fn parse_bounded(
     html: &str,
     at_end: bool,
@@ -438,6 +446,7 @@ fn parse_within(
             // goes on, as in html5ever's own driver, until the piece is read.
             while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
             capped.charge(tag.read(piece, capped.emitted.take()));
+            capped.count_attributes();
             if capped.is_over() {
                 break;
             }
@@ -457,12 +466,15 @@ fn parse_within(
 
 type Handle = <scraper::HtmlTreeSink as html5ever::tree_builder::TreeSink>::Handle;
 
-/// html5ever's tree builder, which counts the nodes and the work of the
-/// tokens it takes, against its limits.
+/// html5ever's tree builder, which counts the nodes, their attributes and the
+/// work of the tokens it takes, against its limits.
 struct Capped {
     builder: html5ever::tree_builder::TreeBuilder<Handle, scraper::HtmlTreeSink>,
     /// The work counted so far.
     work: std::cell::Cell<usize>,
+    /// The attributes of the nodes built so far, and how many nodes that is.
+    attributes: std::cell::Cell<usize>,
+    counted: std::cell::Cell<usize>,
     limits: Limits,
     /// Whether a token came since the last look.
     emitted: std::cell::Cell<bool>,
@@ -476,6 +488,8 @@ impl Capped {
         Self {
             builder,
             work: Default::default(),
+            attributes: Default::default(),
+            counted: Default::default(),
             limits,
             // The start of the page: its first `<` can open a tag.
             emitted: true.into(),
@@ -490,8 +504,23 @@ impl Capped {
         self.work.set(self.work.get().saturating_add(work));
     }
 
+    /// Adds the attributes of the nodes built since the last look.
+    fn count_attributes(&self) {
+        let document = self.document();
+        let nodes = document.tree.nodes();
+        let new = nodes
+            .len()
+            .saturating_sub(self.counted.replace(nodes.len()));
+        let elements = nodes.rev().take(new).filter_map(|n| n.value().as_element());
+        let attributes = elements.map(|e| e.attrs.len()).sum();
+        self.attributes
+            .set(self.attributes.get().saturating_add(attributes));
+    }
+
     fn is_over(&self) -> bool {
-        self.document().tree.nodes().len() > self.limits.nodes || self.work.get() > self.limits.work
+        self.document().tree.nodes().len() > self.limits.nodes
+            || self.attributes.get() > self.limits.attributes
+            || self.work.get() > self.limits.work
     }
 }
 
@@ -680,12 +709,14 @@ impl OpenTag {
 #[derive(Clone, Copy)]
 struct Limits {
     nodes: usize,
+    attributes: usize,
     work: usize,
     net: std::time::Duration,
 }
 
 const LIMITS: Limits = Limits {
     nodes: ANALYSIS_NODES,
+    attributes: ANALYSIS_ATTRIBUTES,
     work: ANALYSIS_WORK,
     net: ANALYSIS_NET,
 };
@@ -719,6 +750,11 @@ const ANALYSIS_NET: std::time::Duration = std::time::Duration::from_secs(30);
 /// multiply them. A blank 1 MiB of comments and spaces builds about
 /// 260,000.
 const ANALYSIS_NODES: usize = 1 << 19;
+
+/// How many attributes these nodes may hold in all: four for each node that
+/// [`ANALYSIS_NODES`] allows, which leaves room to the large pages of `serfa
+/// publish`.
+const ANALYSIS_ATTRIBUTES: usize = 1 << 21;
 
 /// What the analysis parses between two looks at the document.
 const ANALYSIS_CHUNK: usize = 4 << 10;
@@ -1488,6 +1524,19 @@ fn own_origin(origin: &HeaderValue, host: &str) -> bool {
         .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
 }
 
+/// Refuses a request without keeping its body. It is still read, up to its
+/// bound, and dropped as it comes: a connection closed on a client that is
+/// sending can cost it the answer.
+async fn refuse_unread(request: Request, error: ApiError) -> Response {
+    let mut body = request.with_limited_body().into_body().into_data_stream();
+    while let Some(chunk) = body.next().await {
+        if chunk.is_err() {
+            return ([(header::CONNECTION, "close")], error).into_response();
+        }
+    }
+    error.into_response()
+}
+
 /// The body could not be read: too large, or cut off. Past the limit, the
 /// rest of the body stays unread: the connection closes after the answer, so
 /// the client does not send its next request down a socket serfa drops.
@@ -2015,6 +2064,24 @@ mod tests {
         let nodes = |nodes: usize| Limits { nodes, ..UNTIMED };
         assert!(analyze("<!---->", nodes(2)).0);
         assert!(!analyze("<!---->", nodes(1)).0);
+    }
+
+    /// The attributes of every node count, those of a copy too, and stop the
+    /// analysis past their cap.
+    #[test]
+    fn page_analysis_caps_the_attributes_it_holds() {
+        let at_most = |attributes: usize| Limits {
+            attributes,
+            ..UNTIMED
+        };
+        for (html, held) in [
+            ("<template><b c d>", 2),
+            ("<template><p><b c d></p>x", 4),
+            ("<template><p><b c d></p>x<!----><i e>", 5),
+        ] {
+            assert!(analyze(html, at_most(held)).0, "{html}");
+            assert!(!analyze(html, at_most(held - 1)).0, "{html}");
+        }
     }
 
     /// 1 MiB of ordinary markup in a `<template>`, with nothing in the body,

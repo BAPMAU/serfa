@@ -1,10 +1,13 @@
-# Serfa contract v9 — A stricter public address
+# Serfa contract v9 — A stricter public address, and work at once
 
 [Contract v8](contract-v8.md) still applies, and through it contracts v7, v6,
 v5, v4 and v3. V9 tightens the [public address](contract-v8.md#a-public-address):
 Serfa refuses what Tailscale Funnel brings from the Internet, and signs the
-public address it gives to the CLI. It adds one error code, `forbidden_funnel`.
+public address it gives to the CLI. It adds the error code `forbidden_funnel`.
 It also lets a service [keep that address](#where-the-address-comes-from).
+
+Last, it limits the answers and the pages Serfa [works on at once](#work-at-once),
+with the error code `server_busy`.
 
 ## What is refused
 
@@ -69,6 +72,38 @@ without a body, and leave no line in the log. They used to write
 `401 unauthorized`, which looked like somebody turned away. The route opens
 without a key, like `/` and `/proof`, and holds no data either.
 
+## Work at once
+
+To read an answer or to analyze a page takes many times its size in memory. So
+Serfa works on a few at a time, and the others wait for their turn, in the order
+they came.
+
+| Work | At once | Sent with |
+|---|---|---|
+| Read, validate and store an answer | 4 | A form's link, or the token |
+| Analyze and store a page: `PUT /forms/{id}/page`, `PUT /pages/{id}` | 2 | The token |
+
+A request that gets no turn within 10 seconds is refused with `503 server_busy`,
+and nothing of it is stored: send it again later. The CLI exits with `6`.
+
+- **Two limits, not one.** A page costs more than an answer, and only the account
+  sends pages: whoever holds a link cannot delay them.
+- **The token waits too.** It has no [limit of number, size or
+  rate](contract-v8.md#limits), but its answers take their turn like the others.
+- **The limits of a link come first.** A link that can send nothing now gets
+  `rate_limited` or `form_full` before Serfa reads its answer, which it drops as
+  it comes. So an answer that is also too large, or not JSON, gets that refusal,
+  not `413` or `400`. When its turn comes, an answer is checked again before it is
+  validated, with its size: others may have passed since.
+- **Leaving does not free the turn.** The work goes on after the client left, and
+  counts until it ends.
+- **Time.** How long one validation takes follows the schema of the form, which
+  the account wrote, within the bound on what a schema may cost. It gets no other
+  bound: a link cannot run more of them at once than the limit.
+- **One more bound on the analysis of a page.** It also stops at 2,097,152
+  attributes. As past its [other bounds](contract-v4.md#http-routes), the page is
+  accepted.
+
 ## Threat model
 
 | Surface | Protection | Test |
@@ -76,6 +111,9 @@ without a key, like `/` and `/proof`, and holds no data either.
 | Address opened to the Internet by Tailscale Funnel | Refused from its header, before the token and the keys. Not covered: Funnel in TCP mode, or Tailscale before 1.72. | `what_funnel_brings_is_refused` |
 | Two `Origin` in one write, one of them allowed | Refused: Serfa does not choose. No browser sends two. | `a_repeated_origin_is_refused` |
 | Public address changed on its way to the CLI | Signed with the token, for this challenge and this local address. If the address is removed, the links use loopback. | `the_proof_covers_the_public_address`, `an_unsigned_public_address_is_refused` |
+| Memory filled by many answers at once, which v8 did not cover | A few are read and validated at a time, whoever sends them. | `answers_sent_at_once_are_validated_a_few_at_a_time`, `a_busy_serfa_says_so`, `a_turn_lasts_as_long_as_the_work` |
+| Work asked by a link past its limits | Refused before the answer is read, and again before it is validated. | `a_link_too_fast_is_refused_before_its_answer_is_read`, `an_answer_past_a_limit_is_not_validated` |
+| Memory filled by the analysis of pages | A few at a time, and one more bound on each. | `a_busy_serfa_says_so`, `page_analysis_caps_the_attributes_it_holds` |
 | Key of one form used on another, at the public address | Refused, as on loopback. | `a_form_key_opens_no_other_form` |
 | Key of the inbox used on `/admin/*` or `/pages`, at the public address | Refused, as on loopback. | `the_inbox_key_opens_no_admin_route_and_no_page` |
 | Cookie of a form, and a page of another port of the same host, in a real browser | The cookie is `Secure`. The browser sends it to every port, and Serfa refuses the write. | `server/tests/browser/https.test.mjs` |
@@ -92,3 +130,6 @@ without a key, like `/` and `/proof`, and holds no data either.
 | `/favicon.ico` | `204` | `404`: still a refusal in the log. |
 | How a service gets the address | A command of Serfa, which writes a file beside the database | An environment variable: each service manager has its own file for it, and a mistake would show only in the log of a service that no longer starts. |
 | A file `serve` cannot use | `serve` stops | Starting without the address: links in `127.0.0.1`, without a word. |
+| Work past the limit | Wait 10 seconds, then refuse | Refuse at once: two people who answer together would see an error for nothing. Wait without end: a client would not know whether Serfa still works. |
+| Limits of answers and of pages | One each | One for both: whoever holds a link could keep the account from publishing. |
+| Code past the wait | `server_busy`, `503` | `rate_limited`: the one who waited did nothing too fast. `storage_unavailable`: it sends the reader to the log, where there is no cause to find. |

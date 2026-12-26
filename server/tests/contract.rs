@@ -5791,3 +5791,172 @@ async fn closing_many_forms_bounds_the_comment() {
     let grown = after.to_string().len() - before.to_string().len();
     assert!(grown < (2 << 20) + 200_000, "{grown}");
 }
+
+/// A validator that lets nothing out before it is told to: how many answers
+/// are in it, and how many were at most.
+#[derive(Clone, Default)]
+struct Held(std::sync::Arc<(std::sync::Mutex<HeldState>, std::sync::Condvar)>);
+
+#[derive(Default)]
+struct HeldState {
+    now: usize,
+    most: usize,
+    open: bool,
+}
+
+impl serfa_core::SchemaValidator for Held {
+    fn check_schema(&self, _: &serfa_core::Json) -> Result<(), Vec<serfa_core::SchemaError>> {
+        Ok(())
+    }
+    fn validate(
+        &self,
+        _: &serfa_core::Json,
+        _: &serfa_core::Json,
+    ) -> Result<Vec<serfa_core::SchemaError>, String> {
+        let (state, changed) = &*self.0;
+        let mut held = state.lock().unwrap();
+        held.now += 1;
+        held.most = held.most.max(held.now);
+        let bound = std::time::Duration::from_secs(30);
+        let (mut held, _) = changed
+            .wait_timeout_while(held, bound, |h| !h.open)
+            .unwrap();
+        held.now -= 1;
+        Ok(Vec::new())
+    }
+}
+
+/// serfa on the base at `db`, its answers validated by `validator`.
+async fn start_with(db: &Path, validator: Held) -> Server {
+    let app = serfa::App::open(db);
+    let store = app.store.clone().expect("a base serfa can serve");
+    let clock = SetClock(std::sync::Arc::new(std::sync::Mutex::new(
+        "2026-12-26T10:00:00Z",
+    )));
+    let serfa = serfa_core::Serfa::new(
+        Box::new(store),
+        Box::new(validator),
+        Box::new(clock),
+        Box::new(NoSignal),
+    );
+    let serfa = std::sync::Arc::new(serfa);
+    serve(serfa::App { serfa, ..app }).await
+}
+
+/// Contract v9: whoever sends them, answers are validated a few at a time.
+/// The others wait, and pass in their turn.
+#[tokio::test]
+async fn answers_sent_at_once_are_validated_a_few_at_a_time() {
+    use serfa::slots::MAX_VALIDATIONS;
+
+    let dir = tempfile::tempdir().unwrap();
+    let validator = Held::default();
+    let srv = start_with(&dir.path().join("serfa.db"), validator.clone()).await;
+    create(&srv, "q").await;
+    let sent = MAX_VALIDATIONS + 6;
+    let answers = futures_util::future::join_all((0..sent).map(|n| {
+        let srv = &srv;
+        async move {
+            let body = r#"{"answer":1}"#;
+            match n % 2 {
+                0 => srv.by_link("q", body).await.status(),
+                _ => srv.post("q", body).await,
+            }
+        }
+    }));
+    let mut answers = std::pin::pin!(answers);
+    let (state, changed) = &*validator.0;
+    // One more than the limit would come in this time.
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(1), &mut answers).await;
+    assert!(waited.is_err(), "validated before they were let out");
+    let most = state.lock().unwrap().most;
+    state.lock().unwrap().open = true;
+    changed.notify_all();
+    let bound = std::time::Duration::from_secs(20);
+    let statuses = tokio::time::timeout(bound, answers).await.expect("in time");
+    assert_eq!(statuses, vec![201; sent]);
+    assert_eq!(most, MAX_VALIDATIONS);
+}
+
+/// Takes the only turn of `slots` until the sender it returns is used.
+async fn take_turn(slots: &serfa::slots::Slots) -> std::sync::mpsc::Sender<()> {
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let (started, has_started) = tokio::sync::oneshot::channel();
+    let slots = slots.clone();
+    tokio::spawn(async move {
+        let work = move || {
+            started.send(()).unwrap();
+            let told = ended.recv_timeout(std::time::Duration::from_secs(30));
+            assert!(told.is_ok(), "nobody ended this turn");
+            Ok(())
+        };
+        slots.run(work).await.unwrap();
+    });
+    let bound = std::time::Duration::from_secs(30);
+    tokio::time::timeout(bound, has_started)
+        .await
+        .expect("in time")
+        .unwrap();
+    end
+}
+
+/// `503 server_busy` once the wait is over: the answers from a link and with
+/// the token, a form page and a standalone page. The turns of the ones are
+/// not those of the others.
+#[tokio::test]
+async fn a_busy_serfa_says_so() {
+    use serfa::slots::Slots;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = serfa::App::open(&dir.path().join("serfa.db"));
+    app.validations = Slots::new(1, std::time::Duration::ZERO);
+    app.analyses = Slots::new(1, std::time::Duration::ZERO);
+    let (validations, analyses) = (app.validations.clone(), app.analyses.clone());
+    let srv = serve(app).await;
+    create(&srv, "q").await;
+    let site = || publish(&srv, "site", page_tar(&[("index.html", b"<p>x")]));
+
+    let turn = take_turn(&validations).await;
+    let refused = srv.by_link("q", COMMENT).await;
+    assert_eq!(refused.status(), 503);
+    let error: Value = refused.json().await.unwrap();
+    assert_eq!(error["error"]["code"], "server_busy", "{error}");
+    assert_eq!(srv.post("q", COMMENT).await, 503);
+    assert_eq!(srv.put_page("q", "<p>x".into()).await, 200);
+    assert_eq!(site().await.status(), 200);
+    turn.send(()).unwrap();
+
+    let turn = take_turn(&analyses).await;
+    assert_eq!(srv.put_page("q", "<p>x".into()).await, 503);
+    assert_eq!(site().await.status(), 503);
+    let (_, form) = srv.get_json("/forms/q").await;
+    assert_eq!(form["answers"], json!([]), "a refused answer is not kept");
+    turn.send(()).unwrap();
+}
+
+/// A link past its rate is refused before its answer is read: neither its
+/// JSON nor its size counts. The token is not.
+#[tokio::test]
+async fn a_link_too_fast_is_refused_before_its_answer_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srv, _clock) = start_at(&dir.path().join("serfa.db"), "2026-12-26T10:00:00Z").await;
+    create(&srv, "q").await;
+    let oversized: &'static str = "x".repeat((1 << 20) + 1).leak();
+    assert_eq!(srv.by_link("q", "not json").await.status(), 400);
+    for n in 1..=30 {
+        assert_eq!(srv.by_link("q", COMMENT).await.status(), 201, "answer {n}");
+    }
+    // An answer the client is still sending when it is refused: read to its
+    // end, or the client would lose the refusal with the connection.
+    let large: &'static str = "x".repeat(1 << 20).leak();
+    for (body, times) in [("not json", 1), (large, 20), (oversized, 1)] {
+        for _ in 0..times {
+            let res = srv.by_link("q", body).await;
+            assert_eq!(res.status(), 429, "{body:.10}");
+            assert_eq!(res.headers()["retry-after"], "60");
+            assert_eq!(res.headers().contains_key("connection"), body == oversized);
+        }
+    }
+    assert_eq!(srv.post("q", "not json").await, 400);
+    assert_eq!(srv.post("q", oversized).await, 413);
+}

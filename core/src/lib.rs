@@ -410,6 +410,9 @@ pub trait Store: Send + Sync {
     /// taken, [`Error::UnknownQuestion`] for a linked question that does
     /// not exist, and [`Error::Closed`] for one to supersede that is closed.
     fn insert_question(&self, question: &Question, links: &Links, closure: &Closure) -> Result<()>;
+    /// What the question `id` keeps from its link, for an answer sent `at`;
+    /// nothing when it is unknown.
+    fn link_use(&self, id: &str, at: &Timestamp) -> Result<LinkUse>;
     /// Fails with [`Error::NotFound`] when the question is unknown. An answer
     /// from the link ([`AnswerProvenance::QuestionKey`]) must first pass
     /// [`LinkUse::admit`], in one step with the write: answers sent at once
@@ -598,6 +601,14 @@ impl Serfa {
         self.add_answer_with_provenance(id, answer, comment, AnswerProvenance::Unknown)
     }
 
+    /// Whether the link of `id` may send `bytes` more now, before an answer
+    /// costs anything: 0 when it is not read yet. The write checks again, for
+    /// the answers sent meanwhile.
+    pub fn check_link(&self, id: &str, bytes: usize) -> Result<()> {
+        let used = self.store.link_use(id, &self.clock.now())?;
+        used.admit(bytes as u64)
+    }
+
     /// Flag mode: an answer that violates the schema is kept, with
     /// `valid = false` and its errors.
     pub fn add_answer_with_provenance(
@@ -607,6 +618,10 @@ impl Serfa {
         comment: String,
         provenance: AnswerProvenance,
     ) -> Result<Answer> {
+        if provenance == AnswerProvenance::QuestionKey {
+            let value = answer.as_ref().map_or(0, |a| a.0.len());
+            self.check_link(id, value.saturating_add(comment.len()))?;
+        }
         let question = self.get(id)?;
         if answer.is_none() && comment.is_empty() {
             return Err(Error::EmptyAnswer);
@@ -794,6 +809,8 @@ mod tests {
         follows: Vec<(String, String)>,
         /// (question, the one it supersedes)
         supersedes: Vec<(String, String)>,
+        /// What every question keeps from its link; nothing when absent.
+        link_use: Option<LinkUse>,
     }
 
     impl Mem {
@@ -876,6 +893,13 @@ mod tests {
                 m.follows.push((q.id.clone(), id.clone()));
             }
             Ok(())
+        }
+        fn link_use(&self, _: &str, _: &Timestamp) -> Result<LinkUse> {
+            Ok(self.0.lock().unwrap().link_use.unwrap_or(LinkUse {
+                answers: 0,
+                bytes: 0,
+                burst_age_ms: None,
+            }))
         }
         fn append_answer(&self, id: &str, a: &Answer) -> Result<()> {
             let mut m = self.0.lock().unwrap();
@@ -1158,6 +1182,60 @@ mod tests {
         assert_eq!(answers[0].comment, "first");
         assert!(answers.iter().all(|a| a.valid));
         assert_eq!(*signals.0.lock().unwrap(), ["q1", "q1", "q1"]);
+    }
+
+    /// Counts what it validates.
+    struct Counting(Arc<Mutex<usize>>);
+
+    impl SchemaValidator for Counting {
+        fn check_schema(&self, schema: &Json) -> std::result::Result<(), Vec<SchemaError>> {
+            TypeValidator.check_schema(schema)
+        }
+        fn validate(
+            &self,
+            schema: &Json,
+            instance: &Json,
+        ) -> std::result::Result<Vec<SchemaError>, String> {
+            *self.0.lock().unwrap() += 1;
+            TypeValidator.validate(schema, instance)
+        }
+    }
+
+    /// An answer its link cannot send is refused without the cost of its
+    /// validation. The token passes.
+    #[test]
+    fn an_answer_past_a_limit_is_not_validated() {
+        for (bytes, burst_age_ms, refused) in [
+            (0, Some(0), Some(Error::TooFast { retry_after: 60 })),
+            // The answer takes 6 bytes, its comment 2.
+            (MAX_LINK_BYTES - 8, None, None),
+            (MAX_LINK_BYTES - 7, None, Some(Error::TooManyBytes)),
+        ] {
+            let link_use = Some(LinkUse {
+                answers: 30,
+                bytes,
+                burst_age_ms,
+            });
+            let store = MemStore(Mutex::new(Mem {
+                link_use,
+                ..Mem::default()
+            }));
+            let validated = Arc::new(Mutex::new(0));
+            let s = Serfa::new(
+                Box::new(store),
+                Box::new(Counting(validated.clone())),
+                Box::new(FixedClock),
+                Box::new(Signals::default()),
+            );
+            s.create_question("q", json(r#""string""#)).unwrap();
+            let send = |from| {
+                s.add_answer_with_provenance("q", Some(json(r#""blue""#)), "ok".into(), from)
+            };
+            let sent = send(AnswerProvenance::QuestionKey);
+            assert_eq!(sent.err(), refused, "{bytes}");
+            assert_eq!(*validated.lock().unwrap(), usize::from(refused.is_none()));
+            assert!(send(AnswerProvenance::AccountToken).is_ok());
+        }
     }
 
     #[test]

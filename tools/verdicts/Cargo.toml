@@ -1,4 +1,4 @@
-# The verdicts bench (CONTRIBUTING.md, « Monter jsonschema »): serfa's
+# The verdicts bench (CONTRIBUTING.md, “Upgrade jsonschema”): serfa's
 # adapter, server/src/schema.rs, built twice, against the jsonschema of old/
 # and that of new/, and every case of the JSON-Schema-Test-Suite and of
 # cases/ whose verdict changes. Its own workspace: serfa's CI only checks

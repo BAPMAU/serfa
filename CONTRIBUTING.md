@@ -183,8 +183,9 @@ It builds `origin/main` and `HEAD`, sends each request to a disposable server
 of each build, and prints a table for the pull request: bytes sent and
 returned, bytes added to the database and to the log, peak memory of the
 server, and duration. The top of the script describes the request file,
-including how to answer with the key of a form. The probe measures HTTP
-requests only. It does not measure what a CLI command prints.
+including how to answer with the key of a form and how to send a request many
+times at once. The probe measures HTTP requests only. It does not measure what a
+CLI command prints.
 
 ## Upgrade jsonschema
 

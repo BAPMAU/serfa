@@ -182,14 +182,31 @@ class Probe(unittest.TestCase):
         self.assertEqual((small["base"], small["log"]), (0, 0))
         self.assertEqual(self.notes().count("serve"), 4)
 
+    def test_requests_sent_at_once_meet(self):
+        """The fake answers the first only once the third is there."""
+        binary = self.fake(SERVE.replace("server = http.server.HTTPServer", TOGETHER))
+        [row] = probe.measure(binary, [{"name": "three", "path": "/meet", "at_once": 3}])
+        self.assertEqual(row["status"], "200 × 2, 401 × 1")
+        self.assertEqual(self.notes().count("/meet"), 3)
+        alone = probe.measure(self.fake(), [{"name": "one", "path": "/meet"}])[0]
+        self.assertEqual(row["sent"], 3 * alone["sent"])
+        self.assertGreater(row["returned"], 2 * alone["returned"])
+
     def test_a_server_that_takes_too_much_is_killed(self):
-        requests = [{"name": "hungry", "path": "/hungry"}, {"name": "next", "path": "/"}]
-        with mock.patch.object(probe, "MAX_MEMORY", 200 << 20):
-            hungry, after = probe.measure(self.fake(), requests)
-        self.assertEqual(hungry["status"], "killed past 200 MiB")
-        self.assertLess(hungry["seconds"], 5)
-        self.assertGreater(hungry["peak"], 200 << 20)
-        self.assertEqual(after["status"], 200)
+        for at_once in [1, 2]:
+            requests = [
+                {"name": "hungry", "path": "/hungry", "at_once": at_once},
+                {"name": "next", "path": "/"},
+            ]
+            with (
+                self.subTest(at_once=at_once),
+                mock.patch.object(probe, "MAX_MEMORY", 200 << 20),
+            ):
+                hungry, after = probe.measure(self.fake(), requests)
+                self.assertEqual(hungry["status"], "killed past 200 MiB")
+                self.assertLess(hungry["seconds"], 5)
+                self.assertGreater(hungry["peak"], 200 << 20)
+                self.assertEqual(after["status"], 200)
 
     def test_a_preparation_that_fails_stops_the_probe(self):
         requests = [{"path": "/prepare", "token": False}, {"name": "x", "path": "/"}]
@@ -260,6 +277,25 @@ class Probe(unittest.TestCase):
         self.assertEqual((before.read_text(), after.read_text()), ("one", "two"))
         self.assertEqual(source.read_text(), "edited\n")
 
+
+# Three requests for /meet wait for each other; the last one is refused.
+TOGETHER = """
+import threading
+meeting = threading.Barrier(3)
+class Together(Handler):
+    def do_GET(self):
+        if self.path != "/meet":
+            return super().do_GET()
+        note("/meet")
+        try:
+            last = meeting.wait(5) == 2
+        except threading.BrokenBarrierError:
+            last = True
+        self.send_response(401 if last else 200)
+        self.send_header("Connection", "close")
+        self.end_headers()
+Handler = Together
+server = http.server.ThreadingHTTPServer"""
 
 # The token file comes half a second after the port answers.
 LATE_TOKEN = """

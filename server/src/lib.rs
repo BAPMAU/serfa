@@ -26,6 +26,7 @@ pub mod log;
 mod pages;
 pub mod public;
 pub mod schema;
+pub mod slots;
 pub mod sqlite;
 pub mod token;
 
@@ -75,6 +76,10 @@ pub struct App {
     /// Cancelled when serfa stops: the `events` streams end, so the
     /// graceful shutdown does not wait for them forever.
     pub stopping: tokio_util::sync::CancellationToken,
+    /// The turns of the answers, to read, validate and store.
+    pub validations: slots::Slots,
+    /// The turns of the pages, to analyze and store.
+    pub analyses: slots::Slots,
 }
 
 impl App {
@@ -124,6 +129,8 @@ impl App {
             restores: Default::default(),
             degraded,
             stopping: tokio_util::sync::CancellationToken::new(),
+            validations: slots::Slots::new(slots::MAX_VALIDATIONS, slots::MAX_WAIT),
+            analyses: slots::Slots::new(slots::MAX_ANALYSES, slots::MAX_WAIT),
         }
     }
 
@@ -190,6 +197,9 @@ struct Unavailable(serfa_core::Error);
 
 impl serfa_core::Store for Unavailable {
     fn insert_question(&self, _: &Question, _: &Links, _: &Closure) -> serfa_core::Result<()> {
+        Err(self.0.clone())
+    }
+    fn link_use(&self, _: &str, _: &Timestamp) -> serfa_core::Result<serfa_core::LinkUse> {
         Err(self.0.clone())
     }
     fn append_answer(&self, _: &str, _: &Answer) -> serfa_core::Result<()> {

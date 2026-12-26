@@ -1,5 +1,5 @@
 #!/bin/sh
-# The verdicts bench (CONTRIBUTING.md, « Monter jsonschema »). Fetches the
+# The verdicts bench (CONTRIBUTING.md, “Upgrade jsonschema”). Fetches the
 # JSON-Schema-Test-Suite once, at the commit below, then compares the
 # verdicts of old/ and new/ on it and on cases/.
 set -eu

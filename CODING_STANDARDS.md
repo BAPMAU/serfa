@@ -21,7 +21,7 @@ checks. Use this document for decisions that require reviewer judgment.
   streams awaited outside `tokio::time::timeout`, Tokio channels, and
   `std::io::Read` on a pipe or a socket.
 - **Checks before merging.** Run the [CI commands](CONTRIBUTING.md) and
-  verify `test`, `rust`, `macos`, `cargo-audit`, and `npm-audit`.
+  verify `test`, `rust`, `macos`, `links`, `cargo-audit`, and `npm-audit`.
 - **Observable behavior.** [Contract v9](docs/contract-v9.md) links to
   earlier contracts. See also the [CLI reference](docs/cli.md) and
   [error contract](docs/errors.md). Update these documents when a
