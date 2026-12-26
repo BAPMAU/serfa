@@ -150,10 +150,14 @@ async fn list_and_show() {
     assert!(lines[1].starts_with("logo ") && lines[1].ends_with("  Logo color"));
     assert!(lines[1].contains("   2  "), "{}", lines[1]);
     assert!(lines[2].starts_with("older "));
+    // Which serfa, apart from the list: all of the standard error.
+    assert_eq!(stderr(&o), format!("serfa on {} (from --addr)\n", srv.addr));
+    assert!(!stdout(&o).contains(&srv.token), "{}", stdout(&o));
 
     // --json: the contract's objects, nothing around them.
     let o = srv.cli(&["--json", "list"]).await;
     assert_eq!(exit(&o), 0);
+    assert_eq!(stderr(&o), "");
     let list: Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(list[0]["id"], "logo");
     assert_eq!(list[0]["answers"].as_array().unwrap().len(), 2);

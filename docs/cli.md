@@ -99,6 +99,8 @@ serfa --help | --version
 - Long options use `--long` and can appear before or after a command.
   The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
   for formulas and plists that predate the CLI.
+- A command refuses an option it does not take, with exit code `2`, before it
+  does anything. `serfa serve --comment x` does not start the server.
 - The last value wins if an option is repeated. A caller can override
   `--addr` from an alias.
 - `--` ends option parsing. `serfa show -- -x` reads the ID `-x`.
@@ -148,7 +150,16 @@ cli-input-20261104-1010    0        2026-11-04 10:10  Enter an answer
 Dates are in local time. The server returns all forms in a single
 response.
 
-With `--json`, returns an array of form objects including answers.
+After the list, one line on standard error says which Serfa gave it, and
+where the address comes from: `from --addr`, `from SERFA_ADDR`, or
+`the default address`.
+
+```text
+serfa on 127.0.0.1:7777 (the default address)
+```
+
+With `--json`, returns an array of form objects including answers, and
+leaves standard error empty.
 
 ### `show <id>`
 
@@ -496,7 +507,7 @@ public address: https://box.example.ts.net, once serfa restarts (brew services r
 - **The same rule as `--public-url`.** Any other form gives exit code `2`, says
   what to write, and leaves the address kept as it was.
 - **Where.** In the file `public-url`, mode 0600, beside the database of
-  `--data`. Serfa need not run: the command contacts no server, and ignores
+  `--data`. Serfa need not run: the command contacts no server, so it refuses
   `--addr`. `dump` does not copy the file.
 - **When.** `serve` reads it when it starts, never after. `--public-url` wins,
   and the file is then not read. The log says which one gave the address:
