@@ -6,8 +6,11 @@ Serfa refuses what Tailscale Funnel brings from the Internet, and signs the
 public address it gives to the CLI. It adds the error code `forbidden_funnel`.
 It also lets a service [keep that address](#where-the-address-comes-from).
 
-Last, it limits the answers and the pages Serfa [works on at once](#work-at-once),
+It limits the answers and the pages Serfa [works on at once](#work-at-once),
 with the error code `server_busy`.
+
+Last, the [command line](#the-command-line) refuses the options it used to
+ignore, and `serfa list` says which Serfa it read.
 
 ## What is refused
 
@@ -111,6 +114,18 @@ does not answer.
   attributes. As past its [other bounds](contract-v4.md#http-routes), the page is
   accepted.
 
+## The command line
+
+| Command | 0.2.0 | v9 |
+|---|---|---|
+| `serfa` or `serfa serve`, with an option of another command, such as `--comment` | Starts, and ignores the option | Exit code `2`, `usage`, before it listens or creates a file |
+| `serfa public-url --addr ADDR` | No such command | Exit code `2`, `usage`: the command contacts no server |
+| `serfa list` | Prints the list | Prints the same list, then one line on standard error: the address, and [where it comes from](cli.md#list) |
+
+The other commands refused such options already. `serfa list --json` does not
+change. A service whose command line holds an option that `serve` ignored stops
+at its next start, and its log names the option: remove it.
+
 ## Threat model
 
 | Surface | Protection | Test |
@@ -140,3 +155,6 @@ does not answer.
 | Work past the limit | Wait 10 seconds, then refuse | Refuse at once: two people who answer together would see an error for nothing. Wait without end: a client would not know whether Serfa still works. |
 | Limits of answers and of pages | One each | One for both: whoever holds a link could keep the account from publishing. |
 | Code past the wait | `server_busy`, `503` | `rate_limited`: the one who waited did nothing too fast. `storage_unavailable`: it sends the reader to the log, where there is no cause to find. |
+| An option that a command does not take | Refused | Ignored: the person believes it took effect. |
+| `serfa public-url --addr` | Refused | Taking effect: the command writes a file and contacts no server, so there is nothing to aim at. |
+| Where `serfa list` says the address | Standard error, after the list | Standard output: a script that reads the list would get one more line. |

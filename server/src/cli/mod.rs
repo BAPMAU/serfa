@@ -44,7 +44,8 @@ serfa alone, or serfa serve, runs the server. The other commands talk to the
 serfa that runs: --addr ADDR (or SERFA_ADDR, default 127.0.0.1:7777) and
 --data PATH (default ~/.serfa/serfa.db, whose token file they read).
 --public-url https://HOST[:PORT] is where an HTTPS proxy publishes serfa;
-serfa public-url keeps it beside the database, for each start without the option.";
+serfa public-url keeps it beside the database, for each start without the option.
+A command refuses an option it does not take: public-url takes no --addr.";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -64,6 +65,8 @@ pub enum Invocation {
 pub struct Command {
     pub name: Name,
     pub addr: String,
+    /// Where `addr` comes from, as `list` says it.
+    pub addr_source: &'static str,
     pub data: PathBuf,
     pub json: bool,
 }
@@ -136,6 +139,18 @@ const COMMAND_OPTIONS: [&str; 10] = [
     "superseded-by",
     "public-url",
 ];
+
+/// What `command` did not read of its arguments, which refuses it: a word,
+/// or an option of another command.
+fn leftover(
+    mut words: impl Iterator<Item = String>,
+    own: &std::collections::BTreeMap<&str, String>,
+    command: &str,
+) -> Option<String> {
+    let word = words.next().map(|w| format!("unexpected argument {w}"));
+    let option = || own.keys().next();
+    word.or_else(|| option().map(|o| format!("--{o} does not go with {command}")))
+}
 
 /// `a,b`: question ids, which never hold a comma.
 fn id_list(list: Option<String>) -> Vec<String> {
@@ -274,8 +289,8 @@ pub fn parse(
             let public = public
                 .transpose()
                 .map_err(|why| Failure::argument(format!("--public-url: {why}")))?;
-            return match words.next() {
-                Some(extra) => usage(format!("unexpected argument {extra}")),
+            return match leftover(words, &own, "serve") {
+                Some(why) => usage(why),
                 None => Ok(Invocation::Serve {
                     addr,
                     data: data()?,
@@ -413,19 +428,22 @@ pub fn parse(
         }
         Some(other) => return usage(format!("unknown command {other}")),
     };
-    if let Some(extra) = words.next() {
-        return usage(format!("unexpected argument {extra}"));
+    if let Some(why) = leftover(words, &own, &command.unwrap_or_default()) {
+        return usage(why);
     }
-    if let Some(option) = own.keys().next() {
-        let command = command.unwrap_or_default();
-        return usage(format!("--{option} does not go with {command}"));
+    // It contacts no server.
+    if addr.is_some() && matches!(name, Name::PublicUrl(_)) {
+        return usage("--addr does not go with public-url".into());
     }
-    let addr = addr
-        .or(env_addr.filter(|a| !a.is_empty()))
-        .unwrap_or_else(|| DEFAULT_ADDR.into());
+    let (addr, addr_source) = match (addr, env_addr.filter(|a| !a.is_empty())) {
+        (Some(addr), _) => (addr, "from --addr"),
+        (None, Some(addr)) => (addr, "from SERFA_ADDR"),
+        (None, None) => (DEFAULT_ADDR.into(), "the default address"),
+    };
     Ok(Invocation::Command(Command {
         name,
         addr,
+        addr_source,
         data: data()?,
         json,
     }))
@@ -439,6 +457,11 @@ impl Command {
             Ok(()) => 0,
             Err(f) => f.json(json).report(),
         }
+    }
+
+    /// The serfa the command talks to, and why that one: never the token.
+    fn target(&self) -> String {
+        format!("serfa on {} ({})", self.addr, self.addr_source)
     }
 
     async fn execute(self) -> Result<(), Failure> {
@@ -479,7 +502,8 @@ impl Command {
                 out(&text::list(
                     &client::parse_body::<Vec<text::Question>>(&body)?,
                     &tz,
-                ))
+                ))?;
+                writeln!(std::io::stderr().lock(), "{}", self.target()).map_err(Failure::output)
             }
             Name::Show(id) => {
                 let body = client.get(&client::question_path(&id, "")).await?;
@@ -913,9 +937,14 @@ mod tests {
     }
 
     fn command(name: Name, addr: &str, data: &str, json: bool) -> Invocation {
+        let addr_source = match addr {
+            DEFAULT_ADDR => "the default address",
+            _ => "from --addr",
+        };
         Invocation::Command(Command {
             name,
             addr: addr.into(),
+            addr_source,
             data: data.into(),
             json,
         })
@@ -993,19 +1022,95 @@ mod tests {
 
     #[test]
     fn the_address_comes_from_the_option_then_the_environment() {
-        let data = "/home/me/.serfa/serfa.db";
-        assert_eq!(
-            parse("list", None),
-            Ok(command(Name::List, "127.0.0.1:7777", data, false))
-        );
-        assert_eq!(
-            parse("list", Some("[::1]:8")),
-            Ok(command(Name::List, "[::1]:8", data, false))
-        );
-        assert_eq!(
-            parse("list --addr localhost:9", Some("[::1]:8")),
-            Ok(command(Name::List, "localhost:9", data, false))
-        );
+        for (args, env, target) in [
+            (
+                "list",
+                None,
+                "serfa on 127.0.0.1:7777 (the default address)",
+            ),
+            (
+                "list",
+                Some(""),
+                "serfa on 127.0.0.1:7777 (the default address)",
+            ),
+            (
+                "list",
+                Some("[::1]:8"),
+                "serfa on [::1]:8 (from SERFA_ADDR)",
+            ),
+            (
+                "list --addr localhost:9",
+                Some("[::1]:8"),
+                "serfa on localhost:9 (from --addr)",
+            ),
+        ] {
+            let Ok(Invocation::Command(list)) = parse(args, env) else {
+                panic!("{args} {env:?}");
+            };
+            assert_eq!(list.target(), target);
+        }
+    }
+
+    /// What each command takes, and nothing else: an option it would ignore
+    /// is refused. Only parsed: a `serve` that took one would start.
+    #[test]
+    fn each_command_refuses_the_options_it_does_not_take() {
+        for (line, own) in [
+            ("", &["public-url"][..]),
+            ("serve", &["public-url"]),
+            ("list", &[]),
+            ("show q", &[]),
+            ("answer q 1", &["comment"]),
+            (
+                "ask q --schema s",
+                &["schema", "page", "supersedes", "follows"],
+            ),
+            ("upload q p", &[]),
+            ("close q", &["superseded-by", "comment"]),
+            ("reopen q", &[]),
+            ("link q --follows a", &["follows"]),
+            (
+                "watch q --cycle 1 --json",
+                &["after", "cycle", "interval-seconds"],
+            ),
+            ("publish r p", &[]),
+            ("pages", &[]),
+            ("unpublish r", &[]),
+            ("dashboard", &[]),
+            ("public-url off", &[]),
+            ("dump f", &[]),
+            ("restore f", &[]),
+        ] {
+            let takes = |option: &str| parse(&format!("{line} {option}"), None).map(|_| ());
+            for option in COMMAND_OPTIONS {
+                let value = match option {
+                    "public-url" => "https://box.example",
+                    "interval-seconds" => "60",
+                    _ => "1",
+                };
+                let expected = if own.contains(&option) {
+                    Ok(())
+                } else {
+                    Err(2)
+                };
+                let given = format!("--{option} {value}");
+                assert_eq!(takes(&given), expected, "{line} {given}");
+            }
+            assert_eq!(takes("--data /x.db"), Ok(()), "{line}");
+            // It contacts no server.
+            let addr = if line == "public-url off" {
+                Err(2)
+            } else {
+                Ok(())
+            };
+            assert_eq!(takes("--addr 127.0.0.1:8"), addr, "{line}");
+            let json = if ["", "serve", "dashboard"].contains(&line) {
+                Err(2)
+            } else {
+                Ok(())
+            };
+            assert_eq!(takes("--json"), json, "{line}");
+        }
     }
 
     #[test]
