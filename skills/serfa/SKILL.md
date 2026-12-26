@@ -72,7 +72,9 @@ or claim the host will necessarily accept it. See
    - exit `2`: this `serfa` predates its commands, or the address is not loopback. For an old `serfa`, tell the user to update it.
    - no `serfa` command, even at the path of the table above: serfa is not installed for this account. Tell the user; no step works without it.
    - exit `7`: the server refuses this token or origin, or did not prove it holds the token. Tell the user what the message says: the token file beside serfa's database is missing or belongs to another account, serfa runs with another base (`--data`), or another program holds the port while serfa is stopped. Not a stopped server.
-   - exit `6`: no connection. From an agent sandbox, that may be the sandbox, not serfa: if your permissions allow it, run the same check with network access; never work around a refused permission. Only a check with network access that still gets no connection means serfa is stopped: tell the user to start it. Without such a check, say what you saw ("serfa did not answer from this environment") and do not claim it is stopped.
+   - exit `6`, here or in a later step: the error starts with a code.
+     - `server_busy`, `storage_unavailable` or `rate_limited`: serfa runs and cannot take this now. Never say that it is stopped, nor have it restarted. Wait as long as the message says, a minute if it gives no time, then run the command it names, or the same one again. If it still refuses after a few tries, tell the user what the message says.
+     - `server_unreachable`: no connection. From an agent sandbox, that may be the sandbox, not serfa: if your permissions allow it, run the same check with network access; never work around a refused permission. Only a check with network access that still gets no connection means serfa is stopped: tell the user to start it. Without such a check, say what you saw ("serfa did not answer from this environment") and do not claim it is stopped.
 
    **Without serfa**, once it is shown unavailable and the user does not start it, ask the question in the chat: never because a sandbox blocked a check. Never serve a page yourself instead: every account of the machine reaches a server on loopback and would read the page.
 
@@ -140,7 +142,7 @@ or claim the host will necessarily accept it. See
    - **Answer** (`valid`, exit `0`). Follow step 6. If it has you watch this form again, count all answers read, including invalid ones, and keep C.
    - **Silence** (`watch: "waiting"`). If still pending, and unless a subagent has reached its last cycle, silently re-arm with the same ID, `after` and interval, using `next_cycle` as C. An answer sent in the gap will replay. Do not ask again.
    - **End** (`watch: "expired"`). Check the form once more, then stop monitoring. Leave an open form available for a later turn. Silence grants no permission.
-   - **Failure or interruption**. Check the ID on exit `3`. On `6` (connection, stream or closure check) or `7` (authorization or server proof), repeat step 1. Restore also ends streams. Read the form again before choosing a cursor. A failed or interrupted watch does not advance C.
+   - **Failure or interruption**. Check the ID on exit `3`. On `server_unreachable` (exit `6`: connection, stream or closure check) or exit `7` (authorization or server proof), repeat step 1. On another code of exit `6`, serfa runs: wait as step 1 says, then watch again. Restore also ends streams. Read the form again before choosing a cursor. A failed or interrupted watch does not advance C.
 
    If `serfa --help` lacks `--cycle`, use `serfa watch <id> --after <N> --json`: it waits without a limit, so the timeout of your tool ends each wait, for 12 hours in all.
 

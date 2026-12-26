@@ -36,10 +36,10 @@ messages, and the underlying cause stay in the log under that ID.
   each detail as `path: message`. For an internal error, they also show
   the `request_id`.
 - **CLI.** The [CLI](cli.md#errors-and-exit-codes) uses the exit code from
-  the table and writes the message to standard error. With `--json`, it
-  writes the complete error object. The four CLI-only codes are local
-  to the CLI. `serfa watch` exits with `8` when its form closes
-  ([contract v5](contract-v5.md#serfa-watch)): not an error, so nothing
+  the table and writes the message to standard error, after the `code` when
+  it exits with `6`. With `--json`, it writes the complete error object. The
+  four CLI-only codes are local to the CLI. `serfa watch` exits with `8` when
+  its form closes ([contract v5](contract-v5.md#serfa-watch)): not an error, so nothing
   goes to standard error.
 
 ## Error codes

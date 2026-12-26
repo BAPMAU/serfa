@@ -5960,3 +5960,20 @@ async fn a_link_too_fast_is_refused_before_its_answer_is_read() {
     assert_eq!(srv.post("q", "not json").await, 400);
     assert_eq!(srv.post("q", oversized).await, 413);
 }
+
+/// The link of a full form too: whatever it sends, it learns that the form is
+/// full, not what is wrong with the answer.
+#[tokio::test]
+async fn a_full_link_is_refused_before_its_answer_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("serfa.db");
+    let srv = start(&db).await;
+    create(&srv, "q").await;
+    let oversized: &'static str = "x".repeat((1 << 20) + 1).leak();
+    assert_eq!(srv.by_link("q", "not json").await.status(), 400);
+    fill(&db, "q", 1000);
+    for body in ["not json", "{}", oversized] {
+        is_full(srv.by_link("q", body).await).await;
+    }
+    assert_eq!(srv.post("q", "not json").await, 400);
+}

@@ -32,7 +32,7 @@ flowchart LR
   results, and answer provenance for all clients.
 
 The CLI requires a running server. Otherwise, it exits with `6` and the
-message `serfa does not answer on 127.0.0.1:7777: start it with brew services start serfa`.
+message `server_unreachable: serfa does not answer on 127.0.0.1:7777: start it with brew services start serfa`.
 On Linux, the messages name the
 [systemd user unit](https://github.com/BAPMAU/serfa/blob/main/docs/linux.md) instead:
 `systemctl --user start serfa` and `systemctl --user restart serfa`.
@@ -655,7 +655,9 @@ space equal to the current database size during transfer.
   A local error such as invalid usage, an unreachable server, or
   a token rejected before a request has no `request_id`. Text mode
   prints `serfa: <message>` and then any `details`. It includes a
-  `request_id` only for `internal` errors.
+  `request_id` only for `internal` errors. With exit code `6`, it prints
+  `serfa: <code>: <message>`: only the code tells a server that does not
+  answer from one that asks to retry later.
 
 ### Untrusted content (#17)
 
@@ -706,7 +708,7 @@ the mapping to HTTP and CLI. This table groups it by exit code.
 | `3` | Form or page not found | `form_not_found`, `page_not_found` |
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, comment too long for the number of forms to close, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large`, `closure_too_large` |
 | `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open`, `form_full` |
-| `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited`, `server_busy` |
+| `6` | Server unreachable, or running and temporarily unavailable: the `code` says which. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited`, `server_busy` |
 | `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `forbidden_funnel`, `server_unverified` (CLI only) |
 | `8` | `watch` only: the form closed, its closure printed last. Not an error. | |
 | `130` | Interrupted with `Ctrl-C`, or interrupted dump | `interrupted` (CLI only) |

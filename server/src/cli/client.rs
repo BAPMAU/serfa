@@ -570,7 +570,12 @@ impl Failure {
             // message cannot forge a `serfa: …` line.
             let e = self.error.get("error").unwrap_or(&Value::Null);
             let shown = |v: &Value| super::text::visible(v.as_str().unwrap_or_default(), false);
-            let mut text = format!("serfa: {}", shown(&e["message"]));
+            let mut text = "serfa: ".to_owned();
+            // A stopped serfa and a refusal to retry later both exit with 6.
+            if self.exit == 6 {
+                text.push_str(&format!("{}: ", shown(&e["code"])));
+            }
+            text.push_str(&shown(&e["message"]));
             // It names the cause in serfa's log: only an internal error has one.
             if let Some(id) = e["request_id"].as_str().filter(|_| e["code"] == "internal") {
                 text.push_str(&format!(" (request {})", super::text::visible(id, false)));
