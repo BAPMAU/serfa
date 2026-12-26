@@ -16,7 +16,7 @@ The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in this project.
 
 Install Git, [rustup](https://rustup.rs/), a C compiler for bundled SQLite
 (`build-essential` on Ubuntu or the Xcode Command Line Tools on macOS),
-Node.js with npm, Python 3.9 or later, and Google Chrome. The pinned Rust
+Node.js with npm, Python 3.9 or later, OpenSSL, and Google Chrome. The pinned Rust
 version and its `rustfmt` and `clippy` components are in
 [`rust-toolchain.toml`](rust-toolchain.toml). Rustup installs them on the
 first `cargo` command. The Node.js version is in
@@ -33,7 +33,9 @@ node --version
 
 In [CI](.github/workflows/ci.yml), the `test` job runs these commands
 from the repository root. The form tests use Playwright's `chrome`
-channel in headless mode and simulate the page requests. Install
+channel in headless mode and simulate the page requests. One test,
+`https.test.mjs`, builds Serfa with `cargo` and opens it behind an HTTPS proxy,
+with a certificate that `openssl` makes for the run. Install
 Google Chrome in its standard location. `npm ci` installs the
 locked `playwright-core` version. Node.js tests the dashboard directly.
 The Python tests cover the [worst-case probe](#measure-a-worst-case) on
@@ -70,12 +72,16 @@ cargo test --locked
 
 The `links` job checks the relative links and the anchors of every tracked
 Markdown file with [lychee](https://github.com/lycheeverse/lychee). It
-requests no external link. Run it on Linux or in CI to catch a file name in
-the wrong case, which macOS accepts.
+requests no external link. Its last command checks the links to a version of
+this repository, such as those of the release notes, against the tag of that
+version, or against your files while the version in `Cargo.toml` has no tag.
+Run them on Linux or in CI to catch a file name in the wrong case, which macOS
+accepts.
 
 ```sh
 cargo install --locked --version 0.24.2 lychee
 git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
+tools/links/tagged.sh
 ```
 
 The Rust integration tests open local ports. A clone, the tools listed

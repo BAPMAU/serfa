@@ -1,5 +1,5 @@
 //! serfa behind an HTTPS proxy of its machine (`serve --public-url`,
-//! contract v8). The proxy ends TLS and passes `Host` and `Origin` on: these
+//! contracts v8 and v9). The proxy ends TLS and passes `Host` and `Origin` on: these
 //! tests send what it sends.
 
 use std::path::Path;
@@ -302,6 +302,166 @@ async fn the_headers_of_a_proxy_open_nothing() {
     let req = proxied(srv.anon(Method::GET, &srv.addr, path(&link)));
     let (_, attributes) = cookie(req.send().await.unwrap()).await;
     assert!(!attributes.contains("Secure"), "{attributes}");
+}
+
+/// `GET /proof` signs the public address in a field of its own (contract v9).
+/// `proof` stays what a CLI of 0.2.0 computes: it goes on working.
+#[tokio::test]
+async fn the_proof_covers_the_public_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db"), Some(ORIGIN)).await;
+    let challenge = "ab".repeat(32);
+    let path = format!("/proof?challenge={challenge}");
+    let res = srv.anon(Method::GET, &srv.addr, &path).send().await;
+    let body: Value = res.unwrap().json().await.unwrap();
+    let mac = |message: String| {
+        let mac = hmac_sha256::HMAC::mac(message, format!("serfa-proof:{}", srv.token));
+        mac.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let addr = &srv.addr;
+    assert_eq!(
+        body,
+        json!({
+            "proof": mac(format!("{challenge} {addr}")),
+            "public_url": ORIGIN,
+            "public_proof": mac(format!("{challenge} {addr} {ORIGIN}")),
+        })
+    );
+}
+
+/// Tailscale marks what Funnel brings from the Internet: serfa refuses it
+/// whole, the token and the open routes included, on any address.
+#[tokio::test]
+async fn what_funnel_brings_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db"), Some(ORIGIN)).await;
+    let (form, page) = (srv.form("q").await, srv.page("report").await);
+    let proof = format!("/proof?challenge={}", "ab".repeat(32));
+    let routes = |host: &str| {
+        [
+            srv.anon(Method::GET, host, "/"),
+            srv.anon(Method::GET, host, &proof),
+            srv.anon(Method::GET, host, path(&form)),
+            srv.anon(Method::GET, host, path(&page)),
+            srv.owner(Method::GET, host, "/forms"),
+            srv.owner(Method::POST, host, "/forms/q/answers")
+                .body(r#"{"comment":"x"}"#),
+        ]
+    };
+    let refused = async |req: RequestBuilder, mark: &str| {
+        let req = req.header("Tailscale-Funnel-Request", mark);
+        let res = req.send().await.unwrap();
+        assert_eq!(res.status(), 403, "{mark}");
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "forbidden_funnel", "{body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("docs/tailscale.md"), "{message}");
+    };
+    for host in [HOST, &srv.addr] {
+        // `?1` is what Tailscale writes; no other value opens.
+        for mark in ["?1", "?0", ""] {
+            for req in routes(host) {
+                refused(req, mark).await;
+            }
+        }
+        for req in routes(host) {
+            let status = req.send().await.unwrap().status();
+            assert!(status.is_success(), "{host}: {status}");
+        }
+    }
+    // Without a public address too: Funnel is what to turn off, not the name.
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db"), None).await;
+    refused(srv.anon(Method::GET, HOST, "/"), "?1").await;
+}
+
+/// One `Origin`, as one `Host`: serfa does not choose between two.
+#[tokio::test]
+async fn a_repeated_origin_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db"), Some(ORIGIN)).await;
+    srv.form("q").await;
+    let local = format!("http://{}", srv.addr);
+    for (host, own) in [(HOST, ORIGIN), (&srv.addr, &local)] {
+        let write = || {
+            srv.owner(Method::POST, host, "/forms/q/answers")
+                .body(r#"{"comment":"x"}"#)
+                .header("Origin", own)
+        };
+        for other in ["https://evil.example", own] {
+            let read = srv.owner(Method::GET, host, "/forms").header("Origin", own);
+            for req in [write(), read] {
+                let res = req.header("Origin", other).send().await.unwrap();
+                assert_eq!(res.status(), 403, "{other} to {host}");
+                let body: Value = res.json().await.unwrap();
+                assert_eq!(body["error"]["code"], "forbidden_origin", "{body}");
+                let message = body["error"]["message"].as_str().unwrap();
+                assert!(message.contains("one Origin header"), "{message}");
+            }
+        }
+        assert_eq!(write().send().await.unwrap().status(), 201, "{host}");
+    }
+}
+
+/// At the public address, the key of a form opens that form alone.
+#[tokio::test]
+async fn a_form_key_opens_no_other_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db"), Some(ORIGIN)).await;
+    let (link, _) = (srv.form("mine").await, srv.form("other").await);
+    let opened = srv.anon(Method::GET, HOST, path(&link)).send().await;
+    let (cookie, _) = cookie(opened.unwrap()).await;
+    let key = cookie.strip_prefix("serfa_key=").unwrap();
+    let send = async |method: Method, route: &str| {
+        let req = srv
+            .anon(method, HOST, route)
+            .header("Cookie", &cookie)
+            .header("Origin", ORIGIN)
+            .body(r#"{"comment":"x"}"#);
+        req.send().await.unwrap().status().as_u16()
+    };
+    for (route, opens) in [("/forms/mine", 200), ("/forms/other", 401)] {
+        assert_eq!(send(Method::GET, route).await, opens, "{route}");
+        for (method, sub) in [(Method::GET, "page"), (Method::GET, "events")] {
+            let route = format!("{route}/{sub}");
+            assert_eq!(send(method, &route).await, opens, "{route}");
+        }
+        let link = format!("{route}/page?key={key}");
+        let res = srv.anon(Method::GET, HOST, &link).send().await.unwrap();
+        assert_eq!(res.status(), opens, "a link to {route}");
+    }
+    assert_eq!(send(Method::POST, "/forms/other/answers").await, 401);
+    assert_eq!(send(Method::POST, "/forms/mine/answers").await, 201);
+    for route in ["/forms", "/pages", "/admin/dump"] {
+        assert_eq!(send(Method::GET, route).await, 401, "{route}");
+    }
+}
+
+/// At the public address, the key of the inbox lists, closes and reopens:
+/// it neither copies nor replaces the base, nor touches standalone pages.
+#[tokio::test]
+async fn the_inbox_key_opens_no_admin_route_and_no_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db"), Some(ORIGIN)).await;
+    let page = srv.page("report").await;
+    let key = serfa::token::dashboard_key(&srv.token);
+    let send = async |method: Method, route: &str| {
+        let req = srv.anon(method, HOST, route).header("Origin", ORIGIN);
+        let req = req.bearer_auth(&key).body("x");
+        req.send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(send(Method::GET, "/forms").await, 200);
+    for (method, route) in [
+        (Method::GET, "/admin/dump"),
+        (Method::POST, "/admin/restore"),
+        (Method::GET, "/pages"),
+        (Method::PUT, "/pages/report"),
+        (Method::DELETE, "/pages/report"),
+    ] {
+        assert_eq!(send(method.clone(), route).await, 401, "{method} {route}");
+    }
+    let page = srv.anon(Method::GET, HOST, path(&page)).send().await;
+    assert_eq!(page.unwrap().text().await.unwrap(), "<p>Report</p>");
 }
 
 /// Without the setting, serfa knows loopback only.

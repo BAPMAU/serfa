@@ -36,10 +36,11 @@ pub enum Code {
     Internal,
     StorageUnavailable,
     ClosureTooLarge,
+    ForbiddenFunnel,
 }
 
 impl Code {
-    pub const ALL: [Code; 18] = [
+    pub const ALL: [Code; 19] = [
         Code::RequestInvalid,
         Code::Unauthorized,
         Code::ForbiddenOrigin,
@@ -58,6 +59,7 @@ impl Code {
         Code::Internal,
         Code::StorageUnavailable,
         Code::ClosureTooLarge,
+        Code::ForbiddenFunnel,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -80,6 +82,7 @@ impl Code {
             Code::Internal => "internal",
             Code::StorageUnavailable => "storage_unavailable",
             Code::ClosureTooLarge => "closure_too_large",
+            Code::ForbiddenFunnel => "forbidden_funnel",
         }
     }
 
@@ -93,7 +96,7 @@ impl Code {
         match self {
             Code::RequestInvalid => StatusCode::BAD_REQUEST,
             Code::Unauthorized => StatusCode::UNAUTHORIZED,
-            Code::ForbiddenOrigin => StatusCode::FORBIDDEN,
+            Code::ForbiddenOrigin | Code::ForbiddenFunnel => StatusCode::FORBIDDEN,
             Code::QuestionNotFound | Code::PageNotFound | Code::RouteNotFound => {
                 StatusCode::NOT_FOUND
             }
@@ -127,7 +130,7 @@ impl Code {
             | Code::QuestionOpen
             | Code::QuestionFull => 5,
             Code::RateLimited | Code::StorageUnavailable => 6,
-            Code::Unauthorized | Code::ForbiddenOrigin => 7,
+            Code::Unauthorized | Code::ForbiddenOrigin | Code::ForbiddenFunnel => 7,
         }
     }
 }
