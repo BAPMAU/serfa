@@ -10,6 +10,7 @@ on:
       - '.github/workflows/homebrew.yml'
       - 'Formula/**'
       - 'docs/release.md'
+      - 'tools/formula/**'
       - 'Cargo.toml'
 
 permissions:

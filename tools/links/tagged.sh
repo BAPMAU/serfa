@@ -4,7 +4,7 @@
 # The release notes hold them, and are merged before their tag exists.
 # Fetches nothing: a tagged version is read from its local tag, and the version
 # of Cargo.toml, while it has no tag, from the working tree. Any other version
-# is a dead link.
+# is a dead link. The links to main are read from the working tree too.
 set -eu
 cd "$(dirname "$0")/../.."
 trees=$(mktemp -d)
@@ -25,4 +25,5 @@ for version in $(git grep -hoiE "$repository/v[0-9][^/[:space:]]*/" -- '*.md' | 
 done
 
 git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD" \
+  --remap "(?i)^https://$repository/main/(.*)\$ file://$PWD/\$2" \
   --remap "(?i)^https://$repository/(v[0-9][^/]*)/(.*)\$ file://$trees/\$2/\$3"

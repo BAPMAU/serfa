@@ -20,8 +20,9 @@ data migrates.
 1. Remove the registration from Claude Code with
    `claude mcp remove serfa -s user`. For another client, remove Serfa from
    its MCP configuration.
-2. Link the [agent skill](../README.md#agent-skill), which describes the whole
-   workflow with the command line.
+2. Link the
+   [agent skill](https://github.com/BAPMAU/serfa/blob/main/README.md#agent-skill),
+   which describes the whole workflow with the command line.
 
 | MCP tool | Command |
 |---|---|
