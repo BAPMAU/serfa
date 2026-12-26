@@ -80,23 +80,30 @@ they came.
 
 | Work | At once | Sent with |
 |---|---|---|
-| Read, validate and store an answer | 4 | A form's link, or the token |
+| Read an answer as JSON, validate it and store it | 4 | A form's link, or the token |
 | Analyze and store a page: `PUT /forms/{id}/page`, `PUT /pages/{id}` | 2 | The token |
 
 A request that gets no turn within 10 seconds is refused with `503 server_busy`,
-and nothing of it is stored: send it again later. The CLI exits with `6`.
+and nothing of it is stored: send it again later. The CLI exits with `6`, and
+its message now [starts with the code](cli.md#output): `6` also means that Serfa
+does not answer.
 
 - **Two limits, not one.** A page costs more than an answer, and only the account
   sends pages: whoever holds a link cannot delay them.
 - **The token waits too.** It has no [limit of number, size or
   rate](contract-v8.md#limits), but its answers take their turn like the others.
+- **Receiving is not limited.** Serfa receives a request before its turn, and
+  keeps its body while it waits: up to 1 MiB for an answer.
 - **The limits of a link come first.** A link that can send nothing now gets
-  `rate_limited` or `form_full` before Serfa reads its answer, which it drops as
-  it comes. So an answer that is also too large, or not JSON, gets that refusal,
-  not `413` or `400`. When its turn comes, an answer is checked again before it is
-  validated, with its size: others may have passed since.
+  `429 rate_limited` or `409 form_full` before any check of its answer, which
+  Serfa drops as it comes. So an answer that is also too large, or not JSON, gets
+  that refusal, not `413` or `400` as in v8. When its turn comes, an answer is
+  checked again before it is validated, with its size: others may have passed
+  since.
 - **Leaving does not free the turn.** The work goes on after the client left, and
   counts until it ends.
+- **Creating a form is not limited.** Only the token creates one, so checking its
+  schema can only slow down the account's own server.
 - **Time.** How long one validation takes follows the schema of the form, which
   the account wrote, within the bound on what a schema may cost. It gets no other
   bound: a link cannot run more of them at once than the limit.
@@ -111,8 +118,8 @@ and nothing of it is stored: send it again later. The CLI exits with `6`.
 | Address opened to the Internet by Tailscale Funnel | Refused from its header, before the token and the keys. Not covered: Funnel in TCP mode, or Tailscale before 1.72. | `what_funnel_brings_is_refused` |
 | Two `Origin` in one write, one of them allowed | Refused: Serfa does not choose. No browser sends two. | `a_repeated_origin_is_refused` |
 | Public address changed on its way to the CLI | Signed with the token, for this challenge and this local address. If the address is removed, the links use loopback. | `the_proof_covers_the_public_address`, `an_unsigned_public_address_is_refused` |
-| Memory filled by many answers at once, which v8 did not cover | A few are read and validated at a time, whoever sends them. | `answers_sent_at_once_are_validated_a_few_at_a_time`, `a_busy_serfa_says_so`, `a_turn_lasts_as_long_as_the_work` |
-| Work asked by a link past its limits | Refused before the answer is read, and again before it is validated. | `a_link_too_fast_is_refused_before_its_answer_is_read`, `an_answer_past_a_limit_is_not_validated` |
+| Memory filled by many answers at once, which v8 did not cover | A few are read as JSON and validated at a time, whoever sends them. | `answers_sent_at_once_are_validated_a_few_at_a_time`, `a_busy_serfa_says_so`, `a_turn_lasts_as_long_as_the_work` |
+| Work asked by a link past its limits | Refused before the answer is read, and again before it is validated. | `a_link_too_fast_is_refused_before_its_answer_is_read`, `a_full_link_is_refused_before_its_answer_is_read`, `an_answer_past_a_limit_is_not_validated` |
 | Memory filled by the analysis of pages | A few at a time, and one more bound on each. | `a_busy_serfa_says_so`, `page_analysis_caps_the_attributes_it_holds` |
 | Key of one form used on another, at the public address | Refused, as on loopback. | `a_form_key_opens_no_other_form` |
 | Key of the inbox used on `/admin/*` or `/pages`, at the public address | Refused, as on loopback. | `the_inbox_key_opens_no_admin_route_and_no_page` |

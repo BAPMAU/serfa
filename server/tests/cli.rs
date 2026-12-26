@@ -242,8 +242,9 @@ async fn exit_codes() {
     drop(free);
     let o = srv.cli(&["list", "--addr", &addr]).await;
     assert_eq!(exit(&o), 6);
-    let expected =
-        format!("serfa: serfa does not answer on {addr}: start it with {SERVICE} start serfa\n");
+    let expected = format!(
+        "serfa: server_unreachable: serfa does not answer on {addr}: start it with {SERVICE} start serfa\n"
+    );
     assert_eq!(stderr(&o), expected);
 
     // The token: missing, owned by another account, open to others, refused.
@@ -769,6 +770,40 @@ fn scripted(token: &str, replies: Vec<&'static str>) -> String {
     addr
 }
 
+/// Exit 6 covers a stopped serfa and refusals to retry later: the message
+/// opens with the code, which tells them apart.
+#[tokio::test]
+async fn exit_6_names_its_code() {
+    let srv = start(|_, _| {}).await;
+    for (code, reply) in [
+        (
+            "server_busy",
+            "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"server_busy\",\"message\":\"m\",\"request_id\":\"r\"}}",
+        ),
+        (
+            "storage_unavailable",
+            "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"storage_unavailable\",\"message\":\"m\",\"request_id\":\"r\"}}",
+        ),
+        (
+            "rate_limited",
+            "HTTP/1.1 429 Too Many Requests\r\nconnection: close\r\n\r\n{\"error\":{\"code\":\"rate_limited\",\"message\":\"m\",\"request_id\":\"r\"}}",
+        ),
+    ] {
+        let addr = scripted(&srv.token, vec![reply]);
+        let o = srv.cli(&["answer", "q", "{}", "--addr", &addr]).await;
+        assert_eq!(exit(&o), 6, "{}", stderr(&o));
+        assert_eq!(stderr(&o), format!("serfa: {code}: m\n"));
+        let addr = scripted(&srv.token, vec![reply]);
+        let o = srv
+            .cli(&["answer", "q", "{}", "--json", "--addr", &addr])
+            .await;
+        assert_eq!(exit(&o), 6, "{}", stderr(&o));
+        let error: Value = serde_json::from_str(&stderr(&o)).unwrap();
+        assert_eq!(error["error"]["code"], code);
+        assert_eq!(error["error"]["message"], "m");
+    }
+}
+
 /// `ask` creates the question, then its page does not go through: the exit
 /// code of the page's failure, and the command that puts it again. That
 /// one says what may have happened when the connection breaks.
@@ -1005,7 +1040,7 @@ async fn watch_ends_when_serfa_stops() {
     let (code, err) = watch.end();
     assert_eq!(code, 6, "{err}");
     assert!(
-        err.starts_with("serfa: serfa closed the stream of q"),
+        err.starts_with("serfa: server_unreachable: serfa closed the stream of q"),
         "{err}"
     );
 }
