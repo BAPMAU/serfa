@@ -15,7 +15,8 @@ class Serfa < Formula
 
     # Preserve the relative links between the skill, glossary, contracts and references.
     pkgshare.install "skills", "GLOSSARY.md"
-    (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
+    (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md",
+                              "docs/tailscale.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
 
@@ -62,6 +63,7 @@ class Serfa < Formula
     assert_path_exists pkgshare/"docs/cli.md"
     assert_path_exists pkgshare/"docs/dashboard.md"
     assert_path_exists pkgshare/"docs/errors.md"
+    assert_path_exists pkgshare/"docs/tailscale.md"
     assert_path_exists pkgshare/"docs/adr/0001-reecriture-rust.md"
   end
 end

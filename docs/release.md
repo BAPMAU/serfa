@@ -83,7 +83,7 @@ share="$(brew --prefix serfa)/share/serfa"
 diff -r "$stage/serfa-$version/skills" "$share/skills"
 cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
 docs="$stage/serfa-$version/docs"
-for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
   cmp "$doc" "$share/docs/${doc#"$docs"/}"
 done
 brew uninstall serfa
@@ -188,7 +188,7 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
    diff -r "$stage/serfa-$version/skills" "$share/skills"
    cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
    docs="$stage/serfa-$version/docs"
-   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
      cmp "$doc" "$share/docs/${doc#"$docs"/}"
    done
    brew services start serfa
