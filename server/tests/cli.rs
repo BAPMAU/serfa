@@ -1312,6 +1312,16 @@ async fn watch_ends_on_sigterm_with_a_full_pipe() {
 /// Answers the first connection's `GET /proof` as a serfa that holds
 /// `token`: what comes next reaches the command.
 fn prove(listener: &std::net::TcpListener, token: &str) {
+    prove_with(listener, token, |_, _| String::new());
+}
+
+/// The same, `more` giving other members of the answer from the challenge
+/// and the address.
+fn prove_with(
+    listener: &std::net::TcpListener,
+    token: &str,
+    more: impl FnOnce(&str, &str) -> String,
+) {
     let (mut stream, _) = listener.accept().unwrap();
     let mut buf = [0; 4096];
     let n = std::io::Read::read(&mut stream, &mut buf).unwrap();
@@ -1319,8 +1329,9 @@ fn prove(listener: &std::net::TcpListener, token: &str) {
     let challenge = &request.split_once("challenge=").unwrap().1[..64];
     let addr = listener.local_addr().unwrap().to_string();
     let body = format!(
-        r#"{{"proof":"{}"}}"#,
-        serfa::token::proof(token, challenge, &addr)
+        r#"{{"proof":"{}"{}}}"#,
+        serfa::token::proof(token, challenge, &addr),
+        more(challenge, &addr)
     );
     let head = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -1346,6 +1357,60 @@ fn fake_sse(token: &str, body: Vec<u8>) -> String {
         let _ = stream.write_all(&body);
     });
     addr
+}
+
+/// The public address starts the links a command prints: the command takes it
+/// only signed, for this challenge, at the address it reached (contract v9).
+#[tokio::test]
+async fn an_unsigned_public_address_is_refused() {
+    const URL: &str = "https://box.example";
+    let srv = start(|_, app| logo(app)).await;
+    // A serfa of 0.2.0 signs nothing but `proof`: it has to restart.
+    type Sign = fn(&str, &str, &str) -> Option<String>;
+    let cases: [(Sign, i32); 5] = [
+        (
+            |t, c, a| Some(serfa::token::proof(t, c, &format!("{a} {URL}"))),
+            0,
+        ),
+        (|_, _, _| None, 7),
+        (|t, c, a| Some(serfa::token::proof(t, c, a)), 7),
+        (
+            |t, c, a| {
+                Some(serfa::token::proof(
+                    t,
+                    c,
+                    &format!("{a} https://other.example"),
+                ))
+            },
+            7,
+        ),
+        (
+            |t, c, _| Some(serfa::token::proof(t, c, &format!("[::1]:7777 {URL}"))),
+            7,
+        ),
+    ];
+    for (n, (sign, code)) in cases.into_iter().enumerate() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let token = srv.token.clone();
+        std::thread::spawn(move || {
+            prove_with(&listener, &token, |challenge, addr| {
+                let signed = sign(&token, challenge, addr)
+                    .map(|s| format!(r#","public_proof":"{s}""#))
+                    .unwrap_or_default();
+                format!(r#","public_url":"{URL}"{signed}"#)
+            });
+        });
+        let o = srv.cli(&["dashboard", "--addr", &addr]).await;
+        assert_eq!(exit(&o), code, "case {n}: {}", stderr(&o));
+        if code == 0 {
+            assert!(stdout(&o).starts_with(&format!("{URL}/#key=")), "{n}");
+        } else {
+            assert_eq!(stdout(&o), "", "case {n}");
+            assert!(stderr(&o).contains("restart serfa"), "{}", stderr(&o));
+            assert!(!stderr(&o).contains("box.example"), "{}", stderr(&o));
+        }
+    }
 }
 
 /// Lines in \r\n, a data on two lines: one answer, on one line in --json.

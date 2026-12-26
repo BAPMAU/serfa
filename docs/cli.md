@@ -93,7 +93,8 @@ serfa --help | --version
   address at which an HTTPS proxy of the machine publishes Serfa. Serfa then
   answers there too, and every link starts with it, including those of the
   other commands. Any other form gives exit code `2`. See
-  [contract v8](contract-v8.md#a-public-address) and the [Tailscale guide](tailscale.md).
+  [contract v8](contract-v8.md#a-public-address),
+  [contract v9](contract-v9.md), and the [Tailscale guide](tailscale.md).
 - Long options use `--long` and can appear before or after a command.
   The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
   for formulas and plists that predate the CLI.
@@ -679,7 +680,7 @@ the mapping to HTTP and CLI. This table groups it by exit code.
 | `4` | Rejected content, including unreadable JSON, invalid ID or schema, empty answer, oversized page, comment too long for the number of forms to close, or backup from a newer version | `request_invalid`, `schema_invalid`, `answer_empty`, `payload_too_large`, `closure_too_large` |
 | `5` | Conflict because the ID is already in use, the form to close is closed already, or the form to reopen is open already | `form_exists`, `form_closed`, `form_open`, `form_full` |
 | `6` | Server unreachable or temporarily unavailable. Retry later. | `server_unreachable` (CLI only), `storage_unavailable`, `rate_limited` |
-| `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `server_unverified` (CLI only) |
+| `7` | Token missing, unreadable, owned by another account, or rejected, or the server failed to prove it holds the token | `unauthorized`, `forbidden_origin`, `forbidden_funnel`, `server_unverified` (CLI only) |
 | `8` | `watch` only: the form closed, its closure printed last. Not an error. | |
 | `130` | Interrupted with `Ctrl-C`, or interrupted dump | `interrupted` (CLI only) |
 

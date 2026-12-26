@@ -103,6 +103,12 @@ pub fn proof(token: &str, challenge: &str, addr: &str) -> String {
     ))
 }
 
+/// The same proof, over the public address too: the CLI starts its links with
+/// it. Apart from [`proof`], which a CLI of 0.2.0 checks as it is.
+pub fn public_proof(token: &str, challenge: &str, addr: &str, public_url: &str) -> String {
+    proof(token, challenge, &format!("{addr} {public_url}"))
+}
+
 /// Whether `s` is 64 hex digits: the shape of a token and of a challenge.
 pub fn hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())

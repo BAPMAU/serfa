@@ -2575,6 +2575,29 @@ async fn the_log_names_each_refusal() {
     );
 }
 
+/// A browser asks for `/favicon.ico` by itself, without a key: serfa has
+/// none, and says so without a refusal in its log (contract v9).
+#[tokio::test]
+async fn a_favicon_leaves_the_log_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_serfa, url, _) = binary(dir.path()).await;
+    let send = async |method: Method| {
+        let req = Client::new().request(method, format!("{url}/favicon.ico"));
+        req.send().await.unwrap()
+    };
+    for method in [Method::GET, Method::HEAD] {
+        let res = send(method.clone()).await;
+        assert_eq!(res.status(), 204, "{method}");
+        assert!(res.bytes().await.unwrap().is_empty(), "{method}");
+    }
+    // Any other use of the path is refused, and logged, as before.
+    assert_eq!(send(Method::POST).await.status(), 401);
+    let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+    let lines: Vec<_> = log.lines().filter(|l| l.contains("favicon")).collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].contains(" 401 unauthorized POST "), "{log}");
+}
+
 /// A refused answer body says what is wrong with it.
 #[tokio::test]
 async fn a_refused_answer_body_says_why() {
