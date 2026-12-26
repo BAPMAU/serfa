@@ -72,9 +72,13 @@ cargo test --locked
 
 The `links` job checks the relative links and the anchors of every tracked
 Markdown file with [lychee](https://github.com/lycheeverse/lychee). It
-requests no external link. Its last command checks the links to a version of
+requests no external link. `tagged.sh` checks the links to a version of
 this repository, such as those of the release notes, against the tag of that
 version, or against your files while the version in `Cargo.toml` has no tag.
+It checks the links to `main` against your files.
+`installed.sh` checks the documents that the Homebrew formula and the Linux
+archive install, from your last commit: a relative link there must lead to an
+installed file. It needs Ruby and the GNU tools.
 Run them on Linux or in CI to catch a file name in the wrong case, which macOS
 accepts.
 
@@ -82,6 +86,7 @@ accepts.
 cargo install --locked --version 0.24.2 lychee
 git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
 tools/links/tagged.sh
+tools/links/installed.sh
 ```
 
 The Rust integration tests open local ports. A clone, the tools listed
@@ -116,6 +121,10 @@ address and add that one.
   brew install --HEAD serfa
   brew test serfa
   ```
+
+  Homebrew may upgrade its Rust toolchain first. To try the formula without it,
+  [`replay.rb`](tools/formula/replay.rb) runs its `install` and `test` blocks,
+  and [`service.rb`](tools/formula/service.rb) the command of its service.
 
 - **Linux x86_64 and aarch64, from an archive.** For each version tag, and for
   pull requests that touch the packaging or the dependencies, the

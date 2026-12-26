@@ -13,9 +13,10 @@ class Serfa < Formula
     ENV["SERFA_VERSION"] = version.to_s
     system "cargo", "install", *std_cargo_args(path: "server")
 
-    # Preserve the relative links between the skill, glossary, contracts and references.
-    pkgshare.install "skills", "GLOSSARY.md"
-    (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
+    # The files link to one another: tools/links/installed.sh fails if one is missing.
+    pkgshare.install "skills", "GLOSSARY.md", "SECURITY.md"
+    (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md",
+                              "docs/linux.md", "docs/tailscale.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
 
@@ -59,9 +60,12 @@ class Serfa < Formula
     assert_path_exists pkgshare/"skills/serfa/page.html"
     assert_path_exists pkgshare/"skills/serfa/briefing.html"
     assert_path_exists pkgshare/"skills/serfa/briefing.json"
+    assert_path_exists pkgshare/"SECURITY.md"
     assert_path_exists pkgshare/"docs/cli.md"
     assert_path_exists pkgshare/"docs/dashboard.md"
     assert_path_exists pkgshare/"docs/errors.md"
+    assert_path_exists pkgshare/"docs/linux.md"
+    assert_path_exists pkgshare/"docs/tailscale.md"
     assert_path_exists pkgshare/"docs/adr/0001-reecriture-rust.md"
   end
 end

@@ -70,6 +70,11 @@ Homebrew loads only the formulas of a tap you trust. The local tap contains
 only the candidate formula, and the approval covers both installations. It is
 removed at the end, so the public tap test in step 4 asks for its own.
 
+[`service.rb`](../tools/formula/service.rb) starts the command of the formula's
+service on a free port, with a temporary database, and checks that Serfa
+answers. It does not run `brew services`: step 4 does, on the port and the data
+of a real installation.
+
 ```sh
 git -C "$stage/tap" add Formula/serfa.rb
 git -C "$stage/tap" -c user.name=Serfa -c user.email=serfa@example.invalid \
@@ -78,12 +83,14 @@ brew tap bapmau/serfa "$stage/tap"
 brew trust --tap bapmau/serfa
 brew install serfa
 brew test serfa
+ruby tools/formula/service.rb "$stage/tap/Formula/serfa.rb" "$(brew --prefix serfa)/bin"
 test "$(serfa --version)" = "$version"
 share="$(brew --prefix serfa)/share/serfa"
 diff -r "$stage/serfa-$version/skills" "$share/skills"
 cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
+cmp "$stage/serfa-$version/SECURITY.md" "$share/SECURITY.md"
 docs="$stage/serfa-$version/docs"
-for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/linux.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
   cmp "$doc" "$share/docs/${doc#"$docs"/}"
 done
 brew uninstall serfa
@@ -187,8 +194,9 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
    share="$(brew --prefix serfa)/share/serfa"
    diff -r "$stage/serfa-$version/skills" "$share/skills"
    cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
+   cmp "$stage/serfa-$version/SECURITY.md" "$share/SECURITY.md"
    docs="$stage/serfa-$version/docs"
-   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/adr/0001-reecriture-rust.md"; do
+   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/linux.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
      cmp "$doc" "$share/docs/${doc#"$docs"/}"
    done
    brew services start serfa

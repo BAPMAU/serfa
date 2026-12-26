@@ -4,7 +4,9 @@
 
 Security fixes land on `main` and ship in the next
 [release](https://github.com/BAPMAU/serfa/releases). Earlier releases do not
-receive them: [update](README.md#update) to the latest one.
+receive them:
+[update](https://github.com/BAPMAU/serfa/blob/main/README.md#update) to the
+latest one.
 
 ## Report a vulnerability privately
 
@@ -28,6 +30,11 @@ Use the CLI to contact the server. It verifies the server's proof before
 sending the token. Open links only while your server is running on that
 port, and prefer an explicit loopback IP address to `localhost`.
 
+The token and the [public address](docs/cli.md#public-url-httpshostport--off)
+are files beside the database. Serfa checks their mode, not the access control
+lists (ACLs) of macOS: one that you add to these files, or that they inherit
+from their folder, can open them to another account. `ls -le` shows it.
+
 | Surface | Access and precautions |
 | --- | --- |
 | Links with keys | A form link grants access to that form, its answers, and the ability to reply, within [limits](docs/contract-v8.md#limits) that keep it from filling the disk. A dashboard link grants access to the form list and its links, and lets its holder close and reopen forms. A standalone page link opens the page and its assets. Treat these links as credentials, including in browser history, screenshots, and logs. |
@@ -36,10 +43,11 @@ port, and prefer an explicit loopback IP address to `localhost`.
 
 ## Access from other devices
 
-`serfa serve --public-url` lets an HTTPS proxy on the same machine, such as
-[Tailscale Serve](docs/tailscale.md), publish Serfa on a private network. Serfa
-answers at that address and on loopback, and refuses any other `Host`. A
-browser can write only from a page served at the same address.
+With a public address (`serfa public-url`, or `serfa serve --public-url`), an
+HTTPS proxy on the same machine, such as [Tailscale Serve](docs/tailscale.md),
+can publish Serfa on a private network. Serfa answers at that address and on
+loopback, and refuses any other `Host`. A browser can write only from a page
+served at the same address.
 
 Serfa has no user accounts. Whoever reaches the address and holds a link can
 use it, from any device. Serfa ignores the identity a proxy sends, because

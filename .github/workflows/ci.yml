@@ -78,3 +78,4 @@ jobs:
       - run: cargo install --locked --version 0.24.2 lychee
       - run: git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
       - run: tools/links/tagged.sh
+      - run: tools/links/installed.sh
