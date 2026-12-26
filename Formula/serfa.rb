@@ -1,8 +1,8 @@
 class Serfa < Formula
   desc "Let an agent ask a person a question and read the answer as JSON"
   homepage "https://github.com/bapmau/serfa"
-  url "https://github.com/bapmau/serfa/releases/download/v0.1.1/serfa-0.1.1.tar.gz"
-  sha256 "62991f3986fc5038ce5bdcd25066aaa91b5932c7dc8bb90715699e57baaf6697"
+  url "https://github.com/bapmau/serfa/releases/download/v0.2.0/serfa-0.2.0.tar.gz"
+  sha256 "8011b5c25bbf1879c0824748075a7e8e8508a63c21ddc41354c98b4a6e34e82f"
   license "MIT"
   head "https://github.com/bapmau/serfa.git", branch: "main"
 
@@ -14,9 +14,7 @@ class Serfa < Formula
     system "cargo", "install", *std_cargo_args(path: "server")
 
     # Preserve the relative links between the skill, glossary, contracts and references.
-    pkgshare.install "skills"
-    # Absent from 0.1.1.
-    pkgshare.install "GLOSSARY.md" if File.exist?("GLOSSARY.md")
+    pkgshare.install "skills", "GLOSSARY.md"
     (pkgshare/"docs").install Dir["docs/contract-v*.md"], "docs/cli.md", "docs/dashboard.md", "docs/errors.md"
     (pkgshare/"docs/adr").install "docs/adr/0001-reecriture-rust.md"
   end
@@ -27,10 +25,9 @@ class Serfa < Formula
         mkdir -p ~/.claude/skills
         ln -sfn #{opt_pkgshare}/skills/serfa ~/.claude/skills/serfa
 
-      Agents use the `serfa` command. Versions after 0.1.1, `--HEAD` included, no longer
-      speak MCP. If you registered serfa as an MCP server, remove it once you run one of them:
+      Agents use the `serfa` command. Since 0.2.0, serfa no longer speaks MCP. If you
+      registered it as an MCP server, remove it:
         claude mcp remove serfa -s user
-      With 0.1.1 or earlier, the registration still works: leave it in place.
 
       Coming from the Go POC: run `claude mcp remove serfa -s local` in the project where it
       was added. The Rust server starts from scratch in ~/.serfa/serfa.db; the POC's

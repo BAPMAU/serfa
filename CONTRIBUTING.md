@@ -72,12 +72,16 @@ cargo test --locked
 
 The `links` job checks the relative links and the anchors of every tracked
 Markdown file with [lychee](https://github.com/lycheeverse/lychee). It
-requests no external link. Run it on Linux or in CI to catch a file name in
-the wrong case, which macOS accepts.
+requests no external link. Its last command checks the links to a version of
+this repository, such as those of the release notes, against the tag of that
+version, or against your files while the version in `Cargo.toml` has no tag.
+Run them on Linux or in CI to catch a file name in the wrong case, which macOS
+accepts.
 
 ```sh
 cargo install --locked --version 0.24.2 lychee
 git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
+tools/links/tagged.sh
 ```
 
 The Rust integration tests open local ports. A clone, the tools listed
