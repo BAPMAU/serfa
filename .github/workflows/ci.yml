@@ -75,6 +75,15 @@ jobs:
         with:
           fetch-depth: 0 # the version tags, for tagged.sh
           persist-credentials: false
+      # cargo install finds the version in its records and builds nothing. Change the
+      # version in the key too, or every run builds the new one again.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/lychee
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: ubuntu-24.04-lychee-0.24.2
       - run: cargo install --locked --version 0.24.2 lychee
       - run: git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --root-dir "$PWD"
       - run: tools/links/tagged.sh
