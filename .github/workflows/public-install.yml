@@ -3,9 +3,6 @@ name: Public installation
 # Installs the published release as a person does, from the public tap. Run it once the
 # formula points to the release (docs/release.md). homebrew.yml tries a candidate instead.
 on:
-  # Temporary: tries the workflow before it reaches main.
-  push:
-    branches: [feature/essai-d-installation-sur-runner-46ed]
   workflow_dispatch:
     inputs:
       tag:
