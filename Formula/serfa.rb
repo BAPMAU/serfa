@@ -1,8 +1,8 @@
 class Serfa < Formula
   desc "Let an agent ask a person a question and read the answer as JSON"
   homepage "https://github.com/bapmau/serfa"
-  url "https://github.com/bapmau/serfa/releases/download/v0.2.0/serfa-0.2.0.tar.gz"
-  sha256 "8011b5c25bbf1879c0824748075a7e8e8508a63c21ddc41354c98b4a6e34e82f"
+  url "https://github.com/bapmau/serfa/releases/download/v0.2.1/serfa-0.2.1.tar.gz"
+  sha256 "59425674778ca4f5e02965a7ccfee346c28f0fc9a29f76cadd2e2ae5f7957140"
   license "MIT"
   head "https://github.com/bapmau/serfa.git", branch: "main"
 
