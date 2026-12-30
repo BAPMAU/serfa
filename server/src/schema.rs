@@ -604,6 +604,11 @@ impl<'g> Tally<'g> {
         Some(())
     }
 
+    /// `None` past [`MAX_COST_DEPTH`].
+    fn node(&self, index: usize, depth: usize) -> Option<&'g Node> {
+        self.nodes.get(index).filter(|_| depth <= MAX_COST_DEPTH)
+    }
+
     fn loop_of(&self, index: usize) -> Option<usize> {
         self.loops.get(index).copied().flatten()
     }
@@ -628,10 +633,7 @@ impl<'g> Tally<'g> {
     }
 
     fn check(&mut self, index: usize, at: At, depth: usize) -> Option<()> {
-        let node = self.nodes.get(index)?;
-        if depth > MAX_COST_DEPTH {
-            return None;
-        }
+        let node = self.node(index, depth)?;
         let again = self.checking.len() > LOOKAHEAD && self.checking.contains(&index);
         if again && self.loop_of(index).is_some() {
             return self.spend(1);
@@ -677,10 +679,7 @@ impl<'g> Tally<'g> {
     /// `unevaluatedItems` left: the crate checks again most of what `index`
     /// applies to the value, at each such keyword on the way down.
     fn mark(&mut self, index: usize, at: At, depth: usize) -> Option<()> {
-        let node = self.nodes.get(index)?;
-        if depth > MAX_COST_DEPTH {
-            return None;
-        }
+        let node = self.node(index, depth)?;
         self.spend(1)?;
         if self.loop_of(index).is_some() && self.marking.contains(&index) {
             return Some(());
@@ -2188,6 +2187,20 @@ mod tests {
             total(&json!({"allOf": own, "items": {"$ref": "#"}})).unwrap()
         };
         assert_eq!(cost(9) - cost(4), 10);
+        // What a loop leads out to counts whole, values below included, and
+        // so does another loop.
+        let cost = |held: usize, back: serde_json::Value| {
+            let own = vec![json!({}); held];
+            total(&json!({
+                "items": {"$ref": "#"},
+                "properties": {"a": {"$ref": "#/$defs/out"}},
+                "$defs": {"out": {"items": {"items": {"allOf": own}}, "not": back}}
+            }))
+            .unwrap()
+        };
+        assert_eq!(cost(9, json!({})) - cost(4, json!({})), 5);
+        let back = json!({"items": {"$ref": "#/$defs/out"}});
+        assert_eq!(cost(9, back.clone()) - cost(4, back), 5);
     }
 
     /// A schema that comes back to itself on the same value is counted, not
@@ -2223,6 +2236,17 @@ mod tests {
             total(&json!({"$ref": "#/$defs/a", "$defs": {"a": {}}, "unevaluatedItems": left}))
         };
         assert_eq!(by_ref(json!(false)), Ok(5));
+        // In a loop too: what it holds is checked twice, and marked.
+        let grows = |keyword: &str| {
+            let looped = |held: usize| {
+                let own = vec![json!({}); held];
+                let schema = json!({"allOf": own, "items": {"$ref": "#"}, keyword: false});
+                total(&schema).unwrap()
+            };
+            looped(9) - looped(4)
+        };
+        assert_eq!(grows("readOnly"), 10);
+        assert!(grows("unevaluatedItems") >= 30);
     }
 
     /// A definition costs what refers to it, and nothing alone.
@@ -2321,6 +2345,8 @@ mod tests {
             assert_eq!(errors[0].path, "/$defs/d~0/items", "{second}");
             assert!(errors[0].message.contains("same $id"), "{errors:?}");
         }
+        let listed = json!({"$id": "x", "anyOf": [{}, {"$id": "x"}]});
+        assert_eq!(check(&listed).unwrap_err()[0].path, "/anyOf/1");
         // Another `$id`, or the word as a name or as data, is not one twice.
         let mut other = twice("x", "y");
         other["$defs"]["b/c"] = json!({"properties": {"$id": {"const": {"$id": "x"}}}});
@@ -2446,7 +2472,7 @@ mod tests {
         let plain = bytes(json!({"title": "a"}));
         assert!(bytes(json!({"title": "a".repeat(1_000)})) >= plain + 1_000);
         assert!(bytes(json!({"title": "a", "anyOf": [{}, {}]})) >= plain + 2 * super::NODE_BYTES);
-        let pattern = super::PATTERN_BYTES as u64;
+        let pattern = 12 << 20;
         assert!(bytes(json!({"title": "a", "pattern": "a"})) >= plain + pattern);
     }
 }
