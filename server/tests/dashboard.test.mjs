@@ -65,7 +65,9 @@ test('a closed question is archived, and a reopened one goes back to its tab', a
   assert.equal(closed(q), true);
   assert.deepEqual(['todo', 'done', 'closed', 'all'].map(v => tab(v)(q)), [false, false, true, true]);
   assert.equal(when(q), closure.closed_at, 'an answer does not move a closed question');
-  assert.equal(texts(q)[0], 'archived');
+  assert.deepEqual(texts(q).slice(0, 3), ['answered', ' ', 'archived']);
+  // Only a last answer that is valid counts.
+  for (const answers of [[], [since, { ...since, valid: false }]]) assert.equal(texts({ ...q, answers })[0], 'archived');
   assert.match(texts(q).at(-1), /· archived \d+ d ago /);
   assert.match(texts(q).at(-1), /“plus utile”/);
   // A closed question can only reopen: no checkbox, no "Archive".
