@@ -68,7 +68,7 @@ or claim the host will necessarily accept it. See
 ### Steps
 
 1. **Check serfa.** Run `serfa list > /dev/null` and read the outcome:
-   - exit `0`: serfa runs.
+   - exit `0`: serfa runs. The line on stderr, `serfa on <address>`, is not an error.
    - exit `2`: this `serfa` predates its commands, or the address is not loopback. For an old `serfa`, tell the user to update it.
    - no `serfa` command, even at the path of the table above: serfa is not installed for this account. Tell the user; no step works without it.
    - exit `7`: the server refuses this token or origin, or did not prove it holds the token. Tell the user what the message says: the token file beside serfa's database is missing or belongs to another account, serfa runs with another base (`--data`), or another program holds the port while serfa is stopped. Not a stopped server.
@@ -94,7 +94,7 @@ or claim the host will necessarily accept it. See
    serfa ask <id> --schema <dir>/<id>.json --page <dir>/<id>.html
    ```
 
-   Done when it prints `created <id>`, then `page: <url>`, the page link, and you have written the form's position, `0` (**Position** below). Exit `5`: the id is taken, pick another, or the form to supersede is closed already; `4`: the schema or the page is refused, the message says why; `3`: a form named by `--supersedes` or `--follows` does not exist.
+   Done when it prints `created <id>`, then `page: <url>`, the page link, and you have written the form's position, `0` (**Position** below), which you do as soon as the form exists, even if its page failed. Exit `5`: the id is taken, pick another, or the form to supersede is closed already; `4`: the schema or the page is refused, the message says why; `3`: a form named by `--supersedes` or `--follows` does not exist; `6`: see step 1.
 
    **To replace the page** of a form that exists, or to send it when `ask` printed `created <id>` but its page failed, do not ask again:
 
@@ -102,7 +102,7 @@ or claim the host will necessarily accept it. See
    serfa upload <id> <dir>/<id>.html
    ```
 
-   It prints the page link, the same as before; the answers stay. The human reloads the page to see the new one. Exit `3`: no form has this id; `4`: the page is refused and the previous one stays. It takes a closed form's page too, and does not reopen it.
+   It prints the page link, the same as before; the answers stay. The human reloads the page to see the new one. Exit `3`: no form has this id; `4`: the page is refused and the previous one stays; `6`: see step 1. It takes a closed form's page too, and does not reopen it.
 
 4. **Show it.** The link is the one step 3 printed, `http://127.0.0.1:7777/forms/<id>/page?key=<key>`. Its key opens this form only, and serfa trades it for a cookie, then reloads the page without it. A form takes at most 1,000 answers from its link, 64 MiB in all, and 30 a minute: past that, its page says why the answer is refused. Give the Markdown link `[<title>](<url>)`, and open it where the human reads: in the browser their instructions name, otherwise in a new tab of the browser your environment provides. Then one line: what you are waiting for. If you ask through a gate, its text is that line plus the link.
 
@@ -128,18 +128,18 @@ or claim the host will necessarily accept it. See
      )
      ```
 
-   - **In a subagent**, a background command stops with your final reply, and the answer is lost: wait in the foreground. Run the command as an ordinary shell call, with a timeout above S, and run it again in the same turn for each cycle. Wait for as long as your caller said, or 30 minutes if they gave no limit: cycle C is your last when (C + 1) × S exceeds that limit in seconds, so cycle 3 for 30 minutes with S = 580. Then hand the wait back, even with the form open and no answer. Hand it back at once, without a cycle, if you could not open the page where the person reads: they may see nothing you write before your reply, and your caller can show them the link. However your wait ends, finish your reply with this line, so your caller goes on without reading the form again:
+   - **In a subagent**, a background command stops with your final reply, and the answer is lost: wait in the foreground. Run the command as an ordinary shell call, with a timeout above S, and run it again in the same turn for each cycle. Wait for as long as your caller said, or 30 minutes if they gave no limit: cycle C is your last when (C + 1) × S exceeds that limit in seconds, so cycle 3 for 30 minutes with S = 580. Then hand the wait back, even with the form open and no answer. Hand it back at once, without a cycle, if you could not open the page where the person reads, even when the form is in their inbox: you cannot tell that they look there, and your caller can show them the link. Always finish your reply with this line, even when the task is done and nothing is left to wait for, so your caller goes on without reading the form again:
 
      ```json
      {"form": "<id>", "page": "<url>", "state": "<state>", "read": <N>, "position": <handled>, "next_cycle": <C>, "interval_seconds": <S>, "answers": []}
      ```
 
-     `state` is `answer`, `silence`, `unseen` (you could not open the page, C stays 1), `closed` (add the `closure`) or `failed` (add the message). `answers` holds each answer you read, as serfa printed it. `position` counts only those you acted on yourself. The form, its position file and the wait are now your caller's: they handle the other answers as in step 6 and, if it has them watch this form again, do so with N = `read` and C = `next_cycle`.
+     `state` says how your wait ended: `answer` (even if you then closed the form), `silence`, `unseen` (you could not open the page, C stays 1), `closed` (add the `closure`) or `failed` (add the message). `answers` holds each answer you read, as serfa printed it. `position` counts only those you acted on yourself: equal to `read` with `answer`, nothing is left to do. Otherwise the form, its position file and the wait are now your caller's: you neither close the form nor delete the file, and they handle the other answers as in step 6 and, if it has them watch this form again, do so with N = `read` and C = `next_cycle`.
    - **With neither**, end your turn. At the next one, resume from the position (**Position** below).
 
    Read the final line and exit status together. Exit `0` alone says nothing: an answer, a silence and the end of the wait all exit `0`, and only the JSON line tells them apart. It is enough when your tool hides the exit status. Only its top-level fields identify the result.
 
-   - **Closure** (`closure`, exit `8`). Stop watching. Earlier lines can be answers. Do not act on them while the form is closed. For `cancelled`, drop the decision. For `superseded`, read the form named by `closure.superseded_by` and check its state before resuming. Track visited IDs to avoid cycles. When the person says the form is reopened, read it again (`serfa show <id> --json`) and follow step 6 for every answer not handled yet: those received with the closure and those sent while it was closed count. If step 6 has you watch this form again, N = the number of answers you just read.
+   - **Closure** (`closure`, exit `8`). Stop watching. Earlier lines can be answers. Do not act on them while the form is closed. For `cancelled`, drop what is not done yet; an answer you already acted on stands. For `superseded`, read the form named by `closure.superseded_by` and check its state before resuming. Track visited IDs to avoid cycles. When the person says the form is reopened, read it again (`serfa show <id> --json`) and follow step 6 for every answer not handled yet: those received with the closure and those sent while it was closed count. If step 6 has you watch this form again, N = the number of answers you just read.
    - **Answer** (`valid`, exit `0`). Follow step 6. If it has you watch this form again, count all answers read, including invalid ones, and keep C.
    - **Silence** (`watch: "waiting"`). If still pending, and unless a subagent has reached its last cycle, silently re-arm with the same ID, `after` and interval, using `next_cycle` as C. An answer sent in the gap will replay. Do not ask again.
    - **End** (`watch: "expired"`). Check the form once more, then stop monitoring. Leave an open form available for a later turn. Silence grants no permission.
