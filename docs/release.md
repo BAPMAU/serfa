@@ -121,6 +121,11 @@ are kept, that links and tabs opened before the update still work, and that one
 can go back to the old version with a copy of the database. Each `FAIL` line is
 a regression to fix, or a break that the release notes must announce.
 
+The last part updates a Serfa that has a public address. From 0.2.0, it prints a
+`known` line: the new commands exit with `7` until the server restarts, as the
+[notes of 0.2.1](releases/v0.2.1.md) announce. There is nothing to fix. If they
+stop doing so, the line becomes a `FAIL`: correct the notes.
+
 `--from` takes another version to update from. For a prerelease that no commit
 gives, pass its program and the `skills/serfa` folder installed with it, with
 `--from-binary` and `--from-skill`.
