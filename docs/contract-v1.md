@@ -1,5 +1,10 @@
 # Serfa contract v1
 
+> **An earlier contract.** `/questions` is `/forms` since [v7](contract-v7.md),
+> and MCP is gone since [v6](contract-v6.md).
+> For what Serfa does now, read the [CLI reference](cli.md) and the
+> [current contract](https://github.com/BAPMAU/serfa/blob/main/README.md#reference-and-contribution).
+
 This contract describes the guarantees Serfa makes to its clients. Agents use
 MCP, while pages and scripts use HTTP. The Go prototype followed this
 contract until it was retired (#13). The Rust server follows

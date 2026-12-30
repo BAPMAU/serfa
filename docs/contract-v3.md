@@ -1,5 +1,10 @@
 # Serfa contract v3
 
+> **An earlier contract.** `/questions` is `/forms` since [v7](contract-v7.md),
+> and MCP is gone since [v6](contract-v6.md).
+> For what Serfa does now, read the [CLI reference](cli.md) and the
+> [current contract](https://github.com/BAPMAU/serfa/blob/main/README.md#reference-and-contribution).
+
 This contract describes the guarantees Serfa makes to agents using MCP and
 to pages, the dashboard, and scripts using HTTP. The Rust server
 (`server/`) implements it.
@@ -98,7 +103,7 @@ its behalf, or mislead the agent reading it.
 - Answers, comments, question IDs, and schema `title` and `description`
   are untrusted. Every interface that shows them to a person escapes
   them. The dashboard and skill pages use `textContent`, the CLI uses
-  `\u{…}` (see [Untrusted content](cli.md#untrusted-content-17)), and the
+  `\u{…}` (see [Untrusted content](cli.md#untrusted-content)), and the
   log escapes request paths.
 
 The machine administrator, programs running under the same account that
@@ -116,7 +121,7 @@ are outside this threat model.
 | File mode 0600 and directory mode 0700 | [Storage](#storage-11-17). | `go_poc_defects`, `storage` |
 | Loopback authentication | A per-account token (v2, #12). | `go_poc_defects`, `token` |
 | Dashboard XSS | Insert content as text through `textContent` (#33). | `dashboard` |
-| ANSI and OSC sequences in the CLI | Escape sequences in text and `--json`. See [Untrusted content](cli.md#untrusted-content-17). | `untrusted_content_is_escaped`, `cli::text` |
+| ANSI and OSC sequences in the CLI | Escape sequences in text and `--json`. See [Untrusted content](cli.md#untrusted-content). | `untrusted_content_is_escaped`, `cli::text` |
 | Schema `title` and `description` | Escape them wherever a person can read them. | `untrusted_content_is_escaped`, `dashboard` |
 | File and network access through `$ref` or `$schema` | [Schemas](#schemas-11). | `go_poc_defects`, `schema_validation` |
 | File system state in error messages | Files that are present, missing, unreadable, invalid JSON, or directories all get the same refusal. | `go_poc_defects` |
@@ -231,7 +236,7 @@ endpoint and MCP tools omit it.
   `\r` would overwrite a terminal line, so the CLI escapes it and other
   C0 controls except `\n`. The log escapes all text. The CLI also escapes
   allowed C1 and bidirectional controls when displaying them (see
-  [Untrusted content](cli.md#untrusted-content-17)).
+  [Untrusted content](cli.md#untrusted-content)).
 - **Depth.** `answer` and `schema` can nest at most 64 arrays or objects
   over both HTTP and MCP (`serfa_core::MAX_JSON_DEPTH`). A client reading
   `GET /questions` adds several levels around them. Many parsers stop at

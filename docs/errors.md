@@ -1,8 +1,7 @@
 # Serfa error contract
 
 This document defines failures and rejections across HTTP, the CLI,
-form pages, and the dashboard. It was introduced in #11 and extends
-[contract v3](contract-v3.md).
+form pages, and the dashboard. It extends [contract v3](contract-v3.md).
 
 ## Format
 
@@ -72,7 +71,7 @@ mapping before it compiles. A test keeps the table in sync with the code.
 | `server_busy` | 503 | 6 | Too many answers or pages at once: this one got no turn within 10 seconds ([contract v9](contract-v9.md#work-at-once)). Nothing was stored. Retry later. |
 | `usage` | — | 2 | CLI only. Invalid command, option, or argument. |
 | `server_unreachable` | — | 6 | CLI only. Serfa does not answer at the configured address. |
-| `server_unverified` | — | 7 | CLI only. The server failed `GET /proof` (#17), so the CLI kept the token private. Another account may hold the port, or Serfa may use a different database or an older version. |
+| `server_unverified` | — | 7 | CLI only. The server failed `GET /proof`, so the CLI kept the token private. Another account may hold the port, or Serfa may use a different database or an older version. |
 | `interrupted` | — | 130 | CLI only. The user interrupted `serfa dump`, which wrote no copy. |
 
 A dash in the HTTP column means the code never crosses the wire.
