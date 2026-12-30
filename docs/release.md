@@ -6,6 +6,10 @@ includes a source archive, two Linux archives, and their SHA-256 checksums.
 Homebrew builds with the `Cargo.lock` in the archive. This repository remains the Homebrew tap, and the `--HEAD`
 channel follows `main`.
 
+Before a minor version, run the [mutation workflow](../.github/workflows/mutation.yml) on all of `main`
+with `gh workflow run mutation.yml --ref main -f scope=workspace`, and review each
+survivor as the [coding standards](../CODING_STANDARDS.md) ask.
+
 ## Build the candidate archive
 
 Choose the release commit from the repository root. The following block

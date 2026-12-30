@@ -1,6 +1,6 @@
 //! Builds the archive from explicitly selected files and sends it via the CLI client.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -145,7 +145,7 @@ fn archive(page: &Path, resources: &[PathBuf]) -> Result<Vec<u8>, Failure> {
     }
     warn_missing(
         &html,
-        &bundle.paths,
+        outside(&bundle.paths)?,
         MAX_MISSING,
         &mut std::io::stderr().lock(),
     )?;
@@ -271,17 +271,38 @@ fn local_error(path: &Path, why: impl std::fmt::Display) -> Failure {
     Failure::invalid(text::visible(&message, false))
 }
 
-/// One line per reference to a file that `paths` lacks, `max` at most, then
+/// Whether a reference of the page names a file that `paths` lacks. A full
+/// URL, a fragment and an absolute path name no file of the bundle.
+fn outside(paths: &BTreeSet<String>) -> Result<impl Fn(&str) -> bool, Failure> {
+    let base = Url::parse("http://127.0.0.1/bundle/index.html")
+        .map_err(|e| client::unexpected(&e.to_string()))?;
+    Ok(move |reference: &str| {
+        if reference.is_empty()
+            || reference.starts_with(['/', '#'])
+            || Url::parse(reference).is_ok()
+        {
+            return false;
+        }
+        !base.join(reference).ok().is_some_and(|url| {
+            url.path().strip_prefix("/bundle/").is_some_and(|path| {
+                crate::pages::decode_path(path).is_some_and(|path| {
+                    paths.contains(if path.is_empty() { "index.html" } else { &path })
+                })
+            })
+        })
+    })
+}
+
+/// One line per reference that is `outside` the bundle, `max` at most, then
 /// how many more there are. A line keeps the start and the end of a long
-/// reference: no path of a bundle is long enough to be cut.
+/// reference: no path of a bundle is long enough to be cut. `outside` runs
+/// once per distinct reference, however often the page repeats it.
 fn warn_missing(
     html: &[u8],
-    paths: &BTreeSet<String>,
+    outside: impl Fn(&str) -> bool,
     max: usize,
     stderr: &mut impl Write,
 ) -> Result<(), Failure> {
-    let base = Url::parse("http://127.0.0.1/bundle/index.html")
-        .map_err(|e| client::unexpected(&e.to_string()))?;
     let (html, read) = crate::http::parse_bounded(&String::from_utf8_lossy(html), true, |_| false);
     if !read {
         return writeln!(
@@ -290,26 +311,17 @@ fn warn_missing(
         )
         .map_err(Failure::output);
     }
+    let mut checked: HashMap<&str, bool> = HashMap::new();
     let mut missing: usize = 0;
     for element in html.root_element().descendent_elements() {
         for attribute in ["src", "href"] {
             let Some(reference) = element.attr(attribute).map(str::trim) else {
                 continue;
             };
-            if reference.is_empty()
-                || reference.starts_with(['/', '#'])
-                || Url::parse(reference).is_ok()
+            if !*checked
+                .entry(reference)
+                .or_insert_with(|| outside(reference))
             {
-                continue;
-            }
-            let present = base.join(reference).ok().is_some_and(|url| {
-                url.path().strip_prefix("/bundle/").is_some_and(|path| {
-                    crate::pages::decode_path(path).is_some_and(|path| {
-                        paths.contains(if path.is_empty() { "index.html" } else { &path })
-                    })
-                })
-            });
-            if present {
                 continue;
             }
             missing = missing.saturating_add(1);
@@ -341,7 +353,8 @@ mod tests {
     fn warnings(html: &str, max: usize) -> String {
         let mut out = Vec::new();
         let paths = BTreeSet::from(["here.png".to_owned()]);
-        assert!(warn_missing(html.as_bytes(), &paths, max, &mut out).is_ok());
+        let outside = outside(&paths).ok().unwrap();
+        assert!(warn_missing(html.as_bytes(), outside, max, &mut out).is_ok());
         String::from_utf8(out).unwrap()
     }
 
@@ -358,6 +371,28 @@ mod tests {
             format!("{two}warning: other references outside this bundle, not listed: 1\n")
         );
         assert_eq!(warnings(page, 3), format!("{two}{c}"));
+    }
+
+    /// A repeated reference is resolved once, and still counts each time.
+    #[test]
+    fn a_repeated_reference_is_resolved_once() {
+        let page = "<img src=a.png><img src=here.png><a href=a.png>a</a>\
+                    <img src=here.png><img src=' a.png '><img src=b.png>";
+        let paths = BTreeSet::from(["here.png".to_owned()]);
+        let outside = outside(&paths).ok().unwrap();
+        let resolved = std::cell::RefCell::new(Vec::new());
+        let counted = |reference: &str| {
+            resolved.borrow_mut().push(reference.to_owned());
+            outside(reference)
+        };
+        let mut out = Vec::new();
+        assert!(warn_missing(page.as_bytes(), counted, 2, &mut out).is_ok());
+        assert_eq!(*resolved.borrow(), ["a.png", "here.png", "b.png"]);
+        let a = "warning: a.png references a file outside this bundle\n";
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{a}{a}warning: other references outside this bundle, not listed: 2\n")
+        );
     }
 
     /// The longest path a bundle takes shows whole, percent-encoded too; past

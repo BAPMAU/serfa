@@ -1110,6 +1110,42 @@ async fn a_refused_address_proposes_what_the_command_takes() {
     assert!(!why.contains("localhost"), "{why}");
 }
 
+/// `SERFA_ADDR` reaches the command: the address it alone gives is refused,
+/// before any connection. A binary that ignored it would go on to the default
+/// address, where a person's own Serfa may listen: only the CI, which has
+/// none, runs this. The empty home, without a token, stops that binary too.
+#[tokio::test]
+async fn serfa_addr_gives_the_address() {
+    if std::env::var_os("CI").is_none() {
+        // Not `eprintln!`, which `cargo test` hides when the test passes.
+        writeln!(
+            std::io::stderr(),
+            "serfa_addr_gives_the_address: ignored, it runs only where CI is set"
+        )
+        .unwrap();
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_serfa"))
+        .arg("list")
+        .env("HOME", home.path())
+        .env("SERFA_ADDR", "192.0.2.1:7777")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let o = tokio::task::spawn_blocking(|| bounded::output(child, bounded::LIMIT))
+        .await
+        .unwrap();
+    assert_eq!(exit(&o), 2, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("192.0.2.1:7777: not a loopback address"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 /// One respondent nests an answer as deep as the server takes it: `list`
 /// and `show` still read every question.
 #[tokio::test]
