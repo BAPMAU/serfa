@@ -23,7 +23,10 @@ fn a_closed_store_frees_its_base_while_processes_spawn() {
             done.send(()).unwrap();
         });
     }
-    let refused: Vec<_> = (0..2000)
+    // The same opens take about ten times longer on the macOS runner. 200 are
+    // enough there: without the unlock, more than 170 were refused on a Mac.
+    let opens = if cfg!(target_os = "macos") { 200 } else { 2000 };
+    let refused: Vec<_> = (0..opens)
         .filter_map(|_| serfa::sqlite::SqliteStore::open(&db).err())
         .collect();
     stop.store(true, Ordering::Relaxed);
