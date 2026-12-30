@@ -53,9 +53,9 @@ On Linux, the messages name the
   `127.0.0.1:7777`. It accepts only `127.0.0.1`, `localhost`, or `[::1]`,
   optionally followed by a port from 1 to 65535 with no leading zero.
   Other addresses give exit code `2`, and the message says where the address
-  comes from, such as `192.0.2.1:7777 (from SERFA_ADDR)`. After verification, the CLI pins
-  `localhost` to the address that proved it holds the token. A browser
-  resolves it again, so `dashboard` rejects `localhost`.
+  comes from, such as `192.0.2.1:7777 (from SERFA_ADDR)`. After verification,
+  the CLI pins `localhost` to the address that proved it holds the token. A
+  browser resolves it again, so `dashboard` rejects `localhost`.
 - **Client identification.** The CLI sends `User-Agent: serfa-cli/<version>`.
   The server ignores it because any client can set it. The
   [provenance](contract-v4.md#answer-provenance-17) of a CLI answer is
@@ -143,10 +143,10 @@ Each client command, except `public-url`, calls `GET /proof` before sending
 the token (#17). The CLI leaves retries to the caller because a second attempt could
 create a duplicate (#11).
 
-### `list [<prefix>] [--pending]`
+### `list`
 
-Prints one line per form, newest first. The title is the schema's
-`title`, or blank when absent.
+`serfa list [<prefix>] [--pending]` prints one line per form, newest first.
+The title is the schema's `title`, or blank when absent.
 
 ```text
 ID                         STATE     ANSWERS  CREATED           TITLE
