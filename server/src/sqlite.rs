@@ -695,6 +695,15 @@ impl Store for SqliteStore {
         .map(Some)
     }
 
+    fn schema(&self, id: &str) -> Result<Option<Json>> {
+        self.conn()
+            .query_row("SELECT schema FROM questions WHERE id = ?1", [id], |r| {
+                r.get(0).map(Json)
+            })
+            .optional()
+            .map_err(db)
+    }
+
     fn questions(&self) -> Result<Vec<Question>> {
         let conn = self.conn();
         let mut stmt = conn

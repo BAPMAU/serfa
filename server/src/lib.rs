@@ -217,6 +217,9 @@ impl serfa_core::Store for Unavailable {
     fn question(&self, _: &str) -> serfa_core::Result<Option<Question>> {
         Err(self.0.clone())
     }
+    fn schema(&self, _: &str) -> serfa_core::Result<Option<Json>> {
+        Err(self.0.clone())
+    }
     fn questions(&self) -> serfa_core::Result<Vec<Question>> {
         Err(self.0.clone())
     }
