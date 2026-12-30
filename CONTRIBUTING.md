@@ -237,3 +237,11 @@ both versions can use, such as `regex`. The old comparison target may
 therefore use a different `regex` from `main`. The checked-in comparison
 replays the upgrade from 0.60.2 to 0.63.1 and finds the expected 118
 changes, one per case and draft, including 16 from the suite.
+
+### Compare a change of `schema.rs`
+
+The same tool shows what a change of `server/src/schema.rs` accepts, refuses
+or judges otherwise. Pin the versions of the `main` lockfile in both
+`Cargo.toml` files, copy the adapter of `main` as in step 2, and run the tool.
+List the changes in the pull request, and do not commit those edits: the
+checked-in comparison stays the one of the last upgrade.

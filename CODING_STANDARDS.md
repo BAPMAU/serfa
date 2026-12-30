@@ -71,6 +71,14 @@ checks. Use this document for decisions that require reviewer judgment.
   [The probe](tools/worst-case/probe.py) measures them before and after the
   change, on the requests you give it.
   [SECURITY.md](SECURITY.md) says who can send what.
+- **Ask the library instead of imitating it.** A guard that foresees what a
+  dependency will do takes its facts from that dependency: `with_refs` in
+  `server/src/schema.rs` resolves references with the validator's own
+  `referencing`, and asks the draft which keywords it has. A second reading
+  of the same format differs one day, and then refuses good input or lets
+  the costly one through. A pull request that changes `schema.rs` lists the
+  verdicts that move: see
+  [how to compare them](CONTRIBUTING.md#compare-a-change-of-schemars).
 - **Mutation testing.** For a `core/` refactor, run `cargo mutants` with
   the manual [mutation workflow](.github/workflows/mutation.yml) to find
   changes missed by tests. It can remove branches and replace operators.
