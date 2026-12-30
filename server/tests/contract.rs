@@ -4089,6 +4089,45 @@ async fn standalone_page_is_sandboxed() {
     assert!(res.headers().contains_key("content-security-policy"));
 }
 
+/// Contract v9: only a page of Serfa shows Serfa in a frame. The policy comes
+/// with every response, whatever its route and its status; a standalone page
+/// keeps its own (`standalone_page_is_sandboxed`).
+#[tokio::test]
+async fn only_serfa_frames_its_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    assert_eq!(srv.put_page("q", "<p>Form</p>".into()).await, 200);
+    let mut wrong_host = HeaderMap::new();
+    wrong_host.insert("host", HeaderValue::from_static("example.org"));
+    let none = HeaderMap::new;
+    for (client, method, path, headers, status) in [
+        (&srv.anon, Method::GET, "/", none(), 200),
+        (&srv.http, Method::GET, "/forms/q/page", none(), 200),
+        (&srv.http, Method::GET, "/forms", none(), 200),
+        (&srv.anon, Method::GET, "/favicon.ico", none(), 200),
+        (&srv.anon, Method::GET, "/forms/q/page", none(), 401),
+        (&srv.anon, Method::GET, "/", wrong_host, 403),
+        (&srv.http, Method::GET, "/no-such-route", none(), 404),
+        (&srv.http, Method::DELETE, "/forms", none(), 405),
+    ] {
+        let sent = format!("{method} {path}");
+        let res = client
+            .request(method, format!("{}{path}", srv.url))
+            .headers(headers)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), status, "{sent}");
+        let policies: Vec<_> = res
+            .headers()
+            .get_all("content-security-policy")
+            .iter()
+            .collect();
+        assert_eq!(policies, ["frame-ancestors 'self'"], "{sent}");
+    }
+}
+
 #[tokio::test]
 async fn standalone_page_keys() {
     let dir = tempfile::tempdir().unwrap();
@@ -5033,11 +5072,11 @@ async fn the_page_link_of_a_closed_question_says_so() {
         "{cookie}"
     );
     assert_eq!(headers["cache-control"], "no-store");
-    assert!(
-        headers["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .starts_with("default-src 'none'")
+    // Its own policy, and the one of every response, in one header.
+    let policies: Vec<_> = headers.get_all("content-security-policy").iter().collect();
+    assert_eq!(
+        policies,
+        ["default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"]
     );
     assert!(
         !html.contains("http-equiv"),
@@ -5103,7 +5142,7 @@ async fn the_page_link_of_a_closed_question_says_so() {
         html.contains(r#"<meta http-equiv="refresh" content="0; url=/forms/open/page">"#),
         "{html}"
     );
-    assert!(headers.get("content-security-policy").is_none());
+    assert_eq!(headers["content-security-policy"], "frame-ancestors 'self'");
     // A wrong key opens nothing, closed or not.
     let res = srv
         .anon

@@ -5,7 +5,7 @@ use std::io::Read;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -19,6 +19,7 @@ pub const MAX_FILES: usize = 1000;
 // Room for tar headers, alignment, extended paths and end padding.
 const MAX_TAR: usize = MAX_BYTES + (4 << 20);
 const CSP: &str = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads";
+const FRAMES: &str = "frame-ancestors 'self'";
 
 pub fn valid_id(id: &str) -> bool {
     id.len() <= 128
@@ -291,9 +292,14 @@ pub async fn get(State(app): State<App>, uri: Uri) -> Result<Response, ApiError>
     Ok(([(header::CONTENT_TYPE, mime)], Body::from(data)).into_response())
 }
 
+/// The outermost layer: it sees every response, refusals included. Under
+/// `/p/`, a sandbox. Everywhere else, only a page of Serfa shows the response
+/// in a frame: added to the policy of the route when it has one, so that a
+/// response carries a single header.
 pub async fn isolate(req: Request, next: Next) -> Response {
     let standalone = req.uri().path().starts_with("/p/");
     let mut response = next.run(req).await;
+    let headers = response.headers_mut();
     if standalone {
         for (name, value) in [
             (header::CONTENT_SECURITY_POLICY, CSP),
@@ -301,10 +307,17 @@ pub async fn isolate(req: Request, next: Next) -> Response {
             (header::REFERRER_POLICY, "no-referrer"),
             (header::CACHE_CONTROL, "no-cache"),
         ] {
-            response
-                .headers_mut()
-                .insert(name, header::HeaderValue::from_static(value));
+            headers.insert(name, HeaderValue::from_static(value));
         }
+        return response;
+    }
+    let policy = match headers.get(header::CONTENT_SECURITY_POLICY) {
+        Some(own) => HeaderValue::from_bytes(&[own.as_bytes(), b"; ", FRAMES.as_bytes()].concat()),
+        None => Ok(HeaderValue::from_static(FRAMES)),
+    };
+    // Always `Ok`: a header value and visible ASCII make a header value.
+    if let Ok(policy) = policy {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     }
     response
 }

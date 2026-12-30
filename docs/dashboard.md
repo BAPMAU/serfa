@@ -19,7 +19,7 @@ it (`Réponse à « … » enregistrée.`) and removes the fragment. The person
 stays on the form when the browser has no dashboard key, since a form link
 alone does not open the dashboard, when the answer does not match the
 schema, when the form is archived, and when an
-[authorization](decision-workflow.md) is left to copy.
+[authorization](https://github.com/BAPMAU/serfa/blob/main/docs/decision-workflow.md) is left to copy.
 
 The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
@@ -75,6 +75,8 @@ accordingly.
   and reopens them: no form or answer is deleted. The browser does not send the key automatically, so it
   adds no CSRF surface, and the origin guard refuses a write from
   another origin.
+- **In a frame.** Only a page of Serfa can show the dashboard in a frame
+  ([contract v9](contract-v9.md#in-a-frame)).
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
   dashboard and form-page keys.
