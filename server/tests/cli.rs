@@ -191,7 +191,11 @@ async fn list_and_show() {
     let q: Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(q["id"], "logo");
     assert_eq!(q["answers"][1]["valid"], false);
-    assert!(q.get("page_url").is_none());
+    assert_eq!(q["page_url"], link);
+    // Without a page: null, not absent.
+    let o = srv.cli(&["show", "older", "--json"]).await;
+    let q: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(q.get("page_url"), Some(&Value::Null));
 }
 
 /// `list` gives the state of each form, in text and in JSON; `--pending` and

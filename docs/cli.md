@@ -214,7 +214,8 @@ Page: http://127.0.0.1:7777/forms/logo-color-20261103-2215/page?key=…
   the token and the same function as the server. The link carries only
   the key for that form, as in contract v2.
 
-With `--json`, returns the full form object.
+With `--json`, returns the full form object. The CLI adds `page_url`, the same
+link as `Page`, or `null` when the form has no page.
 
 ### `answer <id> <json | -> [--comment TEXT]`
 

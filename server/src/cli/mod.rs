@@ -30,7 +30,7 @@ Forms:
   ask <id> --schema <file | ->        create a form (-: standard input)
   upload <id> <page.html>             set or replace the page of a form
   list [<prefix>]                     list the forms and their state
-  show <id>                           show a form and its answers
+  show <id>                           show a form, its answers, its page link
   answer <id> <json | ->              send an answer, or --comment TEXT alone
   watch <id>                          print the answers as they arrive
   close <id>…                         close forms
@@ -583,10 +583,12 @@ impl Command {
             }
             Name::Show(id) => {
                 let body = client.get(&client::question_path(&id, "")).await?;
-                if self.json {
-                    return out(&text::json_safe(&client::check_body(body)?));
-                }
                 let page = client.has_page(&id).await?.then(|| client.page_link(&id));
+                if self.json {
+                    let form = client::check_body(body)?;
+                    let form = with_field(&form, "page_url", &page.into());
+                    return out(&text::json_safe(&form));
+                }
                 out(&text::show(
                     &client::parse_body::<text::Question>(&body)?,
                     page,
