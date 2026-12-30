@@ -22,11 +22,12 @@
 // playwright-core: (cd server/tests/browser && npm ci).
 //
 // The servers are disposable: a free port, never the 7777 of an installed serfa,
-// and a temporary --data and HOME, kept when a check fails.
+// and a temporary --data and HOME. Unless all passes, their folder is kept, and
+// named at the end, however the script ends.
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -47,6 +48,15 @@ const { values: options } = parseArgs({ options: {
 if (!options['from-binary'] !== !options['from-skill']) throw new Error('--from-binary and --from-skill go together');
 if (options.from && options['from-binary']) throw new Error('--from or --from-binary, not both');
 
+const dir = mkdtempSync(join(tmpdir(), 'serfa-upgrade-'));
+const file = name => join(dir, name);
+let server;
+process.on('exit', () => {
+  server?.kill();
+  if (existsSync(dir)) console.log(`\nkept in ${dir}: ${readdirSync(dir).join(' ')}\nto delete it: rm -rf '${dir}'`);
+});
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
+
 async function latestRelease() {
   const reply = await fetch('https://github.com/BAPMAU/serfa/releases/latest', { redirect: 'manual' });
   const tag = reply.headers.get('location')?.match(/\/releases\/tag\/(.+)$/)?.[1];
@@ -57,7 +67,7 @@ async function latestRelease() {
 const git = (...args) => execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' }).trim();
 
 async function compile(commit, kept) {
-  const tmp = mkdtempSync(join(tmpdir(), 'serfa-build-'));
+  const tmp = mkdtempSync(file('build-'));
   const source = join(tmp, 'source');
   mkdirSync(source);
   git('archive', '--output', join(tmp, 'source.tar'), commit);
@@ -89,8 +99,6 @@ const refs = given ? [options.to] : [options.to, options.from ?? await latestRel
 const [to, from = { name: given, binary: resolve(given), skill: resolve(options['from-skill']) }] =
   await Promise.all(refs.map(build));
 
-const dir = mkdtempSync(join(tmpdir(), 'serfa-upgrade-'));
-const file = name => join(dir, name);
 const HOME = file('home');
 const db = file('data/serfa.db');
 mkdirSync(HOME);
@@ -107,15 +115,15 @@ const port = await new Promise((done, fail) => {
 assert.notEqual(port, INSTALLED);
 const addr = `127.0.0.1:${port}`;
 
-let server;
 let log;
-process.on('exit', () => server?.kill());
-process.on('SIGINT', () => process.exit(130));
 
 async function start(version, ...args) {
   log = '';
   server = spawn(version.binary, ['serve', '--addr', addr, '--data', db, ...args], { env });
-  for (const out of [server.stdout, server.stderr]) out.on('data', chunk => { log += chunk; });
+  for (const out of [server.stdout, server.stderr]) out.on('data', chunk => {
+    log += chunk;
+    appendFileSync(file('server.log'), chunk);
+  });
   // The system may check a new binary for a while at its first launch.
   for (const end = Date.now() + 120_000; Date.now() < end; await sleep(100)) {
     if (server.exitCode !== null) break;
@@ -325,6 +333,6 @@ else {
 }
 
 await browser.close();
-console.log(failed ? `\n${failed} failed; data kept in ${dir}` : '\nall passed');
+console.log(failed ? `\n${failed} failed` : '\nall passed');
 if (!failed) rmSync(dir, { recursive: true });
 process.exitCode = failed ? 1 : 0;
