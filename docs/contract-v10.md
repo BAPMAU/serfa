@@ -24,6 +24,7 @@ references and of what counts in the cost of a schema. The limit does not change
 | With an `$id` in a subschema, which its references are read from | Often refused with “names nothing in the schema”, though the target was there | Accepted |
 | With a reference to nothing that no other part of the schema leads to, when v9 looked it up in the wrong place, or took it for data under a name such as `default` | Accepted | `422 schema_invalid`, “names nothing in the schema” |
 | With any other reference to nothing | “names nothing in the schema” | The same |
+| With the same `$id` in two subschemas, once resolved | Accepted, or `500 internal` | `422 schema_invalid`, with the path of the second in `details` |
 | Costly only through a definition that nothing refers to | `422 schema_invalid`, “too costly to check” | Accepted: nothing applies it |
 | Past the limit once all that its references loop through is counted, or what `unevaluatedProperties` and `unevaluatedItems` check again | Accepted | `422 schema_invalid`, “too costly to check” |
 | With `$id`s or names of fields too long for how often they repeat | Accepted | `422 schema_invalid`, “too costly to check” |
@@ -34,7 +35,8 @@ references and of what counts in the cost of a schema. The limit does not change
   names, whatever they spell.
 - **References.** A subschema with an `$id` is a scope of its own: `#/$defs/a` and
   `#a` are looked up in it, and a relative `$id` or `$ref` is resolved against the
-  `$id` around it. Nothing is read from a file or from the network, as before.
+  `$id` around it. Nothing is read from a file or from the network, as before. Two
+  subschemas cannot have the same `$id`: a reference to it could mean either.
 - **Data.** What `const`, `enum`, `default` and `examples` hold is data, and so is
   what a keyword unknown to the draft of the schema holds.
 
@@ -73,6 +75,9 @@ takes them. Each new answer is checked by the rules above:
 - A form whose schema has a reference to nothing, refused in a new form, stays as it
   is: its new answers are validated as before, since the validator never comes to
   that reference.
+- A form whose schema has the same `$id` twice stays as it is. Its new answers are
+  validated as before, unless the validator fails on the schema: they are then stored
+  with `valid: false` and an error that starts with “not checked”.
 - A form whose schema passes a limit, now that more of it counts, stays open and
   keeps its answers. Its new answers are stored with `valid: false` and the error
   “not checked: too costly to check”. To get a verdict again, create a form with a
@@ -112,6 +117,7 @@ default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors '
 |---|---|---|
 | Schema that takes long to check, for each answer | An estimate of its cost has a limit, checked before the schema is compiled. The name of a field does not change it, nor does the order of the schema. | `a_name_is_never_a_keyword`, `a_reference_is_read_from_its_own_id`, `a_dynamic_reference_counts_every_target`, `only_an_embedded_meta_schema_has_a_fixed_cost`, `a_loop_counts_the_same_from_everywhere`, `what_is_left_counts_again` |
 | Schema that takes much memory to compile | The text the validator copies has a limit, checked before the library reads the schema, and the patterns share another. | `a_long_name_counts_where_it_repeats`, `many_patterns_share_their_memory` |
+| Schema the validator fails on | An `$id` given twice is refused before the library reads the schema. A failure of the library on a stored one becomes a verdict, not an internal error. | `an_id_given_twice_is_refused_with_its_path`, `a_stored_id_taken_twice_never_panics` |
 | Answers that each make Serfa compile the schema of their form | The validator is kept, within a number and a size. | `a_validator_is_kept`, `a_kept_validator_counts_its_parts` |
 | Page of an archived form, which shows text from clients | It loads images from Serfa only, runs no script, and escapes every text it shows. | `the_page_link_of_a_closed_question_says_so` |
 

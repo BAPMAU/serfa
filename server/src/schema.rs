@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use jsonschema::error::{ValidationError, ValidationErrorKind};
-use referencing::{Draft, Registry, Resolver, SPECIFICATIONS};
+use referencing::{Draft, Registry, Resolver, SPECIFICATIONS, Uri};
 use serde_json::Value;
 use serfa_core::{Json, SchemaError, SchemaValidator};
 
@@ -354,6 +355,10 @@ struct Refs<'r> {
     pending: Vec<(usize, Place<'r>)>,
     /// The first reference that names nothing in the schema.
     unresolved: Option<String>,
+    /// The URIs the `$id`s give, and the first subschema whose own is there
+    /// already.
+    ids: HashSet<Arc<Uri<String>>>,
+    twice: Option<&'r Value>,
 }
 
 /// Stands for `$recursiveAnchor`, which has no name.
@@ -377,8 +382,20 @@ impl<'r> Refs<'r> {
         self.unresolved.as_deref().map(outside)
     }
 
-    /// Finds the dynamic anchors of `at` and of the schemas under it.
+    /// The path in `root` of the first subschema whose `$id` is taken.
+    fn repeated(&self, root: &Value) -> Option<String> {
+        let id = self.twice?;
+        path_to(id, root)
+    }
+
+    /// Finds the dynamic anchors and the `$id`s of `at` and of the schemas
+    /// under it.
     fn declare(&mut self, at: &Place<'r>) {
+        if at.draft.create_resource_ref(at.node).id().is_some()
+            && !self.ids.insert(at.resolver.base_uri())
+        {
+            self.twice.get_or_insert(at.node);
+        }
         for keyword in ["$dynamicRef", "$recursiveRef"] {
             if let Some(name) = dynamic_name(keyword, at.node) {
                 self.dynamic.entry(name).or_default().push(at.clone());
@@ -756,6 +773,25 @@ impl<'g> Loops<'g> {
     }
 }
 
+/// The JSON Pointer of `node` in `root`.
+fn path_to(node: &Value, root: &Value) -> Option<String> {
+    if std::ptr::eq(node, root) {
+        return Some(String::new());
+    }
+    let under = |name: &str, child| {
+        let name = name.replace('~', "~0").replace('/', "~1");
+        path_to(node, child).map(|rest| format!("/{name}{rest}"))
+    };
+    match root {
+        Value::Object(members) => members.iter().find_map(|(name, child)| under(name, child)),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| under(&index.to_string(), child)),
+        _ => None,
+    }
+}
+
 fn address(node: &Value) -> *const Value {
     std::ptr::from_ref(node)
 }
@@ -1111,10 +1147,14 @@ impl SchemaValidator for JsonSchema {
         }
         // The cost first: the crate's compilation of a costly schema takes
         // gigabytes before any bound of serfa could stop it.
-        match with_refs(&value, Scope::All, |refs, _| refs.dangling()) {
+        let read = with_refs(&value, Scope::All, |refs, _| {
+            (refs.repeated(&value), refs.dangling())
+        });
+        match read {
             Err(refused) => return Err(whole(refused.why())),
-            Ok(Some(why)) => return Err(whole(why)),
-            Ok(None) => {}
+            Ok((Some(path), _)) => return Err(only(&path, REPEATED)),
+            Ok((None, Some(why))) => return Err(whole(why)),
+            Ok((None, None)) => {}
         }
         let declared = value.get("$schema").and_then(Value::as_str);
         // 2020-12 then, by the strict meta-schema: every error, an unknown
@@ -1157,6 +1197,8 @@ impl SchemaValidator for JsonSchema {
         Ok(errors.into_errors())
     }
 }
+
+const REPEATED: &str = "another subschema has the same $id: a reference to it could mean either";
 
 /// The validators compiled last. A compilation takes far longer than a check,
 /// and whoever has the link of a form asks for a check: the form pays for the
@@ -1295,7 +1337,10 @@ fn build_within(
                 .dfa_size_limit(share(PATTERN_CACHE_BYTES)),
         );
     }
-    options.build(schema)
+    // The crate panics on some schemas that hold the same `$id` twice. A new
+    // one is refused before; a restored copy may hold anything.
+    std::panic::catch_unwind(AssertUnwindSafe(|| options.build(schema)))
+        .unwrap_or_else(|_| Err(ValidationError::custom("the validator failed on it")))
 }
 
 /// How many different patterns a schema may have before they share the memory
@@ -2253,6 +2298,70 @@ mod tests {
         });
         assert_eq!(check(&form), Ok(()));
         assert!(super::text(&form) < super::MAX_SCHEMA_TEXT / 4);
+    }
+
+    /// Two subschemas with one `$id`: a reference to it is ambiguous, and the
+    /// validator may stop there.
+    #[test]
+    fn an_id_is_taken_once() {
+        use serde_json::json;
+        let twice = |first: &str, second: &str| {
+            json!({
+                "$id": "https://example.com/form",
+                "$defs": {"a": {"$id": first}, "b/c": [], "d~": {"items": {"$id": second}}}
+            })
+        };
+        for (first, second) in [
+            ("x", "x"),
+            ("x", "https://example.com/x"),
+            ("x", "./y/../x"),
+            ("other", "form"),
+        ] {
+            let errors = check(&twice(first, second)).unwrap_err();
+            assert_eq!(errors.len(), 1, "{second}: {errors:?}");
+            assert_eq!(errors[0].path, "/$defs/d~0/items", "{second}");
+            assert!(errors[0].message.contains("same $id"), "{errors:?}");
+        }
+        // Another `$id`, or the word as a name or as data, is not one twice.
+        let mut other = twice("x", "y");
+        other["$defs"]["b/c"] = json!({"properties": {"$id": {"const": {"$id": "x"}}}});
+        assert_eq!(check(&other), Ok(()));
+        // Before 2019-09, one that starts with `#` names a place, as an
+        // `$anchor` does.
+        let anchors = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$id": "https://example.com/form",
+            "definitions": {"a": {"$id": "#a"}, "b": {"$id": "#b"}},
+            "allOf": [{"$ref": "#a"}, {"$ref": "#b"}]
+        });
+        assert_eq!(check(&anchors), Ok(()));
+    }
+
+    /// A stored schema with one `$id` twice keeps its verdicts, but where the
+    /// validator fails on it.
+    #[test]
+    fn a_stored_id_taken_twice_never_panics() {
+        use super::{Refusal, compile};
+        use serde_json::json;
+        let schema = |reference: &str| {
+            json!({
+                "$ref": reference,
+                "$defs": {
+                    "a": {"$id": "x", "$defs": {"n": {"$anchor": "n", "type": "string"}}},
+                    "b": {"$id": "x", "type": "integer"}
+                }
+            })
+        };
+        assert_eq!(verdict(&schema("#/$defs/b"), "1"), []);
+        assert_eq!(verdict(&schema("#/$defs/b"), r#""a""#)[0].path, "");
+        let errors = verdict(&schema("x#n"), r#""a""#);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].message.contains("no longer compiles"),
+            "{errors:?}"
+        );
+        let refused = compile(&schema("x#n")).map(|_| ()).unwrap_err();
+        assert!(matches!(refused, Refusal::Broken(_)), "{refused:?}");
     }
 
     /// Past ten, the patterns of a schema share the memory of ten.
