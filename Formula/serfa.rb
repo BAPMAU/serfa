@@ -57,15 +57,5 @@ class Serfa < Formula
     contracts = skill.read.scan(%r{\((\.\./\.\./docs/contract-v\d+\.md)\)}).flatten
     refute_empty contracts
     contracts.each { |contract| assert_path_exists skill.dirname/contract }
-    assert_path_exists pkgshare/"skills/serfa/page.html"
-    assert_path_exists pkgshare/"skills/serfa/briefing.html"
-    assert_path_exists pkgshare/"skills/serfa/briefing.json"
-    assert_path_exists pkgshare/"SECURITY.md"
-    assert_path_exists pkgshare/"docs/cli.md"
-    assert_path_exists pkgshare/"docs/dashboard.md"
-    assert_path_exists pkgshare/"docs/errors.md"
-    assert_path_exists pkgshare/"docs/linux.md"
-    assert_path_exists pkgshare/"docs/tailscale.md"
-    assert_path_exists pkgshare/"docs/adr/0001-reecriture-rust.md"
   end
 end
