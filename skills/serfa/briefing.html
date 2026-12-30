@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -146,154 +146,154 @@
        A diagram is a pre.mermaid with Mermaid source inside: write the less-than sign as &lt; and the ampersand as &amp;.
        Keep what the script reads: the h1, #qid, form#form and the #fallback block with its #fallback-text. -->
   <header>
-    <div class="meta"><span>@@ Exemple / Emails Async</span><span>⏱ ~4 min</span><span id="qid"></span></div>
-    <h1>Envoi des emails : sortir du chemin de la requête</h1>
+    <div class="meta"><span>@@ Example / Async Emails</span><span>⏱ ~4 min</span><span id="qid"></span></div>
+    <h1>Email sending: out of the request path</h1>
   </header>
-  <div class="ask"><strong>Ce que j’attends de toi</strong>
-    <p>Choisir l’architecture d’envoi des emails ; la file et le périmètre de la v1 en découlent.</p></div>
+  <div class="ask"><strong>What I need from you</strong>
+    <p>Choose how we send emails; the queue and the scope of v1 follow from it.</p></div>
 
   <div class="blocks">
     <div class="facts">
-      <div><b>12 k</b><span>emails par jour</span></div>
-      <div><b>+1,8 s</b><span>ajoutées au p95 de <code>POST /orders</code></span></div>
-      <div><b>3,2 %</b><span>d’envois en échec, <strong>jamais rejoués</strong></span></div>
+      <div><b>12k</b><span>emails a day</span></div>
+      <div><b>+1.8 s</b><span>added to the p95 of <code>POST /orders</code></span></div>
+      <div><b>3.2%</b><span>of sends fail and are <strong>never retried</strong></span></div>
     </div>
     <figure><pre class="mermaid">sequenceDiagram
   participant C as Client
   participant A as API
-  participant M as Fournisseur mail
+  participant M as Mail provider
   C->>A: POST /orders
   A->>M: send()
-  Note over A,M: jusqu'à 1,8 s
+  Note over A,M: up to 1.8 s
   M-->>A: 200 / 5xx
   A-->>C: 201 Created</pre>
-      <figcaption>Aujourd’hui : l’API attend le fournisseur avant de répondre.</figcaption></figure>
-    <div class="callout risk"><div class="ct">Le vrai coût</div>
-      <p>Quand le fournisseur renvoie une 5xx, la commande est créée mais l’email de confirmation est perdu. Le support en reçoit ~15 réclamations par semaine.</p></div>
+      <figcaption>Today: the API waits for the provider before it responds.</figcaption></figure>
+    <div class="callout risk"><div class="ct">The real cost</div>
+      <p>When the provider returns a 5xx, the order is created but the confirmation email is lost. Support gets about 15 complaints a week.</p></div>
   </div>
 
   <form id="form">
     <!-- One choice, options that differ in structure: cards with a mini-diagram (3 nodes at most) and pros/cons.
-         "Autre": an option of value __other and a text input named KEY:other. It answers {"other": "…"}, which the schema allows with anyOf (briefing.json). -->
+         "Other": an option of value __other and a text input named KEY:other. It answers {"other": "…"}, which the schema allows with anyOf (briefing.json). -->
     <section class="q" data-key="archi">
-      <h2><span class="num">01</span><span>Quelle architecture d’envoi ?</span><span class="tag costly">engageant</span></h2>
-      <p class="why">Décide si on ajoute un composant à opérer.</p>
+      <h2><span class="num">01</span><span>Which sending architecture?</span><span class="tag costly">hard to undo</span></h2>
+      <p class="why">Decides whether we add a component to operate.</p>
       <div class="opts cards">
-        <label class="opt"><span class="head"><input type="radio" name="archi" value="retry"><span class="label">Synchrone + retry</span></span>
-          <ul class="pc"><li class="pro">Aucune infra en plus</li><li class="con">Latence pire en cas d’échec</li><li class="con">Perte si l’API redémarre</li></ul>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="retry"><span class="label">Synchronous + retry</span></span>
+          <ul class="pc"><li class="pro">No extra infrastructure</li><li class="con">Worse latency on failure</li><li class="con">Lost if the API restarts</li></ul>
           <figure><pre class="mermaid">flowchart LR
   A[API] -->|send ×3| M[Mail]</pre></figure></label>
-        <label class="opt"><span class="head"><input type="radio" name="archi" value="queue"><span class="label">File + worker</span><span class="badge">Reco</span></span>
-          <ul class="pc"><li class="pro">API répond tout de suite</li><li class="pro">Rejeu garanti</li><li class="con">Un worker à déployer</li></ul>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="queue"><span class="label">Queue + worker</span><span class="badge">Pick</span></span>
+          <ul class="pc"><li class="pro">The API responds at once</li><li class="pro">Guaranteed retry</li><li class="con">A worker to deploy</li></ul>
           <figure><pre class="mermaid">flowchart LR
-  A[API] --> Q[(File)] --> W[Worker]</pre></figure></label>
-        <label class="opt"><span class="head"><input type="radio" name="archi" value="saas"><span class="label">Envoi différé du fournisseur</span></span>
-          <ul class="pc"><li class="pro">Rien à coder côté file</li><li class="con">Dépendance forte</li><li class="con">Pas de contrôle des rejeux</li></ul>
+  A[API] --> Q[(Queue)] --> W[Worker]</pre></figure></label>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="saas"><span class="label">The provider’s scheduled sending</span></span>
+          <ul class="pc"><li class="pro">No queue to build</li><li class="con">Strong dependency</li><li class="con">No control over retries</li></ul>
           <figure><pre class="mermaid">flowchart LR
   A[API] -->|schedule| M[Mail] -.webhook.-> A</pre></figure></label>
-        <label class="opt"><span class="head"><input type="radio" name="archi" value="__other"><span class="label">Autre</span></span>
-          <span class="detail">Préciser ci-dessous</span></label>
+        <label class="opt"><span class="head"><input type="radio" name="archi" value="__other"><span class="label">Other</span></span>
+          <span class="detail">Say which below</span></label>
       </div>
-      <input type="text" name="archi:other" placeholder="Autre : préciser…" hidden>
-      <div class="reco"><b>Ma reco : </b>File + worker : c’est la seule option qui supprime la perte, et le worker réutilise l’image de l’API.</div>
-      <div class="default">Sans réponse : je pars sur la file + worker.</div>
-      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="archi:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+      <input type="text" name="archi:other" placeholder="Other: say which…" hidden>
+      <div class="reco"><b>My recommendation: </b>queue + worker. It is the only option that ends the loss, and the worker reuses the API image.</div>
+      <div class="default">Without an answer: I go with the queue + worker.</div>
+      <details class="comment"><summary>Add a nuance</summary><textarea name="archi:comment" placeholder="Nuance, condition, reservation…"></textarea></details>
     </section>
 
     <!-- A follow-up that only matters for one answer: data-show-if="KEY=VALUE[,VALUE]". Options × criteria: a table. -->
     <section class="q" data-key="store" data-show-if="archi=queue">
-      <h2><span class="num">02</span><span>Sur quoi poser la file ?</span><span class="tag reversible">réversible</span></h2>
+      <h2><span class="num">02</span><span>What does the queue run on?</span><span class="tag reversible">reversible</span></h2>
       <div class="blocks"><table>
-        <thead><tr><th></th><th>Déjà en prod</th><th>Rejeu</th><th>Coût mensuel</th></tr></thead>
+        <thead><tr><th></th><th>Already in production</th><th>Retry</th><th>Monthly cost</th></tr></thead>
         <tbody>
-          <tr><td><strong>Postgres</strong> (<code>SKIP LOCKED</code>)</td><td class="yes">✓ oui</td><td class="yes">✓ transactionnel</td><td>0 €</td></tr>
-          <tr><td><strong>Redis</strong> (streams)</td><td class="no">✗ non</td><td class="yes">✓ ack</td><td>~25 €</td></tr>
-          <tr><td><strong>SQS</strong></td><td class="no">✗ non</td><td class="yes">✓ DLQ native</td><td>&lt; 1 €</td></tr>
+          <tr><td><strong>Postgres</strong> (<code>SKIP LOCKED</code>)</td><td class="yes">✓ yes</td><td class="yes">✓ transactional</td><td>€0</td></tr>
+          <tr><td><strong>Redis</strong> (streams)</td><td class="no">✗ no</td><td class="yes">✓ ack</td><td>~€25</td></tr>
+          <tr><td><strong>SQS</strong></td><td class="no">✗ no</td><td class="yes">✓ native DLQ</td><td>&lt; €1</td></tr>
         </tbody></table></div>
       <div class="opts">
-        <label class="opt"><input type="radio" name="store" value="pg"><span><span class="label">Postgres</span><span class="badge">Reco</span>
-          <span class="detail">Zéro infra, suffit largement à 12 k/jour</span></span></label>
+        <label class="opt"><input type="radio" name="store" value="pg"><span><span class="label">Postgres</span><span class="badge">Pick</span>
+          <span class="detail">No new infrastructure, more than enough for 12k a day</span></span></label>
         <label class="opt"><input type="radio" name="store" value="redis"><span><span class="label">Redis</span></span></label>
         <label class="opt"><input type="radio" name="store" value="sqs"><span><span class="label">SQS</span></span></label>
       </div>
-      <div class="reco"><b>Ma reco : </b>Postgres : le volume est 100× sous ses limites, et l’insertion se fait dans la même transaction que la commande.</div>
-      <div class="default">Sans réponse : Postgres.</div>
-      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="store:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+      <div class="reco"><b>My recommendation: </b>Postgres. The volume is 100× below its limits, and the insert happens in the same transaction as the order.</div>
+      <div class="default">Without an answer: Postgres.</div>
+      <details class="comment"><summary>Add a nuance</summary><textarea name="store:comment" placeholder="Nuance, condition, reservation…"></textarea></details>
     </section>
 
     <!-- A degree: a scale (integer). data-type="integer" turns the picked value into a number. -->
     <section class="q" data-key="delay" data-type="integer">
-      <h2><span class="num">03</span><span>Quel retard d’envoi est acceptable pour un email de confirmation ?</span></h2>
+      <h2><span class="num">03</span><span>How late can a confirmation email be?</span></h2>
       <div class="blocks"><div class="compare">
-        <div class="warn"><h4>1–2</h4><p>Worker toujours actif, polling serré.</p></div>
-        <div class="ok"><h4>3–5</h4><p>Un cron chaque minute suffit.</p></div>
+        <div class="warn"><h4>1–2</h4><p>Worker always on, tight polling.</p></div>
+        <div class="ok"><h4>3–5</h4><p>A cron job every minute is enough.</p></div>
       </div></div>
-      <div class="scale"><span class="end">instantané obligatoire</span>
+      <div class="scale"><span class="end">must be instant</span>
         <label><input type="radio" name="delay" value="1"><span class="v">1</span></label>
         <label><input type="radio" name="delay" value="2"><span class="v">2</span></label>
         <label><input type="radio" name="delay" value="3"><span class="v">3</span></label>
         <label><input type="radio" name="delay" value="4"><span class="v">4</span></label>
         <label><input type="radio" name="delay" value="5"><span class="v">5</span></label>
-        <span class="end">quelques heures, ça va</span></div>
-      <div class="default">Sans réponse : 3 (moins d’une minute).</div>
-      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="delay:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+        <span class="end">a few hours is fine</span></div>
+      <div class="default">Without an answer: 3 (under a minute).</div>
+      <details class="comment"><summary>Add a nuance</summary><textarea name="delay:comment" placeholder="Nuance, condition, reservation…"></textarea></details>
     </section>
 
     <!-- A priority order: data-type="rank"; the answer is every value, best first, once the human has moved one. -->
     <section class="q" data-key="prio" data-type="rank">
-      <h2><span class="num">04</span><span>Classe ces critères pour les arbitrages à venir.</span></h2>
+      <h2><span class="num">04</span><span>Rank these criteria for the tradeoffs to come.</span></h2>
       <ol class="rank">
-        <li data-value="rel"><span>Fiabilité (zéro email perdu)</span></li>
-        <li data-value="lat"><span>Latence de l’API</span></li>
-        <li data-value="ops"><span>Simplicité d’exploitation</span></li>
-        <li data-value="cost"><span>Coût</span></li>
+        <li data-value="rel"><span>Reliability (no lost email)</span></li>
+        <li data-value="lat"><span>API latency</span></li>
+        <li data-value="ops"><span>Ease of operation</span></li>
+        <li data-value="cost"><span>Cost</span></li>
       </ol>
-      <div class="default">Sans réponse : l’ordre affiché.</div>
-      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="prio:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+      <div class="default">Without an answer: the order shown.</div>
+      <details class="comment"><summary>Add a nuance</summary><textarea name="prio:comment" placeholder="Nuance, condition, reservation…"></textarea></details>
     </section>
 
     <!-- Several choices: checkboxes; the answer is the array of values picked. -->
     <section class="q" data-key="v1">
-      <h2><span class="num">05</span><span>Qu’est-ce qui entre dans la v1 ?</span></h2>
+      <h2><span class="num">05</span><span>What goes into v1?</span></h2>
       <div class="opts">
-        <label class="opt"><input type="checkbox" name="v1" value="backoff"><span><span class="label">Retry exponentiel</span><span class="badge">Reco</span><span class="detail">½ jour</span></span></label>
-        <label class="opt"><input type="checkbox" name="v1" value="dlq"><span><span class="label">File des échecs définitifs + alerte</span><span class="badge">Reco</span><span class="detail">½ jour</span></span></label>
-        <label class="opt"><input type="checkbox" name="v1" value="dedup"><span><span class="label">Déduplication</span><span class="detail">1 jour, utile seulement si le worker rejoue en parallèle</span></span></label>
-        <label class="opt"><input type="checkbox" name="v1" value="dash"><span><span class="label">Tableau de bord des envois</span><span class="detail">2 jours</span></span></label>
-        <label class="opt"><input type="checkbox" name="v1" value="__other"><span><span class="label">Autre</span><span class="detail">Préciser ci-dessous</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="backoff"><span><span class="label">Exponential backoff</span><span class="badge">Pick</span><span class="detail">½ day</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="dlq"><span><span class="label">Dead-letter queue + alert</span><span class="badge">Pick</span><span class="detail">½ day</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="dedup"><span><span class="label">Deduplication</span><span class="detail">1 day, only useful if the worker retries in parallel</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="dash"><span><span class="label">Sending dashboard</span><span class="detail">2 days</span></span></label>
+        <label class="opt"><input type="checkbox" name="v1" value="__other"><span><span class="label">Other</span><span class="detail">Say which below</span></span></label>
       </div>
-      <input type="text" name="v1:other" placeholder="Autre : préciser…" hidden>
-      <div class="reco"><b>Ma reco : </b>Retry et file des échecs : à eux deux ils ferment les 15 réclamations par semaine.</div>
-      <div class="default">Sans réponse : retry + file des échecs.</div>
-      <details class="comment"><summary>Ajouter une nuance</summary><textarea name="v1:comment" placeholder="Nuance, condition, réserve…"></textarea></details>
+      <input type="text" name="v1:other" placeholder="Other: say which…" hidden>
+      <div class="reco"><b>My recommendation: </b>backoff and the dead-letter queue. Together they end the 15 complaints a week.</div>
+      <div class="default">Without an answer: backoff + dead-letter queue.</div>
+      <details class="comment"><summary>Add a nuance</summary><textarea name="v1:comment" placeholder="Nuance, condition, reservation…"></textarea></details>
     </section>
 
     <!-- Words: a textarea named after the key, or an input of type text for one line, of type number for a number. -->
     <section class="q" data-key="constraints">
-      <h2><span class="num">06</span><span>Une contrainte que je ne vois pas ?</span></h2>
-      <textarea name="constraints" placeholder="Ex. : un client exige l’email avant la réponse HTTP…"></textarea>
+      <h2><span class="num">06</span><span>A constraint I do not see?</span></h2>
+      <textarea name="constraints" placeholder="E.g. a customer needs the email before the HTTP response…"></textarea>
     </section>
 
     <section class="q">
-      <h2><span class="num">+</span><span>Autre chose à ajouter ?</span></h2>
-      <textarea name="note" placeholder="Remarque libre, contrainte oubliée, question en retour…"></textarea>
+      <h2><span class="num">+</span><span>Anything else to add?</span></h2>
+      <textarea name="note" placeholder="A remark, a forgotten constraint, a question back…"></textarea>
     </section>
   </form>
 
   <div id="fallback">
-    <p>Envoi à serfa impossible : copie ce texte et colle-le dans la conversation.</p>
+    <p>Cannot send to Serfa: copy this text and paste it into the conversation.</p>
     <textarea id="fallback-text" rows="14" readonly></textarea>
   </div>
 </main>
 <footer class="bar"><div>
   <span id="progress"></span><span id="status" role="status"></span>
-  <button type="button" id="submit">Envoyer les réponses</button>
+  <button type="button" id="submit">Send the answers</button>
 </div></footer>
 
 <script>
 // The serfa contract. Keep this script as is when you adapt the page: it reads the sections of the form.
 // - The page is hosted by serfa at /forms/<id>/page and calls serfa on the same origin only.
-// - It posts {answer, comment}: the answered sections in `answer`, "Autre" as {"other": "…"}; nuances and the free note in `comment`.
+// - It posts {answer, comment}: the answered sections in `answer`, "Other" as {"other": "…"}; nuances and the free note in `comment`.
 // - It shows the outcome of every POST, valid: false and its errors included.
 // - Opened anywhere else, or when serfa refuses, it falls back to a text to copy into the conversation.
 const MERMAID = { src: 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js', // pinned and checked by SRI:
@@ -302,16 +302,16 @@ const MERMAID = { src: 'https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid
 function authorization(action, questionId, payload) {
   const section = document.createElement('section');
   const help = document.createElement('p');
-  help.textContent = 'Si ton agent demande une autorisation dans le chat, relis puis copie ce texte. Rien n’est envoyé automatiquement.';
+  help.textContent = 'If your agent asks for an authorization in the chat, review this text, then copy it. Nothing is sent automatically.';
   const text = document.createElement('textarea');
   text.className = 'authorization-text'; text.readOnly = true; text.rows = 6;
-  text.setAttribute('aria-label', 'Autorisation à copier');
-  text.value = `J’autorise l’action suivante : ${action}\nFormulaire Serfa : ${questionId}\nUniquement selon cette réponse enregistrée :\n${JSON.stringify(payload, null, 2)}`;
+  text.setAttribute('aria-label', 'Authorization to copy');
+  text.value = `I authorize this action: ${action}\nSerfa form: ${questionId}\nOnly as this saved answer says:\n${JSON.stringify(payload, null, 2)}`;
   const copy = document.createElement('button');
-  copy.type = 'button'; copy.textContent = 'Copier l’autorisation';
+  copy.type = 'button'; copy.textContent = 'Copy the authorization';
   copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(text.value); copy.textContent = 'Copié'; }
-    catch { text.focus(); text.select(); copy.textContent = 'Sélectionné : copie le texte'; }
+    try { await navigator.clipboard.writeText(text.value); copy.textContent = 'Copied'; }
+    catch { text.focus(); text.select(); copy.textContent = 'Selected: copy the text'; }
   };
   section.append(help, text, copy);
   return section;
@@ -336,14 +336,14 @@ if (id) fetch(base).then(r => r.json()).then(q => {
   questionId = q.id;
   required = new Set(q.schema?.required);
   sections.filter(s => required.has(s.dataset.key)).forEach(s => s.querySelector('h2').append(
-    Object.assign(document.createElement('span'), { className: 'tag required', textContent: 'obligatoire' })));
+    Object.assign(document.createElement('span'), { className: 'tag required', textContent: 'required' })));
   action = typeof q.schema?.['x-serfa-action'] === 'string' ? q.schema['x-serfa-action'].trim() : '';
   if (action) {
     const context = document.createElement('p');
-    context.textContent = 'Action à autoriser dans le chat : ' + action;
+    context.textContent = 'Action to authorize in the chat: ' + action;
     form.before(context);
   }
-  document.getElementById('qid').textContent = q.id + (n ? ` · ${n} réponse${n > 1 ? 's' : ''} déjà postée${n > 1 ? 's' : ''} (la dernière compte)` : '');
+  document.getElementById('qid').textContent = q.id + (n ? ` · ${n} answer${n > 1 ? 's' : ''} already sent (the last one counts)` : '');
   closed = !!q.closure;
   if (closed) document.querySelector('h1').after(closedBanner(q.closure));
 }).catch(() => {});
@@ -355,24 +355,24 @@ function closedBanner(c) {
   box.setAttribute('role', 'alert');
   const by = c.reason === 'superseded' && c.superseded_by;
   const state = Object.assign(document.createElement('span'), { className: 'state' });
-  if (by) state.append('Archivé, remplacé par ', Object.assign(document.createElement('b'), { textContent: by }));
-  else state.textContent = 'Archivé';
+  if (by) state.append('Archived, replaced by ', Object.assign(document.createElement('b'), { textContent: by }));
+  else state.textContent = 'Archived';
   box.append(state);
   if (c.comment) box.append(Object.assign(document.createElement('blockquote'), { textContent: c.comment }));
   if (by) {
     const p = document.createElement('p');
-    p.append(Object.assign(document.createElement('a'), { href: `/forms/${encodeURIComponent(by)}/page`, textContent: `Ouvrir ${by}` }));
+    p.append(Object.assign(document.createElement('a'), { href: `/forms/${encodeURIComponent(by)}/page`, textContent: `Open ${by}` }));
     box.append(p);
   }
   box.append(Object.assign(document.createElement('p'), { className: 'note',
-    textContent: 'Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.' }));
+    textContent: 'An answer sent now is kept, but nobody is notified.' }));
   return box;
 }
 
 // Rank: ↑ ↓ buttons; the order counts once the human has moved an item.
 form.querySelectorAll('ol.rank').forEach(ol => ol.querySelectorAll('li').forEach(li => {
   for (const [text, dir] of [['↑', -1], ['↓', 1]]) {
-    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: dir < 0 ? 'Monter' : 'Descendre' });
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: dir < 0 ? 'Move up' : 'Move down' });
     b.onclick = () => {
       const sib = dir < 0 ? li.previousElementSibling : li.nextElementSibling;
       if (!sib) return;
@@ -395,7 +395,7 @@ function read(s) {
     const boxes = [...s.querySelectorAll(`input[name="${key}"]:is([type=radio], [type=checkbox])`)];
     if (boxes.length) {
       const picked = boxes.filter(b => b.checked).map(b => b.value);
-      // "Autre" answers {"other": "<the text>"}: never taken for one of the options.
+      // "Other" answers {"other": "<the text>"}: never taken for one of the options.
       r.unspecified = picked.includes('__other') && !text(key + ':other');
       const vals = picked.filter(v => v !== '__other' || !r.unspecified)
         .map(v => v === '__other' ? { other: text(key + ':other') } : s.dataset.type === 'integer' ? Number(v) : v);
@@ -418,14 +418,14 @@ function collect() {
   sections.filter(visible).forEach((s, i) => {
     const key = s.dataset.key, r = read(s);
     if (r.value !== undefined) answer[key] = r.value;
-    if (r.comment) notes.push(`${key} — Nuance : ${r.comment}`);
-    lines.push(`${i + 1}. ${title(s)}`, '   → ' + (r.value !== undefined ? JSON.stringify(r.value) : '(sans réponse)'));
-    if (r.comment) lines.push('   Nuance : ' + r.comment);
+    if (r.comment) notes.push(`${key} — Nuance: ${r.comment}`);
+    lines.push(`${i + 1}. ${title(s)}`, '   → ' + (r.value !== undefined ? JSON.stringify(r.value) : '(no answer)'));
+    if (r.comment) lines.push('   Nuance: ' + r.comment);
   });
-  if (text('note')) { notes.push(text('note')); lines.push('', 'Remarque : ' + text('note')); }
+  if (text('note')) { notes.push(text('note')); lines.push('', 'Remark: ' + text('note')); }
   const out = { comment: notes.join('\n') };
   if (Object.keys(answer).length) out.answer = answer;
-  out.text = [`Réponses — ${document.querySelector('h1').textContent}${id ? ` (formulaire serfa ${id})` : ''}`, '', ...lines,
+  out.text = [`Answers — ${document.querySelector('h1').textContent}${id ? ` (Serfa form ${id})` : ''}`, '', ...lines,
     '', 'answer: ' + JSON.stringify(out.answer ?? null)].join('\n');
   return out;
 }
@@ -470,9 +470,9 @@ function refresh() {
   const live = sections.filter(visible);
   const n = live.filter(s => answered(read(s))).length;
   const progress = document.getElementById('progress');
-  progress.textContent = `${n} / ${live.length} répondue${n > 1 ? 's' : ''}`;
+  progress.textContent = `${n} / ${live.length} answered`;
   const next = live.find(s => !answered(read(s)));
-  if (next) progress.append(Object.assign(document.createElement('a'), { href: '#' + (next.id ||= 'q-' + next.dataset.key), textContent: 'suivante →' }));
+  if (next) progress.append(Object.assign(document.createElement('a'), { href: '#' + (next.id ||= 'q-' + next.dataset.key), textContent: 'next →' }));
   save();
 }
 
@@ -486,9 +486,9 @@ function mark(s, i) {
   s.classList.add('missing');
   const vague = read(s).unspecified, rank = s.querySelector('ol.rank');
   const note = Object.assign(document.createElement('p'), { className: 'missing-note', id: 'missing-' + i,
-    textContent: vague ? 'Précise « Autre » avant d’envoyer.' : rank ? 'Déplace un élément, ou garde l’ordre affiché.' : 'Il manque ta réponse à cette question.' });
+    textContent: vague ? 'Say what “Other” is before you send.' : rank ? 'Move an item, or keep the order shown.' : 'Your answer to this question is missing.' });
   if (rank) {
-    const keep = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Garder cet ordre' });
+    const keep = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Keep this order' });
     keep.onclick = () => { rank.dataset.touched = '1'; refresh(); };
     note.append(keep);
   }
@@ -505,7 +505,7 @@ function showMissing(missing, intro, outro = '') {
   const [control] = missing.map(mark), rest = missing.length - 1;
   missing[0].scrollIntoView();
   control.focus({ preventScroll: true });
-  say('bad', `${intro} : ${title(missing[0])}` + (rest ? ` (et ${rest} autre${rest > 1 ? 's' : ''})` : '') + outro);
+  say('bad', `${intro}: ${title(missing[0])}` + (rest ? ` (and ${rest} more)` : '') + outro);
 }
 async function submit() {
   authorizationPanel?.remove();
@@ -515,12 +515,12 @@ async function submit() {
   say('', '');
   const c = collect();
   const vague = sections.filter(s => visible(s) && read(s).unspecified);
-  if (vague.length) return showMissing(vague, 'Précise « Autre »');
+  if (vague.length) return showMissing(vague, 'Say what “Other” is');
   const missing = sections.filter(s => visible(s) && required.has(s.dataset.key) && read(s).value === undefined);
-  if (!c.answer && !c.comment && missing.length) return showMissing(missing, 'Rien à envoyer. Réponds d’abord à');
+  if (!c.answer && !c.comment && missing.length) return showMissing(missing, 'Nothing to send. Answer this first');
   const submittedAction = action;
   const submittedRevision = revision;
-  if (!c.answer && !c.comment) return say('bad', 'Rien à envoyer.');
+  if (!c.answer && !c.comment) return say('bad', 'Nothing to send.');
   const button = document.getElementById('submit');
   button.disabled = true; // a double click would post twice
   try {
@@ -530,16 +530,16 @@ async function submit() {
       const out = await r.json().catch(() => ({}));
       // An answer to a closed form is kept, but nobody waits for it (contract v5). Read again: it may have closed since.
       if (r.ok) closed = await fetch(base).then(r => r.json()).then(q => !!q.closure).catch(() => closed);
-      const alone = closed ? '\nFormulaire archivé : personne n’est prévenu.' : '';
+      const alone = closed ? '\nThis form is archived: nobody is notified.' : '';
       // serfa keeps an answer without a required question, and flags it: the person completes the form and sends it again.
       // A comment alone is valid: they say why they do not answer.
       if (r.ok && out.valid === false && missing.length) {
         const names = missing.map(s => `"${s.dataset.key}" is a required property`);
-        return showMissing(missing, 'Réponse enregistrée, mais incomplète. Complète puis renvoie',
-          (out.errors || []).filter(e => !names.includes(e.message)).map(e => `\n${e.path || '/'} : ${e.message}`).join('') + alone);
+        return showMissing(missing, 'Answer saved, but incomplete. Complete it, then send it again',
+          (out.errors || []).filter(e => !names.includes(e.message)).map(e => `\n${e.path || '/'}: ${e.message}`).join('') + alone);
       }
-      if (r.ok && out.valid === false) return say('bad', 'Réponse enregistrée, mais non conforme au schéma :\n' + (out.errors || []).map(e => `${e.path || '/'} : ${e.message}`).join('\n') + alone);
-      if (r.ok && closed) return say('wait', 'Réponse enregistrée.' + alone);
+      if (r.ok && out.valid === false) return say('bad', 'Answer saved, but it does not match the schema:\n' + (out.errors || []).map(e => `${e.path || '/'}: ${e.message}`).join('\n') + alone);
+      if (r.ok && closed) return say('wait', 'Answer saved.' + alone);
       if (r.ok && out.valid === true && submittedAction && revision === submittedRevision) {
         authorizationPanel = authorization(submittedAction, questionId, { answer: c.answer, comment: c.comment });
         form.after(authorizationPanel);
@@ -547,14 +547,14 @@ async function submit() {
       // Done: back to the dashboard, which confirms the answer, if this browser can read it. An action keeps its text to copy.
       if (r.ok && out.valid === true && questionId && !action && revision === submittedRevision && localStorage.getItem('serfa_dashboard_key'))
         location.assign('/#answered=' + encodeURIComponent(questionId));
-      if (r.ok) return say('ok', '✓ Réponse enregistrée' + (out.created_at ? ' le ' + new Date(out.created_at).toLocaleString('fr-FR') : ''));
-      const details = (out.error?.details ?? []).map(d => `\n${d.path || '/'} : ${d.message}`).join('');
+      if (r.ok) return say('ok', '✓ Answer saved' + (out.created_at ? ' on ' + new Date(out.created_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) : ''));
+      const details = (out.error?.details ?? []).map(d => `\n${d.path || '/'}: ${d.message}`).join('');
       if (r.status !== 401 && r.status !== 403) return say('bad', `${r.status} · ${out.error?.message ?? out.error ?? r.statusText}${details}`);
     }
     document.getElementById('fallback-text').value = c.text;
     fb.style.display = 'block';
-    try { await navigator.clipboard.writeText(c.text); say('', 'Copié : colle-le dans la conversation'); }
-    catch { say('', 'Copie le texte en bas de page'); }
+    try { await navigator.clipboard.writeText(c.text); say('', 'Copied: paste it into the conversation'); }
+    catch { say('', 'Copy the text at the bottom of the page'); }
     fb.scrollIntoView({ behavior: 'smooth' });
   } finally { button.disabled = false; }
 }
@@ -573,7 +573,7 @@ if (document.querySelector('pre.mermaid')) {
       theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'neutral' });
     for (const [i, pre] of document.querySelectorAll('pre.mermaid').entries()) {
       try { pre.innerHTML = (await mermaid.render('mmd-' + i, pre.textContent)).svg; }
-      catch (e) { pre.append('\n(schéma non rendu : ' + e.message + ')'); }
+      catch (e) { pre.append('\n(diagram not rendered: ' + e.message + ')'); }
     }
   };
   document.head.append(s);
