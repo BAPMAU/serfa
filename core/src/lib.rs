@@ -662,12 +662,6 @@ impl Serfa {
         self.store.questions()
     }
 
-    /// The answers of a question past the first `after` (all when `after` is 0).
-    pub fn answers_after(&self, id: &str, after: usize) -> Result<Vec<Answer>> {
-        let mut answers = self.get(id)?.answers;
-        Ok(answers.split_off(after.min(answers.len())))
-    }
-
     /// What a watcher past the first `after` answers gets: the others, and
     /// the closure if there is one.
     pub fn watch(&self, id: &str, after: usize) -> Result<(Vec<Answer>, Option<Closure>)> {
@@ -1400,26 +1394,6 @@ mod tests {
     }
 
     #[test]
-    fn answers_after_skips_the_first_ones() {
-        let (s, _) = serfa();
-        s.create_question("q", json(r#""string""#)).unwrap();
-        for c in ["a", "b", "c"] {
-            s.add_answer("q", None, c.into()).unwrap();
-        }
-        let comments = |after| -> Vec<String> {
-            s.answers_after("q", after)
-                .unwrap()
-                .into_iter()
-                .map(|a| a.comment)
-                .collect()
-        };
-        assert_eq!(comments(0), ["a", "b", "c"]);
-        assert_eq!(comments(2), ["c"]);
-        assert!(comments(9).is_empty());
-        assert_eq!(s.answers_after("nope", 0), Err(Error::NotFound));
-    }
-
-    #[test]
     fn a_page_is_hosted_and_replaced() {
         let (s, _) = serfa();
         s.create_question("q", json(r#""string""#)).unwrap();
@@ -1774,6 +1748,7 @@ mod tests {
         assert_eq!(closure.map(|c| c.reason), Some(Reason::Cancelled));
         assert_eq!(s.watch("q", 1).unwrap().0, [after]);
         assert!(s.watch("q", 2).unwrap().0.is_empty());
+        assert!(s.watch("q", 9).unwrap().0.is_empty());
         assert_eq!(s.watch("nope", 0), Err(Error::NotFound));
     }
 

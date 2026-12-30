@@ -10,6 +10,10 @@
   `cargo-audit`, and `npm-audit` must pass to merge. Reviewers follow the
   [coding standards](CODING_STANDARDS.md).
 
+A number such as `#17` in a code comment, a contract, or the ADR comes from the
+tracker used before this repository was public. It is not the issue that has this
+number here.
+
 The [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in this project.
 
 ## Run the CI checks from a fresh clone

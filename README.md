@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/brand/serfa-le-retour.png" alt="Serfa logo" width="480">
+</p>
+
 # Serfa
 
 Serfa lets an AI agent or script ask a person for a decision in a browser and
@@ -139,7 +143,7 @@ running and follow that example first.
 
 A form, dashboard, or standalone page link grants access to its content.
 Keep these links private. See the [security policy](SECURITY.md) for what each
-link opens and the [CLI reference](docs/cli.md#dump-file-and-restore-file-23)
+link opens and the [CLI reference](docs/cli.md#dump-file-and-restore-file)
 for SQLite backups and restores.
 
 ## Publish a standalone HTML page
@@ -204,7 +208,7 @@ See the [CLI reference](docs/cli.md) for commands, formats, and exit codes.
 
 ## Agent skill
 
-See the [one-page guide to HTML forms and design (in French)](docs/templates-design.fr.md)
+See the [one-page guide to HTML forms and design](docs/templates-design.md)
 for examples of customizing the form page.
 
 An agent uses Serfa through the `serfa` command line. The
@@ -261,8 +265,6 @@ To stay on the development channel, use
 
 `serfa --version` shows the release version, or `HEAD-<commit>` for development. The skill
 symlink goes through `opt/serfa`, so new sessions use the updated skill.
-If you installed the Go prototype, see the
-[migration guide](docs/migration-go.md).
 
 From 0.1.1 or earlier, read the [notes of version 0.2.0](docs/releases/v0.2.0.md)
 first. It no longer speaks MCP: if you connected Claude Code to Serfa that way,
@@ -274,11 +276,16 @@ command that replaces each tool.
 ## Reference and contribution
 
 - [CLI reference](docs/cli.md)
-- [Form, dashboard, and HTTP contracts](docs/contract-v3.md)
-- [Standalone page and answer provenance contracts](docs/contract-v4.md)
-- [Closing, reopening, and linking forms contract](docs/contract-v5.md)
+- [Current contract, v10](docs/contract-v10.md): the names of fields in a schema,
+  and an interface in English. It builds on the earlier ones:
+  - [v9](docs/contract-v9.md): a stricter public address, and limits on work at once
+  - [v8](docs/contract-v8.md): limits on the answers of a form, and the public address
+  - [v7](docs/contract-v7.md): `/questions` renamed `/forms`
+  - [v6](docs/contract-v6.md): MCP removed
+  - [v5](docs/contract-v5.md): closing, reopening, and linking forms
+  - [v4](docs/contract-v4.md): standalone pages and answer provenance
+  - [v3](docs/contract-v3.md): forms, dashboard, and HTTP
 - [Answer from your phone with Tailscale](docs/tailscale.md)
-- [Current contract](docs/contract-v10.md)
 - [Contribution guide and CI commands](CONTRIBUTING.md)
 
 ## License

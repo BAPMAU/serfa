@@ -419,4 +419,62 @@ mod tests {
         let r = serfa.add_answer("x", Some(answer), String::new());
         assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
     }
+
+    /// Every call to the store of a degraded serfa fails with the reason the
+    /// base could not be opened: none says that a write is done, or that a
+    /// form does not exist. A method added to `Store` is added here.
+    #[test]
+    fn the_store_of_a_degraded_serfa_only_gives_the_reason() {
+        use serfa_core::{
+            Answer, AnswerProvenance, Closure, ClosureProvenance, Json, Links, Question, Reason,
+            Store, Timestamp,
+        };
+        let why = serfa_core::Error::Unavailable("the base is damaged".into());
+        let store = super::Unavailable(why.clone());
+        let at = Timestamp("2026-12-30T10:00:00Z".into());
+        let question = Question {
+            id: "q".into(),
+            schema: Json("{}".into()),
+            created_at: at.clone(),
+            answers: Vec::new(),
+            has_page: false,
+            closure: None,
+            links: Vec::new(),
+            reopened_at: None,
+        };
+        let closure = Closure {
+            reason: Reason::Cancelled,
+            comment: String::new(),
+            closed_at: at.clone(),
+            provenance: ClosureProvenance::AccountToken,
+        };
+        let answer = Answer {
+            answer: None,
+            comment: "x".into(),
+            valid: true,
+            errors: Vec::new(),
+            created_at: at.clone(),
+            provenance: AnswerProvenance::Unknown,
+        };
+        let ids = ["q".to_owned()];
+        let calls = [
+            (
+                "insert_question",
+                store.insert_question(&question, &Links::default(), &closure),
+            ),
+            ("link_use", store.link_use("q", &at).map(drop)),
+            ("append_answer", store.append_answer("q", &answer)),
+            ("close", store.close(&ids, &closure)),
+            ("reopen", store.reopen(&ids, &at)),
+            ("follow", store.follow("q", &ids)),
+            ("question", store.question("q").map(drop)),
+            ("schema", store.schema("q").map(drop)),
+            ("questions", store.questions().map(drop)),
+            ("set_page", store.set_page("q", "<p>x</p>")),
+            ("page", store.page("q").map(drop)),
+        ];
+        for (call, result) in calls {
+            assert_eq!(result, Err(why.clone()), "{call}");
+        }
+    }
 }

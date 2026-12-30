@@ -1,5 +1,10 @@
 # Serfa contract v6 — One way in for agents
 
+> **An earlier contract.** `/questions` is `/forms` since [v7](contract-v7.md),
+> and MCP is gone since this version.
+> For what Serfa does now, read the [CLI reference](cli.md) and the
+> [current contract](https://github.com/BAPMAU/serfa/blob/main/README.md#reference-and-contribution).
+
 [Contract v5](contract-v5.md) still applies, and through it contracts v4 and
 v3, except for everything they say of MCP. V6 removes the MCP server: agents
 and scripts use the [`serfa` command line](cli.md), a client of the HTTP API.

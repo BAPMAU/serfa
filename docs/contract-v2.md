@@ -1,5 +1,10 @@
 # Serfa contract v2
 
+> **An earlier contract.** `/questions` is `/forms` since [v7](contract-v7.md),
+> and MCP is gone since [v6](contract-v6.md).
+> For what Serfa does now, read the [CLI reference](cli.md) and the
+> [current contract](https://github.com/BAPMAU/serfa/blob/main/README.md#reference-and-contribution).
+
 This contract describes the guarantees Serfa makes to agents using MCP and
 pages or scripts using HTTP. The Rust server (`server/`) follows
 [contract v3](contract-v3.md), which builds on v2 and adds the dashboard.
