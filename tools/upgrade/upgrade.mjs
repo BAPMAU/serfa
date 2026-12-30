@@ -11,30 +11,34 @@
 //   --to           the version to update to, HEAD by default
 //
 // The old version makes forms, answers, pages and a copy of the database. The new
-// one takes over the same data, then the old one comes back. Prints one line per
-// check, and exits with 1 if one failed: a regression, or a break that the release
-// notes must announce. A step the old version has no command for is skipped.
+// one takes over the same data, then the old one comes back, and last is updated
+// again with a public address. Prints one line per check, and exits with 1 if one
+// failed: a regression, or a break that the release notes must announce. A `known`
+// line is a break they announce already. A step the old version has no command for
+// is skipped.
 //
 // Each REF is built in release from its own copy, kept in target/upgrade/:
 // uncommitted changes are not tried. Needs git, cargo, Google Chrome, and
 // playwright-core: (cd server/tests/browser && npm ci).
 //
 // The servers are disposable: a free port, never the 7777 of an installed serfa,
-// and a temporary --data and HOME, kept when a check fails.
+// and a temporary --data and HOME. Unless all passes, their folder is kept, and
+// named at the end, however the script ends.
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const INSTALLED = 7777;
+const PUBLIC = 'https://serfa.example'; // a reserved name: it leads nowhere, and nothing opens it
 const { chromium } = createRequire(join(ROOT, 'server/tests/browser/'))('playwright-core');
 
 const { values: options } = parseArgs({ options: {
@@ -43,6 +47,15 @@ const { values: options } = parseArgs({ options: {
 } });
 if (!options['from-binary'] !== !options['from-skill']) throw new Error('--from-binary and --from-skill go together');
 if (options.from && options['from-binary']) throw new Error('--from or --from-binary, not both');
+
+const dir = mkdtempSync(join(tmpdir(), 'serfa-upgrade-'));
+const file = name => join(dir, name);
+let server;
+process.on('exit', () => {
+  server?.kill();
+  if (existsSync(dir)) console.log(`\nkept in ${dir}: ${readdirSync(dir).join(' ')}\nto delete it: rm -rf '${dir}'`);
+});
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
 
 async function latestRelease() {
   const reply = await fetch('https://github.com/BAPMAU/serfa/releases/latest', { redirect: 'manual' });
@@ -54,7 +67,7 @@ async function latestRelease() {
 const git = (...args) => execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' }).trim();
 
 async function compile(commit, kept) {
-  const tmp = mkdtempSync(join(tmpdir(), 'serfa-build-'));
+  const tmp = mkdtempSync(file('build-'));
   const source = join(tmp, 'source');
   mkdirSync(source);
   git('archive', '--output', join(tmp, 'source.tar'), commit);
@@ -66,17 +79,46 @@ async function compile(commit, kept) {
   const partial = `${kept}.${process.pid}`;
   cpSync(join(source, 'skills/serfa'), join(partial, 'skill'), { recursive: true });
   copyFileSync(join(tmp, 'target/release/serfa'), join(partial, 'serfa'));
-  renameSync(partial, kept);
+  // Two trials may take over an abandoned lock at the same instant, and both build.
+  if (existsSync(kept)) rmSync(partial, { recursive: true });
+  else renameSync(partial, kept);
   rmSync(tmp, { recursive: true });
 }
 
-const compiling = {}; // two refs can name one commit
+// The lock holds the pid of its trial. A trial that died leaves its lock behind.
+function abandoned(lock) {
+  let pid;
+  try { pid = Number(readFileSync(lock, 'utf8')); } catch { return false; } // released just now
+  try { process.kill(pid, 0); } catch (error) { return error.code === 'ESRCH'; }
+  return false;
+}
+
+// Trials side by side, or two refs that name one commit, share one build.
 async function build(ref) {
   const commit = git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}');
   const kept = join(ROOT, 'target/upgrade', commit);
-  if (!existsSync(kept)) {
-    console.error(`building ${ref} (${commit.slice(0, 7)})`);
-    await (compiling[commit] ??= compile(commit, kept));
+  const lock = `${kept}.lock`;
+  mkdirSync(dirname(kept), { recursive: true });
+  for (let waiting = false; !existsSync(kept);) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (abandoned(lock)) rmSync(lock, { force: true });
+      else {
+        if (!waiting) console.error(`waiting for the build of ${ref} (${commit.slice(0, 7)}), locked by ${lock}`);
+        waiting = true;
+        await sleep(500);
+      }
+      continue;
+    }
+    try {
+      if (existsSync(kept)) break; // built just before the lock was free
+      console.error(`building ${ref} (${commit.slice(0, 7)})`);
+      await compile(commit, kept);
+    } finally {
+      rmSync(lock, { force: true });
+    }
   }
   return { name: `${ref} (${commit.slice(0, 7)})`, binary: join(kept, 'serfa'), skill: join(kept, 'skill') };
 }
@@ -86,8 +128,6 @@ const refs = given ? [options.to] : [options.to, options.from ?? await latestRel
 const [to, from = { name: given, binary: resolve(given), skill: resolve(options['from-skill']) }] =
   await Promise.all(refs.map(build));
 
-const dir = mkdtempSync(join(tmpdir(), 'serfa-upgrade-'));
-const file = name => join(dir, name);
 const HOME = file('home');
 const db = file('data/serfa.db');
 mkdirSync(HOME);
@@ -104,15 +144,15 @@ const port = await new Promise((done, fail) => {
 assert.notEqual(port, INSTALLED);
 const addr = `127.0.0.1:${port}`;
 
-let server;
 let log;
-process.on('exit', () => server?.kill());
-process.on('SIGINT', () => process.exit(130));
 
-async function start(version) {
+async function start(version, ...args) {
   log = '';
-  server = spawn(version.binary, ['serve', '--addr', addr, '--data', db], { env });
-  for (const out of [server.stdout, server.stderr]) out.on('data', chunk => { log += chunk; });
+  server = spawn(version.binary, ['serve', '--addr', addr, '--data', db, ...args], { env });
+  for (const out of [server.stdout, server.stderr]) out.on('data', chunk => {
+    log += chunk;
+    appendFileSync(file('server.log'), chunk);
+  });
   // The system may check a new binary for a while at its first launch.
   for (const end = Date.now() + 120_000; Date.now() < end; await sleep(100)) {
     if (server.exitCode !== null) break;
@@ -128,9 +168,11 @@ async function stop() {
 }
 
 // `code` and the text of the command, whether it succeeds or not.
-function run(version, ...args) {
+const run = (version, ...args) => runOffline(version, ...args, '--addr', addr);
+// The same for a command that contacts no server, and refuses --addr.
+function runOffline(version, ...args) {
   try {
-    const out = execFileSync(version.binary, [...args, '--addr', addr, '--data', db],
+    const out = execFileSync(version.binary, [...args, '--data', db],
       { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
     return { code: 0, out: out.trim() };
   } catch (error) {
@@ -145,10 +187,10 @@ function serfa(version, ...args) {
 }
 
 let failed = 0;
-async function check(what, step) {
+async function check(what, step, passed = 'ok') {
   try {
     const detail = await step();
-    console.log(`ok    ${what}${detail ? `: ${detail}` : ''}`);
+    console.log(`${passed.padEnd(6)}${what}${detail ? `: ${detail}` : ''}`);
   } catch (error) {
     failed++;
     console.log(`FAIL  ${what}: ${error.message.split('\n')[0].replaceAll(dir, '')}`);
@@ -286,9 +328,40 @@ await check('database moved aside, copy restored', () => {
   return same(before, snapshot(from));
 });
 await check('old link of a form: send', async () => send(from, 'form', await open(links.form), 'blue'));
-
 await stop();
+
+console.log('\n# With a public address');
+// Kept by a command since 0.2.1, given to each start by an option in 0.2.0.
+const keepAddress = version => runOffline(version, 'public-url', PUBLIC);
+const kept = keepAddress(from);
+if (kept.code) assert.match(kept.out, /unknown command/);
+const published = await start(from, ...(kept.code ? ['--public-url', PUBLIC] : [])).then(() => true, error => {
+  if (!error.message.includes('unknown option --public-url')) throw error;
+  return false;
+});
+if (!published) console.log('skip  the old version has no public address');
+else {
+  const before = snapshot(from);
+  assert.ok(before.forms.form.page_url.startsWith(`${PUBLIC}/`), before.forms.form.page_url);
+  if (kept.code) {
+    await check('the new command, while the old server still runs', () => {
+      const { code, out } = run(to, 'list');
+      assert.equal(code, 7, `exits with ${code}, and docs/releases/v0.2.1.md announces 7: ${out}`);
+      assert.match(out, /restart/);
+      return 'exits with 7 until the restart, as docs/releases/v0.2.1.md announces';
+    }, 'known');
+    await check('serfa public-url keeps the address', () => {
+      const { code, out } = keepAddress(to);
+      assert.equal(code, 0, out);
+    });
+  } else await check('the new command, while the old server still runs', () => same(before, snapshot(to)));
+  await stop();
+  await start(to);
+  await check('restarted without --public-url: data and public links kept', () => same(before, snapshot(to)));
+  await stop();
+}
+
 await browser.close();
-console.log(failed ? `\n${failed} failed; data kept in ${dir}` : '\nall passed');
+console.log(failed ? `\n${failed} failed` : '\nall passed');
 if (!failed) rmSync(dir, { recursive: true });
 process.exitCode = failed ? 1 : 0;

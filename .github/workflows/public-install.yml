@@ -1,0 +1,57 @@
+name: Public installation
+
+# Installs the published release as a person does, from the public tap. Run it once the
+# formula points to the release (docs/release.md). homebrew.yml tries a candidate instead.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release that the public formula installs, such as v0.2.1 (the latest one if empty)
+
+permissions:
+  contents: read
+
+jobs:
+  public-install:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_ANALYTICS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag=${INPUT_TAG:-$(gh release view --json tagName --jq .tagName)}
+          echo "TAG=$tag" | tee -a "$GITHUB_ENV"
+      - name: Trust the public formula
+        run: |
+          brew tap bapmau/serfa https://github.com/bapmau/serfa
+          brew trust --formula bapmau/serfa/serfa
+      # Runs the guide's own commands, so a mistake in them fails here.
+      - name: Install and start it with the commands of docs/release.md, then answer a form
+        run: |
+          # The sh block of step 4, for the chosen release.
+          awk '/^4\. / { on = 1 } on && /^   ```$/ { exit } on && code { print }
+            on && /^   ```sh$/ { code = 1 }' docs/release.md |
+            sed -e 's/^   //' -e 's/^tag=.*/tag=$TAG/' > "$RUNNER_TEMP/guide.sh"
+          grep -qx 'tag=$TAG' "$RUNNER_TEMP/guide.sh"
+          set -x
+          # Sourced: its trap stops the service when this step ends.
+          . "$RUNNER_TEMP/guide.sh"
+
+          page="$share/skills/serfa/page.html"
+          link=$(serfa ask install-check --json --page "$page" \
+            --schema "$stage/serfa-$version/examples/quickstart/schema.json" | jq -er .page_url)
+          form=${link%/page\?key=*}
+          # As in a browser: the link gives a cookie, which opens the page and sends the answer.
+          visit() { curl --disable --fail --silent --show-error --cookie "$stage/jar" --cookie-jar "$stage/jar" "$@"; }
+          visit "$link" > /dev/null
+          visit "$form/page" | cmp - "$page"
+          visit "$form/answers" --header "Origin: ${form%/forms/*}" --json '{"answer": {"jour": "jeudi"}}'
+          serfa show install-check --json | jq -e '.answers | length == 1 and
+            (.[0] | .valid and .answer == {jour: "jeudi"} and .provenance == "form_key")'

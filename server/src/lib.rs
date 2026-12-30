@@ -217,6 +217,9 @@ impl serfa_core::Store for Unavailable {
     fn question(&self, _: &str) -> serfa_core::Result<Option<Question>> {
         Err(self.0.clone())
     }
+    fn schema(&self, _: &str) -> serfa_core::Result<Option<Json>> {
+        Err(self.0.clone())
+    }
     fn questions(&self) -> serfa_core::Result<Vec<Question>> {
         Err(self.0.clone())
     }
@@ -402,6 +405,18 @@ mod tests {
         let base = dir.path().join("serfa.db");
         std::fs::write(&base, "not a database").unwrap();
         let r = super::App::open(&base).serfa.reopen(&["x".into()]);
+        assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
+    }
+
+    /// Nor does it say that a form it cannot read does not exist.
+    #[test]
+    fn a_degraded_serfa_says_so_to_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("serfa.db");
+        std::fs::write(&base, "not a database").unwrap();
+        let answer = serfa_core::Json("1".into());
+        let serfa = super::App::open(&base).serfa;
+        let r = serfa.add_answer("x", Some(answer), String::new());
         assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
     }
 }

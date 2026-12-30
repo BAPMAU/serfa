@@ -91,11 +91,8 @@ ruby tools/formula/service.rb "$stage/tap/Formula/serfa.rb" "$(brew --prefix ser
 test "$(serfa --version)" = "$version"
 share="$(brew --prefix serfa)/share/serfa"
 diff -r "$stage/serfa-$version/skills" "$share/skills"
-cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
-cmp "$stage/serfa-$version/SECURITY.md" "$share/SECURITY.md"
-docs="$stage/serfa-$version/docs"
-for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/linux.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
-  cmp "$doc" "$share/docs/${doc#"$docs"/}"
+(cd "$share" && find . -type f) | while read -r file; do
+  cmp "$stage/serfa-$version/$file" "$share/$file"
 done
 brew uninstall serfa
 brew install --HEAD serfa
@@ -120,6 +117,11 @@ node tools/upgrade/upgrade.mjs --to "$commit" || echo "Read each FAIL line befor
 are kept, that links and tabs opened before the update still work, and that one
 can go back to the old version with a copy of the database. Each `FAIL` line is
 a regression to fix, or a break that the release notes must announce.
+
+The last part updates a Serfa that has a public address. From 0.2.0, it prints a
+`known` line: the new commands exit with `7` until the server restarts, as the
+[notes of 0.2.1](releases/v0.2.1.md) announce. There is nothing to fix. If they
+stop doing so, the line becomes a `FAIL`: correct the notes.
 
 `--from` takes another version to update from. For a prerelease that no commit
 gives, pass its program and the `skills/serfa` folder installed with it, with
@@ -178,9 +180,18 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
    sections from a clone at the tag on a clean Mac. Put the public
    `url` and `sha256` from step 3 in the local tap formula. Use the
    published checksum since a different Git or gzip version can
-   produce different bytes that Homebrew would reject. After the
-   pull request is merged, run the following public installation
-   check on a clean Mac with port `7777` free. If Homebrew asks you
+   produce different bytes that Homebrew would reject.
+
+   After the pull request is merged, for each release, run the
+   [public installation workflow](../.github/workflows/public-install.yml)
+   with `gh workflow run public-install.yml -f tag="$tag"`. On a clean macOS
+   runner, it runs the block below, then creates a form and answers it on its
+   page with `curl`.
+
+   A runner does not show the permissions macOS asks for, the browser, or a
+   person opening the link of a page. When a release changes the service or the
+   pages, check these by hand: run the block on a clean Mac with port `7777`
+   free, then open a form from its link and answer it. If Homebrew asks you
    to trust the public formula, run
    `brew trust --formula bapmau/serfa/serfa` after `brew tap`.
 
@@ -197,11 +208,8 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
    test "$(serfa --version)" = "$version"
    share="$(brew --prefix serfa)/share/serfa"
    diff -r "$stage/serfa-$version/skills" "$share/skills"
-   cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
-   cmp "$stage/serfa-$version/SECURITY.md" "$share/SECURITY.md"
-   docs="$stage/serfa-$version/docs"
-   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/linux.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
-     cmp "$doc" "$share/docs/${doc#"$docs"/}"
+   (cd "$share" && find . -type f) | while read -r file; do
+     cmp "$stage/serfa-$version/$file" "$share/$file"
    done
    brew services start serfa
    trap 'brew services stop serfa' EXIT
