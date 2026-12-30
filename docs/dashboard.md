@@ -133,7 +133,9 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
   `answered` with the time of the last answer, as in `2 h ago`), and the
   form ID. A form that reopened
   since its last answer shows `reopened` and that time.
-- **Closed form.** The status reads `archived`. The closure comment
+- **Closed form.** The status reads `archived`, after `answered` when the
+  last answer is valid: a decision taken stands apart from a form given
+  up. The closure comment
   follows the ID, between `“` and `”`. The row dates from its closure
   (`archived 2 h ago`), whatever was answered since, and its button
   reads `View`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
