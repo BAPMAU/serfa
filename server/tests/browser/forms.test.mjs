@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright-core';
+import { pale } from './contrast.mjs';
 
 let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
@@ -29,41 +30,147 @@ function stored(valid) {
   return { valid, errors: valid ? [] : [{ path: '', message: 'expected an integer' }] };
 }
 
-for (const valid of [true, false]) {
-  test(`generic form confirms a ${valid ? 'valid' : 'flagged'} answer and retries history without reposting`, async t => {
-    const page = await formPage(t, 'page');
-    let reads = 0;
-    let writes = 0;
-    let failHistory;
-    const pendingHistory = new Promise(resolve => { failHistory = resolve; });
-    await page.route(endpoint, async route => {
-      reads++;
-      if (reads === 2) {
-        await pendingHistory;
-        return route.abort();
-      }
-      return route.fulfill({ json: question });
-    });
-    await page.route(endpoint + '/answers', route => {
-      writes++;
-      return route.fulfill({ status: 201, json: stored(valid) });
-    });
-    await page.goto(endpoint + '/page');
-    await page.locator('textarea.comment').fill('answer');
-    // Two submit events in the same turn, before the first POST can resolve.
-    await page.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
-    try {
-      await page.getByText(valid ? 'Answer saved.' : /does not match the schema/).waitFor();
-      assert.equal(writes, 1);
-    } finally {
-      failHistory();
+test('generic form confirms a valid answer and retries history without reposting', async t => {
+  const page = await formPage(t, 'page');
+  let reads = 0;
+  let writes = 0;
+  let failHistory;
+  const pendingHistory = new Promise(resolve => { failHistory = resolve; });
+  await page.route(endpoint, async route => {
+    reads++;
+    if (reads === 2) {
+      await pendingHistory;
+      return route.abort();
     }
-    await page.getByRole('button', { name: 'Refresh the history' }).click();
-    await page.getByRole('button', { name: 'Send' }).waitFor();
-    assert.equal(reads, 3);
-    assert.equal(writes, 1);
+    return route.fulfill({ json: question });
   });
-}
+  await page.route(endpoint + '/answers', route => {
+    writes++;
+    return route.fulfill({ status: 201, json: stored(true) });
+  });
+  await page.goto(endpoint + '/page');
+  await page.locator('textarea.comment').fill('answer');
+  // Two submit events in the same turn, before the first POST can resolve.
+  await page.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+  try {
+    await page.getByText('Answer saved.').waitFor();
+    assert.equal(writes, 1);
+  } finally {
+    failHistory();
+  }
+  await page.getByRole('button', { name: 'Refresh the history' }).click();
+  await page.getByRole('button', { name: 'Send' }).waitFor();
+  assert.equal(reads, 3);
+  assert.equal(writes, 1);
+});
+
+// serfa keeps a flagged answer. The person corrects what is wrong, without typing the rest again.
+test('page: a flagged answer keeps the entries, and marks the faulty questions by their title', async t => {
+  const page = await formPage(t, 'page');
+  const schema = { type: 'object', required: ['code'], properties: {
+    name: { title: 'Prénom', type: 'string', maxLength: 100 },
+    code: { title: 'Code postal', type: 'string', maxLength: 100 },
+    size: { title: 'Taille', enum: ['petite', 'grande'] },
+    'a/b': { type: 'array' },
+  } };
+  const flagged = [
+    { path: '/code', message: '"abc" does not match "^[0-9]{5}$"' },
+    { path: '/code', message: '"abc" is shorter than 5 characters' },
+    { path: '/a~1b/0', message: '1 is not of type "string"' },
+    { path: '', message: 'something else' },
+  ];
+  const posts = [];
+  await page.route(endpoint, route => route.fulfill({ json: { ...question, answers: [], schema } }));
+  await page.route(endpoint + '/answers', route => {
+    const post = route.request().postDataJSON();
+    posts.push(post);
+    const errors = posts.length === 1 ? flagged : [];
+    return route.fulfill({ status: 201, json: { ...post, valid: !errors.length, errors, created_at: '2026-01-01T00:00:00Z' } });
+  });
+  await page.goto(endpoint + '/page');
+  await page.locator('[data-key=name] input').fill('Ada');
+  await page.locator('[data-key=code] input').fill('abc');
+  await page.getByLabel('grande').check();
+  await page.locator('[data-key="a/b"] textarea').fill('[1]');
+  await page.locator('form > .field > textarea.comment').fill('à garder');
+  await page.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+  await page.getByRole('status').getByText('Answer saved, but it does not match the schema. Correct it, then send it again: '
+    + 'Code postal (and 1 more)\n/: something else', { exact: true }).waitFor();
+  for (const why of [/does not match "/, /is shorter than 5/, /^\/0: 1 is not of type "string"$/])
+    assert.equal(await page.locator('form').getByText(why).count(), 1, 'an error is said once, beside its question');
+  assert.equal(posts.length, 1);
+  assert.deepEqual(await missing(page), ['code', 'a/b']);
+  const code = page.locator('[data-key=code] input');
+  assert.equal(await code.evaluate(n => n === document.activeElement), true);
+  assert.equal(await code.getAttribute('aria-invalid'), 'true');
+  assert.match(await code.evaluate(n => document.getElementById(n.getAttribute('aria-describedby')).textContent),
+    /does not match .*\n.*is shorter than 5 characters$/);
+  await page.getByRole('heading', { name: 'Answers (1)' }).waitFor();
+
+  await code.fill('75011');
+  assert.deepEqual(await missing(page), ['a/b'], 'an edit clears the mark of its question');
+  assert.equal(await code.getAttribute('aria-invalid'), null);
+  await page.locator('[data-key="a/b"] textarea').fill('["1"]');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText('Answer saved.', { exact: true }).waitFor();
+  assert.deepEqual(posts[1], { answer: { name: 'Ada', code: '75011', size: 'grande', 'a/b': ['1'] }, comment: 'à garder' });
+});
+
+test('page: a flagged answer to a schema that is not an object keeps the entry', async t => {
+  const page = await formPage(t, 'page');
+  await page.route(endpoint, route => route.fulfill({ json: { ...question, answers: [], schema: { type: 'integer' } } }));
+  await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: stored(false) }));
+  await page.goto(endpoint + '/page');
+  await page.getByLabel('Answer (JSON)').fill('"x"');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText(/does not match the schema\. Correct it, then send it again: Answer \(JSON\)$/).waitFor();
+  assert.equal(await page.getByText('expected an integer', { exact: true }).count(), 1);
+  assert.equal(await page.getByLabel('Answer (JSON)').inputValue(), '"x"');
+  assert.equal(await page.locator('.missing').count(), 1);
+});
+
+test('page: each question is named by its title, and a choice belongs to its group', async t => {
+  const { page } = await posting(t, 'page', requiring({
+    color: { title: 'Couleur', enum: ['bleu', 'rouge'] },
+    size: { title: 'Taille', type: 'integer' },
+    why: { title: 'Raison', type: 'string' },
+    print: { title: 'Imprimer', type: 'boolean' },
+    tags: { title: 'Étiquettes', type: 'array' },
+    'two words': { type: 'string', maxLength: 10 },
+  }, ['color']));
+  for (const [role, name] of [['spinbutton', 'Taille'], ['textbox', 'Raison'], ['combobox', 'Imprimer'],
+    ['textbox', 'Étiquettes'], ['textbox', 'two words'], ['textbox', 'Comment']]) {
+    assert.equal(await page.getByRole(role, { name, exact: true }).count(), 1, name);
+    assert.equal(await page.getByLabel(name, { exact: true }).count(), 1, name);
+  }
+  const group = page.getByRole('radiogroup', { name: 'Couleur' });
+  assert.equal(await group.getByRole('radio', { name: 'rouge' }).count(), 1);
+  await page.locator('label', { hasText: 'Taille' }).click();
+  assert.equal(await page.getByLabel('Taille').evaluate(n => n === document.activeElement), true);
+});
+
+// The language of a form is unknown (`lang=""`): a screen reader does not read it with an English voice.
+test('page: what the form says is in no declared language, and the interface is in English', async t => {
+  const page = await formPage(t, 'page');
+  await page.route(endpoint, route => route.fulfill({ json: { ...closed('cancelled'), answers: [
+    { answer: { size: 'grande' }, comment: 'merci', valid: true, created_at: '2026-01-01T00:00:00Z' }],
+  schema: { type: 'object', title: 'Quel logo ?', description: 'Pour le site.', 'x-serfa-action': 'Publier le logo', required: ['size'],
+    properties: { size: { title: 'Taille', description: 'En bas de page.', enum: ['petite', 'grande'] }, print: { title: 'Imprimer', type: 'boolean' } } } } }));
+  await page.goto(endpoint + '/page');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText(/Nothing to send/).waitFor();
+  // The language of the closest element that declares one, for each text on the page.
+  const lang = await page.evaluate(() => {
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), langs = {};
+    while (walk.nextNode()) if (walk.currentNode.data.trim() && !walk.currentNode.parentElement.closest('script'))
+      langs[walk.currentNode.data.trim()] = walk.currentNode.parentElement.closest('[lang]').lang;
+    return langs;
+  });
+  for (const text of ['Quel logo ?', 'Pour le site.', 'Publier le logo', 'Taille', 'En bas de page.', 'petite', 'grande', 'Imprimer',
+    'plus utile <img src=x onerror=alert(1)>', 'merci', '{\n  "size": "grande"\n}']) assert.equal(lang[text], '', text);
+  for (const text of ['Send', 'Comment', 'yes', 'Archived', 'Answers (1)', 'Your answer to this question is missing.',
+    'Nothing to send. Answer this first:', 'Action to authorize in the chat:']) assert.equal(lang[text], 'en', text);
+});
 
 test('generic form reports an uncertain outcome after an interrupted POST', async t => {
   const page = await formPage(t, 'page');
@@ -322,7 +429,10 @@ for (const template of ['page', 'briefing']) {
     const { page, posts } = await posting(t, template, form, [{ path: '/constraints', message: 'is too long' }]);
     await page.locator(template === 'page' ? '[data-key=constraints] input' : '[name=constraints]').fill('trop');
     await send(page);
-    await page.getByText(/but incomplete\. Complete it, then send it again: .*\n\/constraints: is too long$/).waitFor();
+    // page.html says the error beside its question, briefing.html in its bar.
+    await page.getByText(template === 'page' ? /but incomplete\. Complete it, then send it again: archi \(and 1 more\)$/
+      : /but incomplete\. Complete it, then send it again: .*\n\/constraints: is too long$/).waitFor();
+    assert.equal(await page.getByText(/is too long/).count(), 1);
     assert.equal(await page.getByText(/required property/).count(), 0, 'the mark says it better');
     assert.equal(posts.length, 1);
 
@@ -344,12 +454,9 @@ test('briefing: a question answered by one line of text or a number is sent', as
     return route.fulfill({ status: 201, json: stored(true) });
   });
   // An agent may write a question as an input instead of a textarea or a scale.
-  await page.route(endpoint + '/page', async route => {
-    const html = (await readFile(new URL('../../../skills/serfa/briefing.html', import.meta.url), 'utf8'))
-      .replace(/<textarea name="constraints"[^]*?<\/textarea>/, '<input type="text" name="constraints">')
-      .replace(/<div class="scale">[^]*?<\/div>/, '<input type="number" name="delay">');
-    return route.fulfill({ body: html, contentType: 'text/html' });
-  });
+  await rewritten(page, html => html
+    .replace(/<textarea name="constraints"[^]*?<\/textarea>/, '<input type="text" name="constraints">')
+    .replace(/<div class="scale">[^]*?<\/div>/, '<input type="number" name="delay">'));
   await page.goto(endpoint + '/page');
   await page.locator('input[name=constraints]').fill('avant la réponse HTTP');
   await page.locator('input[name=delay]').fill('4');
@@ -357,6 +464,115 @@ test('briefing: a question answered by one line of text or a number is sent', as
   await page.getByText(/✓ Answer saved/).waitFor();
   assert.deepEqual(posts, [{ answer: { delay: 4, constraints: 'avant la réponse HTTP' }, comment: '' }]);
 });
+
+// The page as an agent may write it, with other questions than the example's.
+const rewritten = (page, rewrite) => page.route(endpoint + '/page', async route => route.fulfill({ contentType: 'text/html',
+  body: rewrite(await readFile(new URL('../../../skills/serfa/briefing.html', import.meta.url), 'utf8')) }));
+
+test('briefing: Enter in the only line of text sends nothing and keeps the page', async t => {
+  const page = await formPage(t, 'briefing');
+  const posts = [];
+  await page.route(endpoint, route => route.fulfill({ json: question }));
+  await page.route(endpoint + '/answers', route => { posts.push(1); return route.abort(); });
+  await rewritten(page, html => html.replace(/<form id="form">[^]*?<\/form>/,
+    '<form id="form"><section class="q" data-key="name"><h2><span>Your name</span></h2><input type="text" name="name"></section></form>'));
+  await page.goto(endpoint + '/page');
+  await page.evaluate(() => { window.kept = true; });
+  await page.locator('[name=name]').fill('Ada');
+  await page.locator('[name=name]').press('Enter');
+  await page.waitForTimeout(300);
+  assert.equal(page.url(), endpoint + '/page', 'the text stays out of the address');
+  assert.equal(await page.evaluate(() => window.kept), true, 'the page is not reloaded');
+  assert.equal(await page.locator('[name=name]').inputValue(), 'Ada');
+  assert.deepEqual(posts, []);
+});
+
+test('briefing: each question names its choices and its fields', async t => {
+  const page = await formPage(t, 'briefing');
+  await page.route(endpoint, route => route.fulfill({ json: question }));
+  await page.goto(endpoint + '/page');
+  const archi = page.getByRole('radiogroup', { name: 'Which sending architecture?', exact: true });
+  assert.equal(await archi.getByRole('radio').count(), 4);
+  assert.equal(await page.getByRole('radiogroup', { name: 'How late can a confirmation email be?', exact: true }).getByRole('radio').count(), 5);
+  assert.equal(await page.getByRole('group', { name: 'What goes into v1?', exact: true }).getByRole('checkbox').count(), 5);
+  assert.equal(await page.getByRole('list', { name: 'Rank these criteria for the tradeoffs to come.', exact: true }).count(), 1);
+  await archi.locator('[value=__other]').check();
+  await page.locator('[data-key=archi] summary').click();
+  for (const name of ['A constraint I do not see?', 'Anything else to add?', 'Which sending architecture? Other', 'Which sending architecture? Add a nuance'])
+    assert.equal(await page.getByRole('textbox', { name, exact: true }).count(), 1, name);
+});
+
+test('briefing: the arrows of a ranking say what they move, and keep the focus', async t => {
+  const page = await formPage(t, 'briefing');
+  await page.route(endpoint, route => route.fulfill({ json: question }));
+  await page.goto(endpoint + '/page');
+  const order = () => page.locator('ol.rank li').evaluateAll(all => all.map(li => li.dataset.value));
+  const up = page.getByRole('button', { name: 'Move “Cost” up', exact: true });
+  const down = page.getByRole('button', { name: 'Move “Cost” down', exact: true });
+  await up.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await order(), ['rel', 'cost', 'lat', 'ops'], 'the second press still reaches the button');
+  assert.equal(await up.evaluate(n => n === document.activeElement), true);
+  await down.focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await order(), ['rel', 'lat', 'cost', 'ops']);
+  assert.equal(await down.evaluate(n => n === document.activeElement), true);
+});
+
+test('briefing: the bar at the bottom does not cover the field that takes the focus', async t => {
+  const page = await formPage(t, 'briefing');
+  await page.route(endpoint, route => route.fulfill({ json: question }));
+  for (const width of [900, 390]) {
+    await page.setViewportSize({ width, height: 600 });
+    await page.goto(endpoint + '/page');
+    const bar = (await page.locator('footer.bar').boundingBox()).y;
+    let seen = 0;
+    for (; seen < 60; seen++) {
+      await page.keyboard.press('Tab');
+      const { bottom, name, inBar } = await page.evaluate(() => {
+        const n = document.activeElement, box = (n.closest('.opts:not(.cards) .opt, .scale label') ?? n).getBoundingClientRect();
+        return { bottom: box.bottom, name: n.name || n.ariaLabel || n.tagName, inBar: !!n.closest('footer') };
+      });
+      if (inBar) break;
+      assert.ok(bottom <= bar, `${name} ends at ${bottom}, the bar starts at ${bar}`);
+    }
+    assert.ok(seen > 10 && seen < 60, `${seen} fields`);
+  }
+});
+
+for (const scheme of ['light', 'dark']) {
+  for (const template of ['page', 'briefing']) {
+    for (const [state, extra] of [['an archived form', { closure: { reason: 'superseded', superseded_by: 'v2', comment: 'plus utile', closed_at: '2026-01-01T00:00:00Z' } }],
+      ['an action to authorize', {}]]) {
+      test(`${template}, ${scheme}: every text of ${state} is readable`, async t => {
+        const form = { ...requiring({ archi: { title: 'Choix', description: 'Une aide', enum: ['retry', 'queue'] }, constraints: { type: 'string' } }, ['archi']), ...extra };
+        form.schema['x-serfa-action'] = 'Publier';
+        const page = await formPage(t, template);
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.route(endpoint, route => route.fulfill({ json: form }));
+        const errors = [{ path: '', message: '"archi" is a required property' }];
+        let valid = false;
+        await page.route(endpoint + '/answers', route => route.fulfill({ status: 201,
+          json: { ...route.request().postDataJSON(), valid, errors: valid ? [] : errors, created_at: '2026-01-01T00:00:00Z' } }));
+        await page.goto(endpoint + '/page');
+        await page.getByText('Action to authorize').waitFor();
+        assert.deepEqual(await pale(page), []);
+        const send = page.locator(template === 'page' ? 'button[type=submit]' : '#submit');
+        await page.locator(template === 'page' ? '[data-key=constraints] textarea' : '[name=constraints]').fill('aucune');
+        await send.click();
+        await page.getByText('Your answer to this question is missing.').waitFor();
+        assert.deepEqual(await pale(page), []);
+        if (template === 'briefing') await page.locator('[name=delay]').first().check({ force: true });
+        await page.locator('input[type=radio]').first().check();
+        valid = true;
+        await send.click();
+        await page.getByText(/Answer saved(?!, but)/).first().waitFor();
+        assert.deepEqual(await pale(page), []);
+      });
+    }
+  }
+}
 
 for (const template of ['page', 'briefing']) {
   for (const valid of [true, false]) {
@@ -510,7 +726,7 @@ for (const template of ['page', 'briefing']) {
       const text = await msg.first().innerText();
       assert.match(text, /Answer saved/);
       if (valid) assert.doesNotMatch(text, /does not match/);
-      else assert.match(text, /does not match the schema:\n\/: expected an integer/);
+      else assert.match(text, /does not match the schema.*:\n\/: expected an integer/);
       // The closed question's action is no longer pending: nothing to authorize.
       assert.equal(await page.locator('textarea.authorization-text').count(), 0);
     });

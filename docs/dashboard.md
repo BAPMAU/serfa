@@ -82,6 +82,10 @@ accordingly.
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
   dashboard and form-page keys.
+- **No list.** When Serfa answers with another error, or does not answer,
+  the list on screen stays. A line above it gives the reason, for example
+  `Serfa cannot give the list now: 503 · …` or `Cannot reach Serfa: …`,
+  with a `Try again` button.
 - **Trusted form pages.** A form-page script can read its origin's
   `localStorage` and therefore the dashboard key. Form pages are trusted
   under contract v2 and can already read any form whose page the browser
@@ -138,6 +142,11 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 - **Superseded form.** `replaced by →` follows the status, with the
   successor's ID, linked to its page when the list has one. The link shows
   whether the form is closed or reopened.
+- **Language.** What a form says (its title, its closure comment) is under
+  `lang=""`, since nothing declares its language: a screen reader does not
+  read it with an English voice. The interface around it is under
+  `lang="en"`. The same rule holds for the page of an archived form and for
+  `page.html`.
 - **Untrusted content.** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
