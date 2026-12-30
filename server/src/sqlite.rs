@@ -1764,6 +1764,47 @@ mod tests {
         (dir, store)
     }
 
+    /// A file open to others is closed to its owner, one that is not there
+    /// is nothing to close, and rights serfa cannot read are an error: it
+    /// must not serve a base others may read as if it were closed.
+    #[test]
+    fn a_file_is_closed_to_others_or_the_error_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        restrict(&file).unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        restrict(&dir.path().join("missing")).unwrap();
+        // A name under a file: neither there, nor missing.
+        let unreadable = restrict(&file.join("under")).unwrap_err();
+        assert_eq!(unreadable.kind(), std::io::ErrorKind::NotADirectory);
+    }
+
+    /// The files a killed serfa leaves beside its base hold content too:
+    /// those open to others are closed when it starts again. They are not
+    /// empty here: SQLite itself closes an empty one.
+    #[test]
+    fn the_files_left_beside_a_base_are_closed_to_others() {
+        let (dir, _running) = a_store();
+        let killed = tempfile::tempdir().unwrap();
+        let base = killed.path().join("serfa.db");
+        for suffix in ["", "-wal", "-shm", ".lock"] {
+            let file = beside(&base, suffix);
+            std::fs::copy(beside(&dir.path().join("serfa.db"), suffix), &file).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert!(std::fs::metadata(beside(&base, "-wal")).unwrap().len() > 0);
+        let store = SqliteStore::open(&base).unwrap();
+        assert!(store.question("q").unwrap().is_some());
+        for suffix in ["", "-wal", "-shm", ".lock"] {
+            let file = beside(&base, suffix);
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
+    }
+
     /// The `Store` contract: an answer is kept with its question; one for
     /// a question that does not exist is `NotFound`.
     #[test]
