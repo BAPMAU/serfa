@@ -575,6 +575,7 @@ async fn dashboard() {
     assert_eq!(r.headers()["content-type"], "text/html; charset=utf-8");
     let html = r.text().await.unwrap();
     assert!(html.contains("serfa_dashboard_key"), "{html}");
+    assert!(html.contains(r#"<link rel="icon" href="/favicon.ico">"#));
     // Untrusted content goes through textContent: no HTML sink in the page.
     for sink in [
         ".innerHTML",
@@ -2575,20 +2576,32 @@ async fn the_log_names_each_refusal() {
     );
 }
 
-/// A browser asks for `/favicon.ico` by itself, without a key: serfa has
-/// none, and says so without a refusal in its log (contract v9).
+/// Browsers fetch the default icon without a key (contract v9).
 #[tokio::test]
 async fn a_favicon_leaves_the_log_alone() {
     let dir = tempfile::tempdir().unwrap();
     let (_serfa, url, _) = binary(dir.path()).await;
     let send = async |method: Method| {
-        let req = Client::new().request(method, format!("{url}/favicon.ico"));
-        req.send().await.unwrap()
+        Client::new()
+            .request(method, format!("{url}/favicon.ico"))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .unwrap()
     };
     for method in [Method::GET, Method::HEAD] {
         let res = send(method.clone()).await;
-        assert_eq!(res.status(), 204, "{method}");
-        assert!(res.bytes().await.unwrap().is_empty(), "{method}");
+        assert_eq!(res.status(), 200, "{method}");
+        assert_eq!(res.headers()["content-type"], "image/png");
+        let body = res.bytes().await.unwrap();
+        if method == Method::GET {
+            assert_eq!(
+                &body[..],
+                include_bytes!("../../docs/brand/serfa-le-retour-carre.png")
+            );
+        } else {
+            assert!(body.is_empty());
+        }
     }
     // Any other use of the path is refused, and logged, as before.
     assert_eq!(send(Method::POST).await.status(), 401);

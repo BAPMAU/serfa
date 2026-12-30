@@ -71,10 +71,12 @@ file.
 
 ## `/favicon.ico`
 
-Browsers ask for it by themselves, without a key. `GET` and `HEAD` answer `204`
-without a body, and leave no line in the log. They used to write
-`401 unauthorized`, which looked like somebody turned away. The route opens
-without a key, like `/` and `/proof`, and holds no data either.
+`GET /favicon.ico` returns the Serfa icon embedded in the binary with
+`200` and `Content-Type: image/png`. `HEAD` returns the same headers without
+a body. Both work without a key and leave no line in the log.
+
+The dashboard and both form templates link to this icon. Browsers can also
+request it by default for published pages that declare no icon of their own.
 
 ## Work at once
 
@@ -163,7 +165,7 @@ Serfa stores or serves.
 | Value of the Funnel header | Any | Only `?1`, which Tailscale writes: another value, one day, would open. |
 | Signature of the public address | A member of its own | In `proof`: a CLI of 0.2.0 would refuse the server. |
 | Public address without a signature | Refused | Links in `127.0.0.1`: the person would get, without a word, a link that opens nowhere else. Accepted: the signature would protect nothing. |
-| `/favicon.ico` | `204` | `404`: still a refusal in the log. |
+| `/favicon.ico` | Serve the Serfa icon | A `204` would leave the tab without an icon. |
 | How a service gets the address | A command of Serfa, which writes a file beside the database | An environment variable: each service manager has its own file for it, and a mistake would show only in the log of a service that no longer starts. |
 | A file `serve` cannot use | `serve` stops | Starting without the address: links in `127.0.0.1`, without a word. |
 | Work past the limit | Wait 10 seconds, then refuse | Refuse at once: two people who answer together would see an error for nothing. Wait without end: a client would not know whether Serfa still works. |
