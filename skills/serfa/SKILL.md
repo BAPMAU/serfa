@@ -152,13 +152,15 @@ or claim the host will necessarily accept it. See
    - `provenance`, set by serfa: `form_key` came through the page link, so from whoever holds it; `account_token` from a client with your token (the CLI, a script, an agent); `unknown` for older answers. It never says who wrote the answer, nor whether a human did.
    - Several answers: the latest one wins, unless the form says otherwise.
    - **A valid answer that is not enough**: a comment without a choice, a comment that changes a choice without naming it, a reported failure that calls for another try. Do not guess, and do not wait on this form. Fix first what you can (what made the try fail, for example), then go back to step 2 and create a new form with `--supersedes <id>`. Its `description` and its page open with what is settled, a choice clearly worded in the comment included, and with what is still missing; they reply to the comment. It asks only the questions still open. The old form closes, its page points to the new one, and the new one arrives in the person's inbox. Once it is created, delete the old form's position file, then show the new one and watch it as in steps 4 and 5, from N = 0 and C = 1; in a subagent, your limit covers both waits.
-   - **The answer is enough, and only an act of the person is left** (a command to run, a setting to change), with nothing to report to you: no form shows it. Say it in your reply or your report, and stop watching. Close the form if it no longer serves (**At the end of the task** below).
+   - **The answer is enough, and only an act of the person is left** (a command to run, a setting to change), with nothing to report to you: no form shows it. Say it in your reply or your report, and stop watching. Close the form (**At the end of the task** below).
 
-   Done when you hold the answer you needed; stop any remaining Monitor (`TaskStop`) and carry on with the task.
+   Done when you hold the answer you needed; stop any remaining Monitor (`TaskStop`), carry on with the task, and close the form (**At the end of the task** below).
 
 ### At the end of the task
 
-Cancel each of your forms still open whose answer no longer serves: `serfa close <id>… --comment "<why>"`. The form stays readable, its page says it is archived, and an answer sent there anyway is kept, but nobody waits for it. `serfa reopen <id>` undoes a closure: only for a form you closed, or when the person asks. Leave open a form whose answer still matters after you, and say so in your report. Delete the position files of the forms that you do not leave open.
+Close each form once you have applied its answer: `serfa close <id>… --comment "<what you did>"`, in the language of the form. The person reads this comment in the dashboard and on the page, which then says that nobody is notified of a new answer. Close a form whose answer no longer serves too, with the reason as the comment. Whoever applies the answer closes the form: a subagent that only hands it back leaves that to its caller. Leave open only a form that still awaits an answer after you, and say so in your report.
+
+A closed form stays readable, and an answer sent there anyway is kept. `serfa reopen <id>` undoes a closure: only for a form you closed, or when the person asks. Delete the position file of a form as soon as you await nothing more from it, closed or left open.
 
 ## Publish a standalone page
 
