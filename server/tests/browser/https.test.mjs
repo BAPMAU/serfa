@@ -146,3 +146,38 @@ test('a person answers, archives and reads at the public address, and another po
   // Nothing else was turned away on the way.
   assert.deepEqual(seen.filter(r => r.status >= 400), [write]);
 });
+
+// Contract v9: the policy of every response, as a browser applies it.
+test('only a page of serfa shows serfa in a frame', async t => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => context.close());
+  context.setDefaultTimeout(5000);
+  const page = await context.newPage();
+  // The address the frame ends at, once it has loaded: Chrome puts its own error page in a refused one.
+  const framed = async url => {
+    await page.evaluate(src => new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.onload = resolve;
+      frame.src = src;
+      document.body.replaceChildren(frame);
+    }), url);
+    return page.frames().at(-1).url();
+  };
+  await page.goto(origin);
+  assert.equal(await framed(`${origin}/`), `${origin}/`);
+  await page.goto(elsewhere);
+  assert.equal(await framed(`${origin}/`), 'chrome-error://chromewebdata/');
+});
+
+// Why a standalone page keeps its own policy: its origin is opaque, so `'self'` would refuse its own files.
+test('a standalone page shows its own files in a frame', async t => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => context.close());
+  context.setDefaultTimeout(5000);
+  const page = await context.newPage();
+  await writeFile(join(dir, 'part.html'), '<!doctype html><title>Part</title><p>The part</p>');
+  await writeFile(join(dir, 'whole.html'), '<!doctype html><title>Whole</title><p>The whole</p><iframe src="part.html"></iframe>');
+  const [link] = (await cli('publish', 'whole', join(dir, 'whole.html'), join(dir, 'part.html'))).match(/https:\/\/\S+/);
+  await page.goto(link);
+  await page.frameLocator('iframe').getByText('The part').waitFor();
+});

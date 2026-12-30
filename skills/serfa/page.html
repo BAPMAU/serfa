@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>serfa</title>
+<link rel="icon" href="/favicon.ico">
 <!-- Generic serfa answer page: builds a form from its schema. It works unchanged for a person who reads French. -->
 <style>
   :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #1e8449; --wait: #b7791f; --wait-bg: #fdf3e1; }
@@ -179,6 +180,8 @@ async function showForm(id, confirmation) {
       + alone;
     if (out.valid === true && !q.closure && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
     form.replaceWith(msg);
+    // Done: back to the dashboard, which confirms the answer, if this browser can read it. An action keeps its text to copy.
+    if (out.valid && !q.closure && !action && localStorage.getItem('serfa_dashboard_key')) return location.assign('/#answered=' + encodeURIComponent(q.id));
     const retry = el('button', { type: 'button', textContent: 'Actualiser l’historique' });
     async function refreshHistory() {
       retry.disabled = true;

@@ -13,6 +13,14 @@ moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
 first. The search box filters the current tab as you type. Open a row to
 answer on its page; back on the dashboard tab, the list reloads.
 
+The example pages of the skill come back to the dashboard by themselves once
+a valid answer is saved, through `/#answered=<id>`: the dashboard confirms
+it (`Réponse à « … » enregistrée.`) and removes the fragment. The person
+stays on the form when the browser has no dashboard key, since a form link
+alone does not open the dashboard, when the answer does not match the
+schema, when the form is archived, and when an
+[authorization](https://github.com/BAPMAU/serfa/blob/main/docs/decision-workflow.md) is left to copy.
+
 The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
 
@@ -67,6 +75,8 @@ accordingly.
   and reopens them: no form or answer is deleted. The browser does not send the key automatically, so it
   adds no CSRF surface, and the origin guard refuses a write from
   another origin.
+- **In a frame.** Only a page of Serfa can show the dashboard in a frame
+  ([contract v9](contract-v9.md#in-a-frame)).
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
   dashboard and form-page keys.
@@ -79,7 +89,7 @@ accordingly.
 
 | Route | Access | Behavior |
 |---|---|---|
-| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Only `/`, `GET /proof` (#17), and the empty `/favicon.ico` ([contract v9](contract-v9.md#faviconico)) are open without a token or key. Serfa still validates `Host`. |
+| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Like `GET /proof` (#17) and [`/favicon.ico`](contract-v9.md#faviconico), it opens without a token or key. Serfa still validates `Host`. |
 | `GET /forms` | Bearer or dashboard key | Returns forms newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each form also carries its `closure`, `links`, and `reopened_at`. |
 | `POST /closures` | Bearer or dashboard key | Closes one or several forms, all or none ([contract v5](contract-v5.md#http-routes)). |
 | `POST /reopenings` | Bearer or dashboard key | Reopens one or several forms, all or none ([contract v5](contract-v5.md#reopening)). |

@@ -9,6 +9,9 @@ It also lets a service [keep that address](#where-the-address-comes-from).
 It limits the answers and the pages Serfa [works on at once](#work-at-once),
 with the error code `server_busy`.
 
+Only a page of Serfa can show Serfa [in a frame](#in-a-frame), and Serfa now has
+[an icon](#faviconico).
+
 Last, the [command line](#the-command-line) refuses the options it used to
 ignore, and `serfa list` says which Serfa it read. What
 [`publish` and `show` print](#what-publish-and-show-print) has bounds.
@@ -31,6 +34,20 @@ permission to use Funnel:
 
 The header only closes. Its absence opens nothing: a request still needs the
 token or a key.
+
+## In a frame
+
+Every response outside `/p/` carries
+`Content-Security-Policy: frame-ancestors 'self'`, refusals included. The browser then shows it in a frame only inside a page of
+the same origin, so a form page can still show another page of Serfa.
+
+- **One header.** A response that has a policy of its own, such as the page that
+  says a form is archived, gets the directive at its end.
+- **Standalone pages are apart.** Under `/p/`, the policy stays
+  [the sandbox of contract v4](contract-v4.md), alone. It gives the page an opaque
+  origin, which `'self'` never matches: the page could no longer show its own
+  files in a frame. That origin already keeps it from reading or writing
+  anything in Serfa.
 
 ## What `GET /proof` signs
 
@@ -71,10 +88,13 @@ file.
 
 ## `/favicon.ico`
 
-Browsers ask for it by themselves, without a key. `GET` and `HEAD` answer `204`
-without a body, and leave no line in the log. They used to write
-`401 unauthorized`, which looked like somebody turned away. The route opens
-without a key, like `/` and `/proof`, and holds no data either.
+`GET /favicon.ico` returns the Serfa icon embedded in the binary with
+`200` and `Content-Type: image/png`. `HEAD` returns the same headers without
+a body. Both work without a key, like `/` and `/proof`, and leave no line in
+the log.
+
+The dashboard and both form templates link to this icon. Browsers can also
+request it by default for published pages that declare no icon of their own.
 
 ## Work at once
 
@@ -146,6 +166,7 @@ Serfa stores or serves.
 |---|---|---|
 | Address opened to the Internet by Tailscale Funnel | Refused from its header, before the token and the keys. Not covered: Funnel in TCP mode, or Tailscale before 1.72. | `what_funnel_brings_is_refused` |
 | Two `Origin` in one write, one of them allowed | Refused: Serfa does not choose. No browser sends two. | `a_repeated_origin_is_refused` |
+| Serfa shown in a frame by a page of another origin | Refused by the browser, from the policy of every response outside `/p/`. Not covered: a program at the same address under another path, as in [v8](contract-v8.md#threat-model), and standalone pages, which hold no form. | `only_serfa_frames_its_pages`, `the_page_link_of_a_closed_question_says_so`, `server/tests/browser/https.test.mjs` |
 | Public address changed on its way to the CLI | Signed with the token, for this challenge and this local address. If the address is removed, the links use loopback. | `the_proof_covers_the_public_address`, `an_unsigned_public_address_is_refused` |
 | Memory filled by many answers at once, which v8 did not cover | A few are read as JSON and validated at a time, whoever sends them. | `answers_sent_at_once_are_validated_a_few_at_a_time`, `a_busy_serfa_says_so`, `a_turn_lasts_as_long_as_the_work` |
 | Work asked by a link past its limits | Refused before the answer is read, and again before it is validated. | `a_link_too_fast_is_refused_before_its_answer_is_read`, `a_full_link_is_refused_before_its_answer_is_read`, `an_answer_past_a_limit_is_not_validated` |
@@ -163,7 +184,9 @@ Serfa stores or serves.
 | Value of the Funnel header | Any | Only `?1`, which Tailscale writes: another value, one day, would open. |
 | Signature of the public address | A member of its own | In `proof`: a CLI of 0.2.0 would refuse the server. |
 | Public address without a signature | Refused | Links in `127.0.0.1`: the person would get, without a word, a link that opens nowhere else. Accepted: the signature would protect nothing. |
-| `/favicon.ico` | `204` | `404`: still a refusal in the log. |
+| `/favicon.ico` | The Serfa icon | `204`: the tab would have no icon. `404`: a refusal in the log as well. |
+| Where the frame policy is set | In one layer around every route, except `/p/` | Route by route: a new route could lack it. |
+| Who can show Serfa in a frame | `'self'` | `'none'`: a form page could no longer show another page of Serfa. |
 | How a service gets the address | A command of Serfa, which writes a file beside the database | An environment variable: each service manager has its own file for it, and a mistake would show only in the log of a service that no longer starts. |
 | A file `serve` cannot use | `serve` stops | Starting without the address: links in `127.0.0.1`, without a word. |
 | Work past the limit | Wait 10 seconds, then refuse | Refuse at once: two people who answer together would see an error for nothing. Wait without end: a client would not know whether Serfa still works. |

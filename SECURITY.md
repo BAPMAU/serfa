@@ -57,7 +57,7 @@ every account of the machine could forge it.
 | --- | --- |
 | The Internet | The proxy must keep the address private. Do not publish Serfa with Tailscale Funnel, which opens it to everyone. Serfa refuses the requests that Tailscale marks as coming from Funnel, but [some are not marked](docs/contract-v9.md#what-is-refused). |
 | Devices of the private network | They reach the address, but need a link with a key, or the token, to read or write. Your network's rules say which devices get in. |
-| Other sites in the same browser, including other machines of the network | They cannot write to Serfa or read its responses. |
+| Other sites in the same browser, including other machines of the network | They cannot write to Serfa, read its responses, or show a form or the dashboard [in a frame](docs/contract-v9.md#in-a-frame). |
 | Another program at the same address, under another path | Nothing: the browser treats both as one site, so its pages can read your forms. Give Serfa a host or a port of its own. |
 | Other accounts on the machine | While Serfa runs, they need a key or the token, as on loopback. While it is stopped, one of them can take its port and receive your visitors, with the keys of their links and the dashboard key their browser kept. A browser cannot check the server's proof as the CLI does. If you do not trust those accounts, do not publish Serfa from that machine. |
 
