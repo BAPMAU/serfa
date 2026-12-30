@@ -1315,8 +1315,9 @@ async fn transition(app: &App, id: String, path: &str, relayed: Relayed, secure:
     res
 }
 
-/// The banner of a closed question. `successor`
-/// is the id that replaces it, and the link to its page when it has one.
+/// The banner of a closed question. `lang=""` marks what the form says
+/// (docs/dashboard.md, "Form row"). `successor` is the id that replaces it,
+/// and the link to its page when it has one.
 fn banner(
     title: &str,
     closure: &Closure,
@@ -1338,7 +1339,7 @@ fn banner(
     };
     let comment = match closure.comment.as_str() {
         "" => String::new(),
-        c => format!("<blockquote>{}</blockquote>", escape(c)),
+        c => format!(r#"<blockquote lang="">{}</blockquote>"#, escape(c)),
     };
     format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · serfa</title>
@@ -1356,7 +1357,7 @@ a.go {{ text-decoration: none; padding: 6px 14px; border-radius: 8px; color: var
 a.go.primary {{ background: var(--fill); color: #fff; border-color: var(--fill); }}
 .note {{ color: var(--muted); font-size: 12px; margin: 12px 0 0; }}
 </style>
-<main><div class="card" role="alert"><h1>{title}</h1><span class="state">{state}</span>{comment}
+<main><div class="card" role="alert"><h1 lang="">{title}</h1><span class="state">{state}</span>{comment}
 <nav>{open}<a class="go" href="{page}">Answer anyway</a></nav>
 <p class="note">An answer sent now is kept, but nobody is notified.</p></div></main>"#,
         title = escape(title),

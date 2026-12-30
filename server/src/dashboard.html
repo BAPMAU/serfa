@@ -155,6 +155,8 @@ const el = (tag, props = {}, ...kids) => {
   n.append(...kids.filter(k => k != null));
   return n;
 };
+// What a form says: nothing declares its language (docs/dashboard.md, "Form row").
+const quote = text => el('span', { lang: '', textContent: text });
 // Lowercase and without accents: a search needs neither.
 const fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
@@ -192,8 +194,8 @@ function row(q) {
   const [tone, label] = state(q);
   const n = q.answers.length;
   const verb = closed(q) ? 'archived' : when(q) === q.reopened_at ? 'reopened' : n ? (tone === 'ok' ? 'answered' : 'last answer') : 'created';
-  const head = q.page_url ? el('a', { className: 'title', href: q.page_url, textContent: title })
-                          : el('span', { className: 'title', textContent: title, title: 'No page' });
+  const head = q.page_url ? el('a', { className: 'title', lang: '', href: q.page_url, textContent: title })
+                          : el('span', { className: 'title', lang: '', textContent: title, title: 'No page' });
   const go = q.page_url ? el('a', { href: q.page_url, textContent: todo(q) ? 'Answer' : 'View' })
                         : el('span', { className: 'nopage', textContent: 'no page' });
   // Superseded: each successor, linked to its page when the list has one. The link holds whether
@@ -202,7 +204,7 @@ function row(q) {
     const next = questions.find(o => o.id === id);
     return [' · replaced by → ', next?.page_url ? el('a', { href: next.page_url, textContent: id }) : id];
   });
-  const note = q.closure?.comment ? ` · “${q.closure.comment}”` : '';
+  const note = q.closure?.comment ? quote(` · “${q.closure.comment}”`) : null;
   // An open question can be closed, a closed one reopened.
   const pick = !closed(q) && el('input', { type: 'checkbox', checked: picked.has(q.id), ariaLabel: `Select ${title}`,
     onchange: e => { e.target.checked ? picked.add(q.id) : picked.delete(q.id); bar(); } });
@@ -216,7 +218,7 @@ function row(q) {
     el('div', { className: 'body' }, head,
       el('div', { className: 'meta' },
         el('span', { className: `pill ${tone}`, textContent: label }), ...successors,
-        ` · ${n} answer${n === 1 ? '' : 's'} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
+        ` · ${n} answer${n === 1 ? '' : 's'} · ${verb} ${ago(when(q))} · ${q.id}`, note)),
     el('div', { className: todo(q) && q.page_url ? 'split primary' : 'split' }, go,
       el('details', {}, el('summary', { ariaLabel: `More actions for ${title}` }),
         el('div', { className: 'menu' }, other))));
@@ -350,7 +352,7 @@ async function reopen(q, button) {
   const k = localStorage.getItem('serfa_dashboard_key');
   if (!k) return;
   const say = (text, tone, forAgent = '') => {
-    said.textContent = text; said.className = tone; message.textContent = forAgent;
+    said.replaceChildren(...[text].flat()); said.className = tone; message.textContent = forAgent;
     copy.textContent = 'Copy'; notice.hidden = false;
   };
   button.disabled = true;
@@ -358,7 +360,7 @@ async function reopen(q, button) {
     const res = await fetch('/reopenings', { method: 'POST', body: JSON.stringify({ ids: [q.id] }),
       headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
     if (res.ok) {
-      say(`“${name(q)}” is reopened. The agent that waited for it does not come back by itself: paste this message to it.`, '',
+      say(['“', quote(name(q)), '” is reopened. The agent that waited for it does not come back by itself: paste this message to it.'], '',
         `The Serfa form ${q.id} is reopened. Read it again with serfa show ${q.id} --json and handle the answers you have not handled yet. If you still need an answer, resume the wait with serfa watch ${q.id} --after N --json, where N is the number of answers you just read.`);
     } else {
       const e = (await res.json().catch(() => ({}))).error;
@@ -388,7 +390,7 @@ function confirmAnswer() {
   const q = questions.find(q => q.id === answered);
   if (!q?.answers.length) return;
   answered = null;
-  said.textContent = `Answer to “${name(q)}” saved.` + (closed(q) ? ' This form is archived: nobody is notified.' : '');
+  said.replaceChildren('Answer to “', quote(name(q)), '” saved.' + (closed(q) ? ' This form is archived: nobody is notified.' : ''));
   said.className = closed(q) ? 'wait' : 'ok';
   notice.hidden = false;
 }

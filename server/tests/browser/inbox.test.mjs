@@ -246,6 +246,26 @@ test('a tab keeps the focus once it is opened, and when the list reloads', async
   assert.match(await focused(), /^Archived/);
 });
 
+test('what a form says is in no declared language, and the interface is in English', async t => {
+  const { page } = await inbox(t, [200, []], { ...archived, closure: { ...archived.closure, comment: 'plus utile' } });
+  const lang = text => page.getByText(text, { exact: true }).first().evaluate(n => n.closest('[lang]').lang);
+  assert.equal(await lang('Question B'), '');
+  assert.equal(await lang('pending'), 'en');
+  await page.getByRole('button', { name: /^Archived/ }).click();
+  assert.equal(await lang('Question A'), '');
+  assert.equal(await lang(' · “plus utile”'), '');
+  assert.equal(await lang('archived'), 'en');
+  await page.locator('li.q summary').click();
+  await page.getByRole('button', { name: 'Reopen' }).click();
+  await page.getByText(/^“Question A” is reopened/).waitFor();
+  const notice = page.locator('#said');
+  assert.equal(await notice.evaluate(n => n.closest('[lang]').lang), 'en');
+  assert.deepEqual(await notice.locator('[lang=""]').allTextContents(), ['Question A']);
+  await page.evaluate(() => { location.hash = 'answered=a'; });
+  await page.getByText('Answer to “Question A” saved.').waitFor();
+  assert.deepEqual(await notice.locator('[lang=""]').allTextContents(), ['Question A']);
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`every text of the dashboard is readable, ${scheme}`, async t => {
     const day = 86400000, ago = n => new Date(Date.now() - n * day).toISOString();
