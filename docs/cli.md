@@ -121,7 +121,7 @@ serfa [help | --help | --version]
 |---|---|---|---|
 | `help`, or `serfa` alone | Print the help | None | `0` |
 | `serve [--addr] [--data] [--public-url]` | Start the server | | Runs until `SIGTERM` |
-| `list` | List forms | `GET /forms` (all pages) | `0` |
+| `list [<prefix>] [--pending]` | List forms and their state | `GET /forms` (all pages) | `0` |
 | `show <id>` | Show a form, its schema, and its answers | `GET /forms/{id}` | `0` |
 | `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /forms/{id}/answers` | `0`, even when stored with `valid: false` |
 | `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a form and optionally upload its page | `POST /forms`, then `PUT /forms/{id}/page` | `0` |
@@ -143,16 +143,30 @@ Each client command, except `public-url`, calls `GET /proof` before sending
 the token (#17). The CLI leaves retries to the caller because a second attempt could
 create a duplicate (#11).
 
-### `list`
+### `list [<prefix>] [--pending]`
 
 Prints one line per form, newest first. The title is the schema's
 `title`, or blank when absent.
 
 ```text
-ID                         ANSWERS  CREATED           TITLE
-logo-color-20261103-2215   2        2026-11-03 22:15  Logo color
-cli-input-20261104-1010    0        2026-11-04 10:10  Enter an answer
+ID                         STATE     ANSWERS  CREATED           TITLE
+cli-input-20261104-1010    pending   0        2026-11-04 10:10  Enter an answer
+logo-color-20261103-2215   answered  2        2026-11-03 22:15  Logo color
 ```
+
+| State | The form |
+|---|---|
+| `pending` | waits for a valid answer: it has none, or its last answer does not match the schema |
+| `answered` | is open, and its last answer is valid |
+| `closed` | is closed, whatever was answered |
+
+The states are the tabs of the [dashboard](dashboard.md), which applies the same
+rule in the browser. The two must stay the same: change them together, and
+their common test cases in `server/tests/states.json`.
+
+`--pending` lists only the pending forms. A prefix lists only the forms whose ID
+starts with it, letter for letter, as [`pages`](#standalone-pages-75) does. Both
+work with `--json`.
 
 Dates are in local time. The server returns all forms in a single
 response.
@@ -165,8 +179,8 @@ where the address comes from: `from --addr`, `from SERFA_ADDR`, or
 serfa on 127.0.0.1:7777 (the default address)
 ```
 
-With `--json`, returns an array of form objects including answers, and
-leaves standard error empty.
+With `--json`, returns an array of form objects including answers, each with
+the `state` that the CLI adds, and leaves standard error empty.
 
 ### `show <id>`
 

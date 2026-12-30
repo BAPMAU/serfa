@@ -338,7 +338,7 @@ pub fn question_path(id: &str, rest: &str) -> String {
 }
 
 /// A body the server sent on success, read as `T`.
-pub fn parse_body<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Failure> {
+pub fn parse_body<'a, T: serde::Deserialize<'a>>(body: &'a str) -> Result<T, Failure> {
     serde_json::from_str(body).map_err(|_| unexpected("a body that is not JSON"))
 }
 

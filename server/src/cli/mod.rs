@@ -29,7 +29,7 @@ The server:
 Forms:
   ask <id> --schema <file | ->        create a form (-: standard input)
   upload <id> <page.html>             set or replace the page of a form
-  list                                list the forms, newest first
+  list [<prefix>]                     list the forms and their state
   show <id>                           show a form and its answers
   answer <id> <json | ->              send an answer, or --comment TEXT alone
   watch <id>                          print the answers as they arrive
@@ -46,6 +46,7 @@ Pages without a form:
 Options of one command:
   serve     --public-url https://HOST[:PORT]
   ask       --page <file>, --supersedes <id,…>, --follows <id,…>
+  list      --pending: only the forms that wait for a valid answer
   answer    --comment TEXT
   watch     --after N, --cycle C, --interval-seconds S
   close     --superseded-by <id>, --comment TEXT
@@ -85,7 +86,11 @@ pub struct Command {
 
 #[derive(Debug, PartialEq)]
 pub enum Name {
-    List,
+    /// The forms whose id starts with `prefix`.
+    List {
+        prefix: String,
+        pending: bool,
+    },
     Show(String),
     /// The value as JSON text, `-` for the standard input.
     Answer {
@@ -138,7 +143,8 @@ pub enum Name {
     Restore(PathBuf),
 }
 
-/// The options that go with one command only.
+/// The options that go with one command only, and take a value: `--pending`,
+/// of `list`, takes none.
 const COMMAND_OPTIONS: [&str; 10] = [
     "comment",
     "schema",
@@ -290,7 +296,7 @@ pub fn parse(
         let (name, given) = option(&arg);
         if given.is_some() && !valued(name) {
             let why = match name {
-                "help" | "h" | "version" | "json" => format!("--{name} takes no value"),
+                "help" | "h" | "version" | "json" | "pending" => format!("--{name} takes no value"),
                 _ => format!("unknown option --{name}"),
             };
             return Err(Failure::usage(why).json(json));
@@ -307,6 +313,9 @@ pub fn parse(
             "addr" => addr = Some(value()?),
             "data" => data = Some(PathBuf::from(value()?)),
             "json" => {}
+            "pending" => {
+                own.insert("pending", String::new());
+            }
             name => match COMMAND_OPTIONS.into_iter().find(|o| *o == name) {
                 Some(option) => {
                     own.insert(option, value()?);
@@ -355,7 +364,10 @@ pub fn parse(
                 }),
             };
         }
-        Some("list") => Name::List,
+        Some("list") => Name::List {
+            prefix: words.next().unwrap_or_default(),
+            pending: own.remove("pending").is_some(),
+        },
         Some("show") => Name::Show(id_of(words.next(), "show")?),
         Some("answer") => {
             let id = id_of(words.next(), "answer")?;
@@ -545,15 +557,28 @@ impl Command {
             } => pages::publish(&client, &id, &page, &resources, self.json).await,
             Name::Pages(prefix) => pages::list(&client, prefix.as_deref(), self.json).await,
             Name::Unpublish(id) => pages::unpublish(&client, &id, self.json).await,
-            Name::List => {
+            Name::List {
+                ref prefix,
+                pending,
+            } => {
                 let body = client.get("/forms").await?;
+                let keep = |q: &text::Question| {
+                    q.id().starts_with(prefix.as_str()) && (!pending || q.state() == text::PENDING)
+                };
                 if self.json {
-                    return out(&text::json_safe(&client::check_body(body)?));
+                    let mut listed = Vec::new();
+                    for form in client::parse_body::<Vec<&serde_json::value::RawValue>>(&body)? {
+                        let question: text::Question = client::parse_body(form.get())?;
+                        if keep(&question) {
+                            let state = question.state().into();
+                            listed.push(with_field(form.get(), "state", &state));
+                        }
+                    }
+                    return out(&text::json_safe(&format!("[{}]", listed.join(","))));
                 }
-                out(&text::list(
-                    &client::parse_body::<Vec<text::Question>>(&body)?,
-                    &tz,
-                ))?;
+                let mut forms: Vec<text::Question> = client::parse_body(&body)?;
+                forms.retain(keep);
+                out(&text::list(&forms, &tz))?;
                 writeln!(std::io::stderr().lock(), "{}", self.target()).map_err(Failure::output)
             }
             Name::Show(id) => {
@@ -725,15 +750,9 @@ impl Command {
                     }
                 };
                 if self.json {
-                    // The page link rides along, as in GET /forms: added
-                    // to the text of the object, whatever the depth of its schema.
-                    let question = match &url {
-                        Some(url) => {
-                            let fields = created.trim_end();
-                            let fields = fields.strip_suffix('}').unwrap_or(fields);
-                            let url = serde_json::Value::from(url.as_str());
-                            format!("{fields},\"page_url\":{url}}}")
-                        }
+                    // The page link rides along, as in GET /forms.
+                    let question = match url {
+                        Some(url) => with_field(&created, "page_url", &url.into()),
                         None => created,
                     };
                     return out(&text::json_safe(&question));
@@ -753,6 +772,14 @@ impl Command {
             }
         }
     }
+}
+
+/// `form`, the JSON text of a form as the server sent it, with one field
+/// more. Added to the text, whatever the depth of its schema and answers.
+fn with_field(form: &str, name: &str, value: &serde_json::Value) -> String {
+    let fields = form.trim_end();
+    let fields = fields.strip_suffix('}').unwrap_or(fields);
+    format!("{fields},\"{name}\":{value}}}")
 }
 
 /// `serfa public-url`: what the next start of serfa reads.
@@ -1195,6 +1222,8 @@ mod tests {
                 let given = format!("--{option}={value}");
                 assert_eq!(takes(&given), expected, "{line} {given}");
             }
+            let pending = if line == "list" { Ok(()) } else { Err(2) };
+            assert_eq!(takes("--pending"), pending, "{line}");
             assert_eq!(takes("--data /x.db"), Ok(()), "{line}");
             // It contacts no server.
             let addr = if line == "public-url off" {
@@ -1299,7 +1328,11 @@ mod tests {
         assert!(wants_json(&["list".into(), "---json".into()]));
         // Given twice, the last wins: `alias serfa='serfa --addr …'` can
         // still be overridden.
-        let list = command(Name::List, ":2", "/home/me/.serfa/serfa.db", false);
+        let all = Name::List {
+            prefix: String::new(),
+            pending: false,
+        };
+        let list = command(all, ":2", "/home/me/.serfa/serfa.db", false);
         assert_eq!(parse("list --addr :1 --addr :2", None), Ok(list));
     }
 
@@ -1327,6 +1360,7 @@ mod tests {
         for (args, why) in [
             ("list --json=1", "--json takes no value"),
             ("--help=show", "--help takes no value"),
+            ("list --pending=1", "--pending takes no value"),
             ("list --nope=1", "unknown option --nope "),
             ("watch q --interval-seconds=60", "requires --cycle"),
         ] {
@@ -1368,8 +1402,12 @@ mod tests {
             let lines = own.filter(|l| l.split_whitespace().next() == Some(command));
             assert_eq!(lines.count(), 1, "{command}");
         }
-        for option in COMMAND_OPTIONS.iter().chain(&["addr", "data", "json"]) {
-            assert!(USAGE.contains(&format!("--{option} ")), "{option}");
+        for option in COMMAND_OPTIONS
+            .iter()
+            .chain(&["addr", "data", "json", "pending"])
+        {
+            let named = [" ", ":"].map(|end| format!("--{option}{end}"));
+            assert!(named.iter().any(|n| USAGE.contains(n)), "{option}");
         }
         for line in USAGE.lines() {
             assert!(line.chars().count() <= 80, "{line}");

@@ -124,7 +124,27 @@ struct Flaw {
     message: String,
 }
 
+/// The state of a question that waits for a valid answer.
+pub const PENDING: &str = "pending";
+
 impl Question {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Where the question stands, by the rule of the dashboard's tabs
+    /// (`state` and `todo` in `dashboard.html`): closed, whatever was
+    /// answered; answered once its last answer is valid; else pending, a last
+    /// answer that does not match the schema included. Both follow
+    /// `server/tests/states.json`.
+    pub fn state(&self) -> &'static str {
+        match self.answers.last() {
+            _ if self.closure.is_some() => "closed",
+            Some(last) if last.valid => "answered",
+            _ => PENDING,
+        }
+    }
+
     /// The schema, `Null` when it is too deep to read: shown raw then.
     fn schema(&self) -> Value {
         serde_json::from_str(self.schema.get()).unwrap_or(Value::Null)
@@ -133,11 +153,12 @@ impl Question {
 
 /// One line per question, newest first (the server's order).
 pub fn list(questions: &[Question], tz: &TimeZone) -> String {
-    let rows: Vec<[String; 4]> = questions
+    let rows: Vec<[String; 5]> = questions
         .iter()
         .map(|q| {
             [
                 visible(&q.id, false),
+                q.state().to_owned(),
                 q.answers.len().to_string(),
                 local(&q.created_at, tz),
                 visible(
@@ -148,10 +169,16 @@ pub fn list(questions: &[Question], tz: &TimeZone) -> String {
         })
         .collect();
     let id_width = rows.iter().map(|r| width(&r[0])).max().unwrap_or(0).max(2);
-    let mut out = format!("{:<id_width$}   ANSWERS  CREATED           TITLE", "ID");
-    for [id, answers, created, title] in rows {
+    let mut out = format!(
+        "{:<id_width$}   STATE     ANSWERS  CREATED           TITLE",
+        "ID"
+    );
+    for [id, state, answers, created, title] in rows {
         let pad = id_width.saturating_sub(width(&id));
-        let line = format!("\n{id}{:pad$}   {answers:<7}  {created:<16}  {title}", "");
+        let line = format!(
+            "\n{id}{:pad$}   {state:<8}  {answers:<7}  {created:<16}  {title}",
+            ""
+        );
         out.push_str(line.trim_end());
     }
     out
@@ -581,7 +608,7 @@ two\u{7f}"
         let qs: Vec<Question> = serde_json::from_str(&body).unwrap();
         let listed = list(&qs, &TimeZone::UTC);
         let row: Vec<&str> = listed.lines().nth(1).unwrap().split_whitespace().collect();
-        assert_eq!(row, ["q", "1", "x", "T"]);
+        assert_eq!(row, ["q", "answered", "1", "x", "T"]);
         assert!(show(&qs[0], None, &TimeZone::UTC).contains(&deep));
     }
 
@@ -769,9 +796,23 @@ Page: http://h/forms/logo-color/page?key=k"#
         let text = list(&[question(sample()), question(other)], &TimeZone::UTC);
         assert_eq!(
             text,
-            "ID                          ANSWERS  CREATED           TITLE
-logo-color                  2        2026-11-03 22:15  Logo color
-a-much-longer-question-id   0        2026-11-04 10:10"
+            "ID                          STATE     ANSWERS  CREATED           TITLE
+logo-color                  pending   2        2026-11-03 22:15  Logo color
+a-much-longer-question-id   pending   0        2026-11-04 10:10"
         );
+    }
+
+    /// The cases the dashboard passes too (`server/tests/dashboard.test.mjs`).
+    #[test]
+    fn the_state_follows_the_rule_of_the_dashboard() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/states.json")).unwrap();
+        for case in cases {
+            let mut form = case["form"].clone();
+            form["id"] = "q".into();
+            form["schema"] = json!({});
+            form["created_at"] = "x".into();
+            assert_eq!(question(form).state(), case["state"], "{}", case["name"]);
+        }
     }
 }

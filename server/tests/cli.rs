@@ -194,6 +194,67 @@ async fn list_and_show() {
     assert!(q.get("page_url").is_none());
 }
 
+/// `list` gives the state of each form, in text and in JSON; `--pending` and
+/// a prefix keep the forms they name, in both.
+#[tokio::test]
+async fn list_gives_and_filters_the_states() {
+    let srv = start(|_, app| {
+        let s = &app.serfa;
+        for id in ["web-old", "web-done", "web-wrong", "web-new", "api-new"] {
+            s.create_question(id, Json(r#"{"type": "integer"}"#.into()))
+                .unwrap();
+        }
+        let answer = |id, value: &str| {
+            s.add_answer(id, Some(Json(value.into())), String::new())
+                .unwrap()
+        };
+        answer("web-old", "1");
+        answer("web-done", "\"x\"");
+        answer("web-done", "1");
+        answer("web-wrong", "\"x\"");
+    })
+    .await;
+    assert_eq!(exit(&srv.cli(&["close", "web-old"]).await), 0);
+
+    // Newest first, as without a filter.
+    let (api, new) = (("api-new", "pending"), ("web-new", "pending"));
+    let (wrong, done) = (("web-wrong", "pending"), ("web-done", "answered"));
+    let old = ("web-old", "closed");
+    for (args, expected) in [
+        (&[][..], &[api, new, wrong, done, old][..]),
+        (&["--pending"], &[api, new, wrong]),
+        (&["web-"], &[new, wrong, done, old]),
+        (&["web-", "--pending"], &[new, wrong]),
+        (&["none"], &[]),
+    ] {
+        let args = [&["list"], args].concat();
+        let o = srv.cli(&args).await;
+        assert_eq!(exit(&o), 0, "{args:?}: {}", stderr(&o));
+        let text = stdout(&o);
+        assert!(text.starts_with("ID ") && text.contains("   STATE     ANSWERS  "));
+        let rows: Vec<(&str, &str)> = text
+            .lines()
+            .skip(1)
+            .map(|l| {
+                let mut words = l.split_whitespace();
+                (words.next().unwrap(), words.next().unwrap())
+            })
+            .collect();
+        assert_eq!(rows, expected, "{args:?}");
+
+        let o = srv.cli(&[&args[..], &["--json"]].concat()).await;
+        let forms: Vec<Value> = serde_json::from_str(&stdout(&o)).unwrap();
+        let states: Vec<(&str, &str)> = forms
+            .iter()
+            .map(|f| (f["id"].as_str().unwrap(), f["state"].as_str().unwrap()))
+            .collect();
+        assert_eq!(states, expected, "{args:?}");
+        // The rest is the object of the server.
+        assert!(forms.iter().all(|f| f["schema"]["type"] == "integer"));
+    }
+    assert_eq!(exit(&srv.cli(&["list", "web-", "api-"]).await), 2);
+}
+
 #[tokio::test]
 async fn exit_codes() {
     let srv = start(|_, app| logo(app)).await;
