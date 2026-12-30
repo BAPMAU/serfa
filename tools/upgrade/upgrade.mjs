@@ -11,9 +11,11 @@
 //   --to           the version to update to, HEAD by default
 //
 // The old version makes forms, answers, pages and a copy of the database. The new
-// one takes over the same data, then the old one comes back. Prints one line per
-// check, and exits with 1 if one failed: a regression, or a break that the release
-// notes must announce. A step the old version has no command for is skipped.
+// one takes over the same data, then the old one comes back, and last is updated
+// again with a public address. Prints one line per check, and exits with 1 if one
+// failed: a regression, or a break that the release notes must announce. A `known`
+// line is a break they announce already. A step the old version has no command for
+// is skipped.
 //
 // Each REF is built in release from its own copy, kept in target/upgrade/:
 // uncommitted changes are not tried. Needs git, cargo, Google Chrome, and
@@ -35,6 +37,7 @@ import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const INSTALLED = 7777;
+const PUBLIC = 'https://serfa.example'; // a reserved name: it leads nowhere, and nothing opens it
 const { chromium } = createRequire(join(ROOT, 'server/tests/browser/'))('playwright-core');
 
 const { values: options } = parseArgs({ options: {
@@ -109,9 +112,9 @@ let log;
 process.on('exit', () => server?.kill());
 process.on('SIGINT', () => process.exit(130));
 
-async function start(version) {
+async function start(version, ...args) {
   log = '';
-  server = spawn(version.binary, ['serve', '--addr', addr, '--data', db], { env });
+  server = spawn(version.binary, ['serve', '--addr', addr, '--data', db, ...args], { env });
   for (const out of [server.stdout, server.stderr]) out.on('data', chunk => { log += chunk; });
   // The system may check a new binary for a while at its first launch.
   for (const end = Date.now() + 120_000; Date.now() < end; await sleep(100)) {
@@ -128,9 +131,11 @@ async function stop() {
 }
 
 // `code` and the text of the command, whether it succeeds or not.
-function run(version, ...args) {
+const run = (version, ...args) => runOffline(version, ...args, '--addr', addr);
+// The same for a command that contacts no server, and refuses --addr.
+function runOffline(version, ...args) {
   try {
-    const out = execFileSync(version.binary, [...args, '--addr', addr, '--data', db],
+    const out = execFileSync(version.binary, [...args, '--data', db],
       { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
     return { code: 0, out: out.trim() };
   } catch (error) {
@@ -145,10 +150,10 @@ function serfa(version, ...args) {
 }
 
 let failed = 0;
-async function check(what, step) {
+async function check(what, step, passed = 'ok') {
   try {
     const detail = await step();
-    console.log(`ok    ${what}${detail ? `: ${detail}` : ''}`);
+    console.log(`${passed.padEnd(6)}${what}${detail ? `: ${detail}` : ''}`);
   } catch (error) {
     failed++;
     console.log(`FAIL  ${what}: ${error.message.split('\n')[0].replaceAll(dir, '')}`);
@@ -286,8 +291,39 @@ await check('database moved aside, copy restored', () => {
   return same(before, snapshot(from));
 });
 await check('old link of a form: send', async () => send(from, 'form', await open(links.form), 'blue'));
-
 await stop();
+
+console.log('\n# With a public address');
+// Kept by a command since 0.2.1, given to each start by an option in 0.2.0.
+const keepAddress = version => runOffline(version, 'public-url', PUBLIC);
+const kept = keepAddress(from);
+if (kept.code) assert.match(kept.out, /unknown command/);
+const published = await start(from, ...(kept.code ? ['--public-url', PUBLIC] : [])).then(() => true, error => {
+  if (!error.message.includes('unknown option --public-url')) throw error;
+  return false;
+});
+if (!published) console.log('skip  the old version has no public address');
+else {
+  const before = snapshot(from);
+  assert.ok(before.forms.form.page_url.startsWith(`${PUBLIC}/`), before.forms.form.page_url);
+  if (kept.code) {
+    await check('the new command, while the old server still runs', () => {
+      const { code, out } = run(to, 'list');
+      assert.equal(code, 7, `exits with ${code}, and docs/releases/v0.2.1.md announces 7: ${out}`);
+      assert.match(out, /restart/);
+      return 'exits with 7 until the restart, as docs/releases/v0.2.1.md announces';
+    }, 'known');
+    await check('serfa public-url keeps the address', () => {
+      const { code, out } = keepAddress(to);
+      assert.equal(code, 0, out);
+    });
+  } else await check('the new command, while the old server still runs', () => same(before, snapshot(to)));
+  await stop();
+  await start(to);
+  await check('restarted without --public-url: data and public links kept', () => same(before, snapshot(to)));
+  await stop();
+}
+
 await browser.close();
 console.log(failed ? `\n${failed} failed; data kept in ${dir}` : '\nall passed');
 if (!failed) rmSync(dir, { recursive: true });
