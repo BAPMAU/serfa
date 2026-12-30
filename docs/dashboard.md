@@ -11,8 +11,9 @@ to one of them when it reopens. The browser tab title carries the count to answe
 for example `(3) serfa`. Rows are grouped by the date the form last
 moved (`Today`, `Yesterday`, `This week`, `Older`), latest
 first. The search box filters the current tab as you type. Open a row to
-answer on its page; back on the dashboard tab, the list reloads. The screens
-of Serfa are in English, whatever the language of the browser.
+answer on its page; back on the dashboard tab, the list reloads. The interface
+is in English, whatever the language of the browser; a title stays in the
+language of its form.
 
 The example pages of the skill come back to the dashboard by themselves once
 a valid answer is saved, through `/#answered=<id>`: the dashboard confirms
