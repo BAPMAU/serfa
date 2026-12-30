@@ -52,9 +52,10 @@ On Linux, the messages name the
 - **Address.** The CLI uses `--addr` or `SERFA_ADDR`, defaulting to
   `127.0.0.1:7777`. It accepts only `127.0.0.1`, `localhost`, or `[::1]`,
   optionally followed by a port from 1 to 65535 with no leading zero.
-  Other addresses give exit code `2`. After verification, the CLI pins
-  `localhost` to the address that proved it holds the token. A browser
-  resolves it again, so `dashboard` rejects `localhost`.
+  Other addresses give exit code `2`, and the message says where the address
+  comes from, such as `192.0.2.1:7777 (from SERFA_ADDR)`. After verification,
+  the CLI pins `localhost` to the address that proved it holds the token. A
+  browser resolves it again, so `dashboard` rejects `localhost`.
 - **Client identification.** The CLI sends `User-Agent: serfa-cli/<version>`.
   The server ignores it because any client can set it. The
   [provenance](contract-v4.md#answer-provenance-17) of a CLI answer is
@@ -74,15 +75,16 @@ On Linux, the messages name the
 ## Invocation
 
 ```text
-serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
+serfa serve [--addr ADDR] [--data PATH] [--public-url URL]
 serfa <command> [--addr ADDR] [--data PATH] [--json] …
-serfa --help | --version
+serfa [help | --help | --version]
 ```
 
-- **`serfa` without a command starts the server.** Existing
-  `brew services` plists call it without arguments. Continuing to start
-  the server keeps those services working until they are next restarted.
-  The formula uses the explicit `serfa serve` form (#13).
+- **`serfa` alone prints the help**, as `serfa help` and `serfa --help` do,
+  and exits with `0`. Up to 0.2.1 it started the server: write
+  `serfa serve`. Options without a command, such as `serfa --data PATH`,
+  started it too. They now give exit code `2`, so that a service written that
+  way shows a failure.
 - **`serve` binds to loopback only** (#110). `--addr` follows the CLI
   rules above and every resulting address must be loopback. `0.0.0.0`,
   `[::]`, a network address, or a `localhost` mapped elsewhere by
@@ -97,8 +99,9 @@ serfa --help | --version
   See [contract v8](contract-v8.md#a-public-address),
   [contract v9](contract-v9.md), and the [Tailscale guide](tailscale.md).
 - Long options use `--long` and can appear before or after a command.
-  The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
-  for formulas and plists that predate the CLI.
+  The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid.
+- `--name=VALUE` is the same as `--name VALUE`. An option without a value, such
+  as `--json`, refuses one.
 - A command refuses an option it does not take, with exit code `2`, before it
   does anything. `serfa serve --comment x` does not start the server.
 - The last value wins if an option is repeated. A caller can override
@@ -106,6 +109,9 @@ serfa --help | --version
 - `--` ends option parsing. `serfa show -- -x` reads the ID `-x`.
   `--json` has an effect only when parsed as an option.
   `--comment --json` sets the comment to `--json`.
+- `show`, `answer`, `watch`, `upload`, and `link` refuse an empty form ID, `.`,
+  and `..` with exit code `2`: `serfa show "$ID"` with a variable that is not set
+  names no form.
 - `--json` changes standard output and standard error, including for
   usage errors. See [Output](#output).
 
@@ -113,8 +119,9 @@ serfa --help | --version
 
 | Command | Purpose | Route | Success |
 |---|---|---|---|
+| `help`, or `serfa` alone | Print the help | None | `0` |
 | `serve [--addr] [--data] [--public-url]` | Start the server | | Runs until `SIGTERM` |
-| `list` | List forms | `GET /forms` (all pages) | `0` |
+| `list [<prefix>] [--pending]` | List forms and their state | `GET /forms` (all pages) | `0` |
 | `show <id>` | Show a form, its schema, and its answers | `GET /forms/{id}` | `0` |
 | `answer <id> <json \| -> [--comment TEXT]`, or `answer <id> --comment TEXT` | Submit an answer | `POST /forms/{id}/answers` | `0`, even when stored with `valid: false` |
 | `ask <id> --schema <file \| -> [--page <file>] [--supersedes <id,…>] [--follows <id,…>]` | Create a form and optionally upload its page | `POST /forms`, then `PUT /forms/{id}/page` | `0` |
@@ -138,14 +145,28 @@ create a duplicate (#11).
 
 ### `list`
 
-Prints one line per form, newest first. The title is the schema's
-`title`, or blank when absent.
+`serfa list [<prefix>] [--pending]` prints one line per form, newest first.
+The title is the schema's `title`, or blank when absent.
 
 ```text
-ID                         ANSWERS  CREATED           TITLE
-logo-color-20261103-2215   2        2026-11-03 22:15  Logo color
-cli-input-20261104-1010    0        2026-11-04 10:10  Enter an answer
+ID                         STATE     ANSWERS  CREATED           TITLE
+cli-input-20261104-1010    pending   0        2026-11-04 10:10  Enter an answer
+logo-color-20261103-2215   answered  2        2026-11-03 22:15  Logo color
 ```
+
+| State | The form |
+|---|---|
+| `pending` | waits for a valid answer: it has none, or its last answer does not match the schema |
+| `answered` | is open, and its last answer is valid |
+| `closed` | is closed, whatever was answered |
+
+The states are the tabs of the [dashboard](dashboard.md), which applies the same
+rule in the browser. The two must stay the same: change them together, and
+their common test cases in `server/tests/states.json`.
+
+`--pending` lists only the pending forms. A prefix lists only the forms whose ID
+starts with it, letter for letter, as [`pages`](#standalone-pages-75) does. Both
+work with `--json`.
 
 Dates are in local time. The server returns all forms in a single
 response.
@@ -158,8 +179,8 @@ where the address comes from: `from --addr`, `from SERFA_ADDR`, or
 serfa on 127.0.0.1:7777 (the default address)
 ```
 
-With `--json`, returns an array of form objects including answers, and
-leaves standard error empty.
+With `--json`, returns an array of form objects including answers, each with
+the `state` that the CLI adds, and leaves standard error empty.
 
 ### `show <id>`
 
@@ -193,7 +214,8 @@ Page: http://127.0.0.1:7777/forms/logo-color-20261103-2215/page?key=…
   the token and the same function as the server. The link carries only
   the key for that form, as in contract v2.
 
-With `--json`, returns the full form object.
+With `--json`, returns the full form object. The CLI adds `page_url`, the same
+link as `Page`, or `null` when the form has no page.
 
 ### `answer <id> <json | -> [--comment TEXT]`
 
@@ -443,8 +465,10 @@ serfa unpublish reports/demo/2026-11-23
 ```
 
 `publish` serves the HTML as `index.html` and preserves relative paths of
-the assets listed on the command line. Listing a directory includes its
-contents recursively. The CLI rejects paths outside the HTML directory.
+the assets listed on the command line. A relative path starts from the
+directory of the HTML file, not from the current one. Listing a directory
+includes its contents recursively, except the `.DS_Store` files that the
+macOS Finder leaves. The CLI rejects paths outside the HTML directory.
 It follows no symbolic links when opening the HTML, its parent
 directories, or its assets, except macOS aliases `/tmp` and `/var`. The
 CLI exits with `4` before uploading if a file is not regular, uses an
@@ -527,7 +551,7 @@ running server's API.
 
 ```text
 serfa dump ~/serfa-2026-11-04.db
-dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
+dumped 42 forms, 57 answers, 12 form pages to /Users/me/serfa-2026-11-04.db
 ```
 
 - **`dump`.** The server creates a consistent copy with `VACUUM INTO` in
@@ -535,17 +559,22 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
   `application/vnd.sqlite3`, and removes it. The CLI writes the output
   with mode 0600 because it contains all the data. It refuses to overwrite
   an existing file (exit code `2` before the first request). It first
-  writes to a hidden neighbor called `.<name>.serfa-partial-<pid>` and
-  renames it to the requested file only after receiving the full copy.
+  writes to a hidden neighbor called `.<name>.serfa-partial-<pid>`, then
+  gives it the requested name with a hard link, once the full copy is there.
+  On a file system without hard links, such as exFAT or FAT32 on a USB stick,
+  it copies the neighbor to the requested file instead. That takes twice the
+  space for a moment, and only a killed command can leave an incomplete file.
+  Such a file system has no mode 0600 either: the way it is mounted decides
+  which accounts can read the file.
   A failed transfer or interruption by `Ctrl-C` or `SIGTERM` removes the
-  partial file. An interruption gives `130`. `serfa dump -` is rejected
+  partial files. An interruption gives `130`. `serfa dump -` is rejected
   because the destination must be a file. The counts come from the copy,
   opened read-only. The CLI never opens the live database. With
   `--json`, returns `{"forms", "answers", "pages", "file"}`.
   If the completed copy exceeds the 1 GiB restore limit, the CLI keeps the
   file, exits successfully and warns on standard error in both output modes.
-  Both commands include standalone pages and their assets. Their `pages`
-  count records how many forms have a page.
+  Both commands include standalone pages and their assets, but do not count
+  them: `form pages`, `pages` in JSON, is how many forms have a page.
 - **`restore`.** This command replaces the entire database. The CLI
   uploads the backup and the server reads it in read-only mode throughout,
   whether it accepts the backup or rejects it. The server checks:
@@ -595,7 +624,7 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 
   ```text
   serfa restore ~/serfa-cleaned.db
-  restored 30 forms, 41 answers, 9 pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
+  restored 30 forms, 41 answers, 9 form pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
   ```
 
   Forms that are absent from the backup are removed and their IDs
@@ -619,8 +648,9 @@ Both routes require the Bearer token, as `POST /forms` does.
 `POST /admin/restore` accepts up to 1 GiB and streams its request body to a
 temporary file in the database directory in mode 0600. Serfa removes the
 file afterward or on the next startup if the process was killed.
-`dump` streams its copy to the client. Neither command buffers the full
-database in memory. An empty file, an invalid SQLite database, or a file
+`dump` streams its copy to the client, and neither the server nor the CLI
+holds it in memory. For `restore`, the CLI reads the whole file into memory
+before it sends it. An empty file, an invalid SQLite database, or a file
 without Serfa's tables returns `request_invalid` and leaves the current
 database intact. A full disk, exhausted quota, or busy database returns
 `storage_unavailable` and exit code `6` so the operation can be retried.
@@ -658,8 +688,7 @@ space equal to the current database size during transfer.
 
 ## Output
 
-- **Text** is the default for people. Colors are used only on a terminal
-  when `NO_COLOR` is unset.
+- **Text** is the default for people. It has no colors.
 - **`--json`** writes JSON objects or arrays to standard output, including
   local checkpoints when `watch --cycle` times out.
   Scripts should use this mode, since the text format may change.

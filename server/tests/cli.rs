@@ -191,7 +191,72 @@ async fn list_and_show() {
     let q: Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert_eq!(q["id"], "logo");
     assert_eq!(q["answers"][1]["valid"], false);
-    assert!(q.get("page_url").is_none());
+    assert_eq!(q["page_url"], link);
+    // Without a page: null, not absent.
+    let o = srv.cli(&["show", "older", "--json"]).await;
+    let q: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(q.get("page_url"), Some(&Value::Null));
+}
+
+/// `list` gives the state of each form, in text and in JSON; `--pending` and
+/// a prefix keep the forms they name, in both.
+#[tokio::test]
+async fn list_gives_and_filters_the_states() {
+    let srv = start(|_, app| {
+        let s = &app.serfa;
+        for id in ["web-old", "web-done", "web-wrong", "web-new", "api-new"] {
+            s.create_question(id, Json(r#"{"type": "integer"}"#.into()))
+                .unwrap();
+        }
+        let answer = |id, value: &str| {
+            s.add_answer(id, Some(Json(value.into())), String::new())
+                .unwrap()
+        };
+        answer("web-old", "1");
+        answer("web-done", "\"x\"");
+        answer("web-done", "1");
+        answer("web-wrong", "\"x\"");
+    })
+    .await;
+    assert_eq!(exit(&srv.cli(&["close", "web-old"]).await), 0);
+
+    // Newest first, as without a filter.
+    let (api, new) = (("api-new", "pending"), ("web-new", "pending"));
+    let (wrong, done) = (("web-wrong", "pending"), ("web-done", "answered"));
+    let old = ("web-old", "closed");
+    for (args, expected) in [
+        (&[][..], &[api, new, wrong, done, old][..]),
+        (&["--pending"], &[api, new, wrong]),
+        (&["web-"], &[new, wrong, done, old]),
+        (&["web-", "--pending"], &[new, wrong]),
+        (&["none"], &[]),
+    ] {
+        let args = [&["list"], args].concat();
+        let o = srv.cli(&args).await;
+        assert_eq!(exit(&o), 0, "{args:?}: {}", stderr(&o));
+        let text = stdout(&o);
+        assert!(text.starts_with("ID ") && text.contains("   STATE     ANSWERS  "));
+        let rows: Vec<(&str, &str)> = text
+            .lines()
+            .skip(1)
+            .map(|l| {
+                let mut words = l.split_whitespace();
+                (words.next().unwrap(), words.next().unwrap())
+            })
+            .collect();
+        assert_eq!(rows, expected, "{args:?}");
+
+        let o = srv.cli(&[&args[..], &["--json"]].concat()).await;
+        let forms: Vec<Value> = serde_json::from_str(&stdout(&o)).unwrap();
+        let states: Vec<(&str, &str)> = forms
+            .iter()
+            .map(|f| (f["id"].as_str().unwrap(), f["state"].as_str().unwrap()))
+            .collect();
+        assert_eq!(states, expected, "{args:?}");
+        // The rest is the object of the server.
+        assert!(forms.iter().all(|f| f["schema"]["type"] == "integer"));
+    }
+    assert_eq!(exit(&srv.cli(&["list", "web-", "api-"]).await), 2);
 }
 
 #[tokio::test]
@@ -365,40 +430,72 @@ async fn untrusted_content_is_escaped() {
     }
 }
 
-/// `serfa` alone runs the server: the plists brew services installed run it
-/// so. `serfa serve` too.
-#[tokio::test]
-async fn serfa_alone_runs_the_server() {
-    for command in [None, Some("serve")] {
-        let dir = tempfile::tempdir().unwrap();
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap().to_string();
-        drop(free);
-        let mut args: Vec<String> = command.into_iter().map(String::from).collect();
-        let data = dir.path().join("serfa.db").display().to_string();
-        args.extend(["--addr".into(), addr.clone(), "-data".into(), data]);
-        // Its output to nowhere, and killed even if the test panics.
-        let server = KillOnDrop(
-            Command::new(env!("CARGO_BIN_EXE_serfa"))
-                .args(&args)
-                .env("HOME", dir.path())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let mut up = false;
-        for _ in 0..100 {
-            if let Ok(res) = reqwest::get(format!("http://{addr}/")).await {
-                up = res.status() == 200;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        drop(server);
-        assert!(up, "{command:?} did not serve");
-        assert!(dir.path().join("token").exists());
+/// `serfa` alone prints the help, and starts nothing. Without HOME: a binary
+/// that still ran the server would stop there, before the default address,
+/// where a person's own Serfa may listen.
+#[test]
+fn serfa_alone_prints_the_help() {
+    for args in [&[][..], &["help"]] {
+        let child = Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(args)
+            .env_remove("HOME")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let o = bounded::output(child, bounded::LIMIT);
+        assert_eq!(exit(&o), 0, "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), format!("{}\n", serfa::cli::USAGE));
+        assert_eq!(stderr(&o), "");
     }
+}
+
+/// `serfa | head -n 1`: the help follows the rule of every command.
+#[test]
+fn the_help_into_a_closed_pipe_ends_quietly() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_serfa"))
+        .env_remove("HOME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The only reader of the pipe: every write fails with EPIPE.
+    drop(child.stdout.take());
+    let o = bounded::output(child, bounded::LIMIT);
+    assert_eq!((exit(&o), stderr(&o)), (0, String::new()));
+}
+
+/// `serfa serve` runs the server.
+#[tokio::test]
+async fn serve_runs_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    // Its output to nowhere, and killed even if the test panics.
+    let server = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(["serve", "--addr", &addr, "-data"])
+            .arg(dir.path().join("serfa.db"))
+            .env("HOME", dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut up = false;
+    for _ in 0..100 {
+        if let Ok(res) = reqwest::get(format!("http://{addr}/")).await {
+            up = res.status() == 200;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(server);
+    assert!(up, "serve did not serve");
+    assert!(dir.path().join("token").exists());
 }
 
 #[tokio::test]
@@ -1140,7 +1237,7 @@ async fn serfa_addr_gives_the_address() {
         .unwrap();
     assert_eq!(exit(&o), 2, "{}", stderr(&o));
     assert!(
-        stderr(&o).contains("192.0.2.1:7777: not a loopback address"),
+        stderr(&o).contains("192.0.2.1:7777 (from SERFA_ADDR): not a loopback address"),
         "{}",
         stderr(&o)
     );
@@ -1232,7 +1329,7 @@ async fn dump_and_restore() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        format!("dumped 2 forms, 2 answers, 1 pages to {copy}\n")
+        format!("dumped 2 forms, 2 answers, 1 form pages to {copy}\n")
     );
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "it holds everything");
@@ -1262,7 +1359,7 @@ async fn dump_and_restore() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     let text = stdout(&o);
     assert!(
-        text.starts_with("restored 2 forms, 2 answers, 1 pages; the previous base is in "),
+        text.starts_with("restored 2 forms, 2 answers, 1 form pages; the previous base is in "),
         "{text}"
     );
     let backup = text.trim_end().rsplit(' ').next().unwrap();
@@ -2342,6 +2439,57 @@ async fn publish_refuses_before_sending() {
     std::fs::write(&full, page).unwrap();
     let published = srv.cli(&["publish", "full", full.to_str().unwrap()]).await;
     assert_eq!(exit(&published), 0, "{}", stderr(&published));
+}
+
+/// The `.DS_Store` that the Finder leaves in a folder is not published, and
+/// does not refuse the folder; any other file out of the rule still does.
+#[tokio::test]
+async fn publish_skips_the_file_of_the_finder() {
+    let srv = start(|_, _| {}).await;
+    let site = srv.dir.path().join("site");
+    let nested = site.join("figures/more");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(site.join("report.html"), "<p>page</p>").unwrap();
+    std::fs::write(nested.join("a.txt"), "a").unwrap();
+    std::fs::write(site.join("figures/.DS_Store"), "Bud1").unwrap();
+    std::fs::write(nested.join(".DS_Store"), "Bud1").unwrap();
+    let source = site.join("report.html").display().to_string();
+    let o = srv.cli(&["publish", "demo", &source, "figures"]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    let o = srv.cli(&["pages", "--json"]).await;
+    let pages: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(pages[0]["files"], 2, "the HTML file and a.txt: {pages}");
+
+    // Named on the command line, it is refused as any file of its kind.
+    let o = srv
+        .cli(&["publish", "demo", &source, "figures/.DS_Store"])
+        .await;
+    assert_eq!(exit(&o), 4, "{}", stderr(&o));
+    std::fs::write(nested.join(".hidden"), "x").unwrap();
+    let o = srv.cli(&["publish", "demo", &source, "figures"]).await;
+    assert_eq!(exit(&o), 4);
+    assert!(stderr(&o).contains("figures/more/.hidden: "));
+}
+
+/// A path that is not there says which folder it was looked for in: the one
+/// of the HTML file, not the current one.
+#[tokio::test]
+async fn publish_says_where_it_looked() {
+    let srv = start(|_, _| {}).await;
+    // As the system names it: /private/var… on macOS.
+    let site = srv.dir.path().canonicalize().unwrap().join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("report.html"), "<p>page</p>").unwrap();
+    let source = site.join("report.html").display().to_string();
+    for missing in ["nowhere.png", "no/where.png"] {
+        let o = srv.cli(&["publish", "demo", &source, missing]).await;
+        assert_eq!(exit(&o), 4, "{}", stderr(&o));
+        let said = format!(
+            "serfa: {missing}: not found in {}, the HTML file's folder\n",
+            site.display()
+        );
+        assert_eq!(stderr(&o), said);
+    }
 }
 
 /// Only a local reference missing from the bundle is warned of: an absolute
