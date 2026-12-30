@@ -4,6 +4,18 @@
 //! folder (#57), and no page is served without serfa (#72).
 
 const SKILL: &str = include_str!("../../skills/serfa/SKILL.md");
+/// The rare cases, each in a file beside `SKILL.md` that an agent reads when
+/// it meets the case.
+const RARE_CASES: [(&str, &str); 2] = [
+    (
+        "authorization.md",
+        include_str!("../../skills/serfa/authorization.md"),
+    ),
+    (
+        "subagent.md",
+        include_str!("../../skills/serfa/subagent.md"),
+    ),
+];
 const BRIEFING: &str = include_str!("../../skills/serfa/briefing.html");
 const README: &str = include_str!("../../README.md");
 
@@ -13,10 +25,35 @@ const README: &str = include_str!("../../README.md");
 #[test]
 fn the_skill_goes_through_the_command_only() {
     for bypass in ["curl", ".serfa/token", "Authorization", "/events", "MCP"] {
-        assert!(!SKILL.contains(bypass), "SKILL.md names {bypass}");
+        for (name, text) in RARE_CASES.into_iter().chain([("SKILL.md", SKILL)]) {
+            assert!(!text.contains(bypass), "{name} names {bypass}");
+        }
     }
     for command in ["serfa ask <id> ", "serfa upload <id> ", "serfa show <id> "] {
         assert!(SKILL.contains(command), "SKILL.md lacks {command}");
+    }
+}
+
+/// An agent reads the whole of `SKILL.md` for every form, and follows a long
+/// text less well. The file had doubled since 0.1.1, to 25,393 bytes,
+/// before the rare cases moved out: it is now 19,658. The limit leaves room
+/// for a sentence or two. Past it, shorten, or move a rare case to a file of its
+/// own, before you raise it.
+#[test]
+fn the_skill_stays_short() {
+    const MAX_BYTES: usize = 20_000;
+    let bytes = SKILL.len();
+    assert!(bytes <= MAX_BYTES, "SKILL.md: {bytes} bytes");
+}
+
+/// A file that `SKILL.md` does not link to is never read.
+#[test]
+fn the_skill_links_to_its_rare_cases() {
+    for (name, _) in RARE_CASES {
+        assert!(
+            SKILL.contains(&format!("]({name})")),
+            "SKILL.md lacks {name}"
+        );
     }
 }
 
