@@ -95,9 +95,8 @@ example uses a fresh database.
      --schema examples/quickstart/schema.json --page skills/serfa/page.html
    ```
 
-3. Open the link printed on the `page:` line in your browser. The example uses
-   French labels. Select **jeudi** (Thursday), click **Envoyer** (Submit), and
-   check that **Réponse enregistrée.** (Answer saved) appears.
+3. Open the link printed on the `page:` line in your browser. Select
+   **Thursday**, click **Send**, and check that **Answer saved.** appears.
 
 4. Read the stored answer in the same format a script would use.
 
@@ -106,7 +105,7 @@ example uses a fresh database.
    ```
 
    The form object includes an `answers` array. The submitted answer
-   contains `"answer": {"jour": "jeudi"}` and `"valid": true`. The workflow
+   contains `"answer": {"day": "Thursday"}` and `"valid": true`. The workflow
    can use that value to continue.
 
 5. To see the form and its status in the dashboard, open the link from
@@ -123,7 +122,7 @@ example uses a fresh database.
 You can also add another answer from the terminal while the demo runs.
 
 ```sh
-serfa answer q1 '{"jour":"jeudi"}' --comment "Ready to publish" \
+serfa answer q1 '{"day":"Thursday"}' --comment "Ready to publish" \
   --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
 ```
 
@@ -147,13 +146,13 @@ for SQLite backups and restores.
 
 You can also serve a report or demonstration that only needs to be viewed.
 Use the running quick start server to serve the
-[example announcement](examples/quickstart/annonce.html). Open the link
+[example announcement](examples/quickstart/announcement.html). Open the link
 printed by `publish` to read it.
 
 ```sh
-serfa publish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db" \
-  examples/quickstart/annonce.html
-serfa pages annonces/ --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+serfa publish announcements/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db" \
+  examples/quickstart/announcement.html
+serfa pages announcements/ --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
 ```
 
 The page stays in the database until you remove it. To include resources, list
@@ -161,7 +160,7 @@ their paths after the HTML file, relative to its directory. To remove the
 page from the test instance, run the following command.
 
 ```sh
-serfa unpublish annonces/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
+serfa unpublish announcements/notes --addr "$serfa_demo_addr" --data "$serfa_demo_dir/serfa.db"
 ```
 
 See the [standalone page contract](docs/contract-v4.md).

@@ -1,14 +1,14 @@
 {
-  "title": "Quand publier les notes de version ?",
-  "description": "Choisissez le jour de publication pour que l’équipe puisse préparer l’annonce.",
+  "title": "When do we publish the release notes?",
+  "description": "Choose the publication day so the team can prepare the announcement.",
   "type": "object",
   "properties": {
-    "jour": {
-      "title": "Jour de publication",
+    "day": {
+      "title": "Publication day",
       "type": "string",
-      "enum": ["mardi", "jeudi"]
+      "enum": ["Tuesday", "Thursday"]
     }
   },
-  "required": ["jour"],
+  "required": ["day"],
   "additionalProperties": false
 }

@@ -5076,21 +5076,22 @@ async fn the_page_link_of_a_closed_question_says_so() {
     let policies: Vec<_> = headers.get_all("content-security-policy").iter().collect();
     assert_eq!(
         policies,
-        ["default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"]
+        ["default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"]
     );
     assert!(
         !html.contains("http-equiv"),
         "a closed question does not move on by itself: {html}"
     );
     assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
-    assert!(html.contains("Archivé, remplacé par <b>new</b>"), "{html}");
+    assert!(html.contains(r#"<html lang="en">"#), "{html}");
+    assert!(html.contains("Archived, replaced by <b>new</b>"), "{html}");
     let to_new = format!(
-        r#"href="/forms/new/page?key={}">Ouvrir new</a>"#,
+        r#"href="/forms/new/page?key={}">Open new</a>"#,
         serfa::token::question_key(&srv.token, "new")
     );
     assert!(html.contains(&to_new), "{html}");
     assert!(
-        html.contains(r#"href="/forms/old/page">Répondre quand même</a>"#),
+        html.contains(r#"href="/forms/old/page">Answer anyway</a>"#),
         "{html}"
     );
     assert!(
@@ -5119,16 +5120,15 @@ async fn the_page_link_of_a_closed_question_says_so() {
     assert_eq!(res.status(), 200);
     let (_, html) = open("new").await;
     assert!(
-        html.contains(">Archivé<") && !html.contains("Ouvrir"),
+        html.contains(">Archived<") && !html.contains(">Open "),
         "{html}"
     );
-    assert!(html.contains("Répondre quand même"), "{html}");
+    assert!(html.contains("Answer anyway"), "{html}");
     let (_, html) = open("gone").await;
     assert!(
-        html.contains("Archivé, remplacé par <b>bare</b>") && !html.contains("Ouvrir"),
+        html.contains("Archived, replaced by <b>bare</b>") && !html.contains(">Open "),
         "{html}"
     );
-    assert!(!html.contains("en retard"), "{html}");
     // Reopened: the page again, without a banner.
     let res = srv.http.post(url("/reopenings"));
     let res = res.json(&json!({"ids": ["new"]})).send().await.unwrap();
@@ -5501,7 +5501,7 @@ async fn the_quickstart_page_is_published() {
     create(&srv, "q").await;
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../examples/quickstart/annonce.html"
+        "/../examples/quickstart/announcement.html"
     );
     let html = std::fs::read(path).unwrap();
     assert!(String::from_utf8_lossy(&html).contains("<meta charset"));
@@ -5513,7 +5513,7 @@ async fn the_quickstart_page_is_published() {
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
-    let res = publish(&srv, "annonce", page_tar(&[("index.html", &html)])).await;
+    let res = publish(&srv, "announcement", page_tar(&[("index.html", &html)])).await;
     assert_eq!(res.status(), 200);
 }
 

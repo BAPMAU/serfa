@@ -1,21 +1,22 @@
 # Serfa dashboard
 
 Use the dashboard as an inbox: it opens on the forms still to answer,
-and empties to `Inbox zéro` once each has a valid answer or is archived.
-Serfa serves it at `/`. Four tabs split the forms: `À traiter` (no
+and empties to `Inbox zero` once each has a valid answer or is archived.
+Serfa serves it at `/`. Four tabs split the forms: `To answer` (no
 answer yet, or a last answer that does not match the schema),
-`Répondus`, `Archivés` (closed, cancelled or superseded, see
-[Archiving forms](#archiving-forms)), and `Tout`, each with its
-count. A closed form leaves `À traiter` and `Répondus`, and goes back
+`Answered`, `Archived` (closed, cancelled or superseded, see
+[Archiving forms](#archiving-forms)), and `All`, each with its
+count. A closed form leaves `To answer` and `Answered`, and goes back
 to one of them when it reopens. The browser tab title carries the count to answer,
 for example `(3) serfa`. Rows are grouped by the date the form last
-moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
+moved (`Today`, `Yesterday`, `This week`, `Older`), latest
 first. The search box filters the current tab as you type. Open a row to
-answer on its page; back on the dashboard tab, the list reloads.
+answer on its page; back on the dashboard tab, the list reloads. The screens
+of Serfa are in English, whatever the language of the browser.
 
 The example pages of the skill come back to the dashboard by themselves once
 a valid answer is saved, through `/#answered=<id>`: the dashboard confirms
-it (`Réponse à « … » enregistrée.`) and removes the fragment. The person
+it (`Answer to “…” saved.`) and removes the fragment. The person
 stays on the form when the browser has no dashboard key, since a form link
 alone does not open the dashboard, when the answer does not match the
 schema, when the form is archived, and when an
@@ -108,30 +109,30 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 ## Form row
 
 ```text
-● Rétention des réponses : 90 jours ?                    [Répondre | ⌄]
-  non conforme · 1 réponse · réponse il y a 2 h · retention-90j
+● Keep the answers for 90 days?                            [Answer | ⌄]
+  invalid · 1 answer · last answer 2 h ago · retention-90d
 ```
 
 - **Title.** The schema's `title`, or the ID when the title is absent.
-  It links to `page_url`, as does the button: `Répondre` in the inbox,
-  `Voir` once answered. A form without a page appears in gray
-  without a link and shows `sans page`.
-- **Menu.** The arrow of the button opens the other actions: `Archiver`,
-  or `Rouvrir` on an archived row. On a phone, the button goes below the
+  It links to `page_url`, as does the button: `Answer` in the inbox,
+  `View` once answered. A form without a page appears in gray
+  without a link and shows `no page`.
+- **Menu.** The arrow of the button opens the other actions: `Archive`,
+  or `Reopen` on an archived row. On a phone, the button goes below the
   text, which takes the whole width.
-- **Status.** The latest answer determines the status. In the current
-  UI, `en attente` means no answer yet, `répondu` means a valid answer
-  or a comment only, and `non conforme` means `valid: false`.
+- **Status.** The latest answer determines the status:
+  `pending` means no answer yet, `answered` means a valid answer
+  or a comment only, and `invalid` means `valid: false`.
 - **Other fields.** Each row shows the number of answers, the time since
-  the form last moved (`créé` without an answer, then `réponse` or
-  `répondu` with the time of the last answer, as in `il y a 2 h`,
-  meaning “2 hours ago”), and the form ID. A form that reopened
-  since its last answer shows `rouvert` and that time.
-- **Closed form.** The status reads `archivé`. The closure comment
-  follows the ID, between `«` and `»`. The row dates from its closure
-  (`archivé il y a 2 h`), whatever was answered since, and its button
-  reads `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
-- **Superseded form.** `remplacé par →` follows the status, with the
+  the form last moved (`created` without an answer, then `last answer` or
+  `answered` with the time of the last answer, as in `2 h ago`), and the
+  form ID. A form that reopened
+  since its last answer shows `reopened` and that time.
+- **Closed form.** The status reads `archived`. The closure comment
+  follows the ID, between `“` and `”`. The row dates from its closure
+  (`archived 2 h ago`), whatever was answered since, and its button
+  reads `View`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
+- **Superseded form.** `replaced by →` follows the status, with the
   successor's ID, linked to its page when the list has one. The link shows
   whether the form is closed or reopened.
 - **Untrusted content (#17).** IDs, titles, and other data come from
@@ -141,51 +142,52 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 
 ## Archiving forms
 
-The dashboard says `Archiver` where the CLI and the contract say `close`
+The dashboard says `Archive` where the CLI and the contract say `close`
 with `cancelled`: in an inbox, it also fits a form already answered.
-Each open row has a checkbox, and `Archiver` in its menu. Picking a form
+Each open row has a checkbox, and `Archive` in its menu. Picking a form
 opens a bar above the list: the count picked, an optional comment,
-`Archiver` and `Annuler`, and a reminder that an agent waiting for the
-answer stops. The menu picks its form alone. `Archiver`, or Enter
+`Archive` and `Cancel`, and a reminder that an agent waiting for the
+answer stops. The menu picks its form alone. `Archive`, or Enter
 in the comment, cancels every picked form at once with that one
 comment, through `POST /closures` with the dashboard key
 ([contract v5](contract-v5.md#http-routes)).
 
 ```text
-[2 sélectionnés] [Plus utile après la réunion      ] [Archiver] [Annuler]
-☑ ● Langue de la doc publique                            [Répondre | ⌄]
+[2 selected] [No longer needed after the meeting   ] [Archive] [Cancel]
+☑ ● Language of the public docs                            [Answer | ⌄]
 ```
 
 The server closes all the picked forms or none. On a refusal, for
 example a form closed meanwhile in another tab, the bar shows
-`Rien n’a été archivé :` and the reason, keeps the selection, and the list
+`Nothing was archived:` and the reason, keeps the selection, and the list
 reloads. A comment [too long for the forms picked](contract-v8.md#closing-many-forms)
 stays in the bar, which says to shorten it or to archive fewer forms at once:
 1,000 forms, the most at once, take a comment of 1,048 bytes. The dashboard only cancels: superseding a form with another
 goes through `serfa close --superseded-by`.
 
-The menu of an archived row has `Rouvrir` instead, which reopens that form
+The menu of an archived row has `Reopen` instead, which reopens that form
 through `POST /reopenings`. The agent that waited for the answer left at
 the closure, and serfa cannot call it back. A notice says so and gives a
-message to paste to it, with a `Copier` button. An answer sent just before
+message to paste to it, with a `Copy` button. An answer sent just before
 the closure may not have been handled, and serfa cannot tell: the message
 has the agent read the form again, handle the answers it has not
 handled, then watch after the answers it read, if it still needs one.
 
 ```text
-« Langue de la doc publique » est rouvert. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.
-[Le formulaire Serfa langue-doc est rouvert. Relis-le avec serfa show langue-doc --json et traite les
- réponses que tu n’as pas encore traitées. S’il te faut encore une réponse, reprends l’attente avec
- serfa watch langue-doc --after N --json, où N est le nombre de réponses relues.] [Copier] [Fermer]
+“Language of the public docs” is reopened. The agent that waited for it does not come back by itself:
+paste this message to it.
+[The Serfa form docs-language is reopened. Read it again with serfa show docs-language --json and handle
+ the answers you have not handled yet. If you still need an answer, resume the wait with serfa watch
+ docs-language --after N --json, where N is the number of answers you just read.] [Copy] [Dismiss]
 ```
 
 ## Search
 
 The page matches substrings in the title or ID, ignoring case and accent
-marks. For example, `retention` matches `Rétention`. It filters on every
+marks. For example, `resume` matches `Résumé`. It filters on every
 keystroke in the browser, within the current tab. An empty search shows
-the whole tab. An empty result shows `Aucun résultat.` (“No results.”).
-An empty `À traiter` tab, with forms elsewhere, shows `Inbox zéro`.
+the whole tab. An empty result shows `No results.`.
+An empty `To answer` tab, with forms elsewhere, shows `Inbox zero`.
 
 ## Prototype decisions
 
@@ -257,9 +259,9 @@ and clears the fragment. The forms appear newest first. An ID with
 `<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`
 render as plain text. Search filters correctly: `couleur` works,
 `retention` matches `Rétention`, `POC` works, and an absent term gives
-`Aucun résultat.`. A form without a page is gray and has no link.
+`No results.`. A form without a page is gray and has no link.
 Clicking a row passes through the v2 transition page to the form.
-After submitting an answer, the row shows `répondu`. A wrong key clears
+After submitting an answer, the row shows `answered`. A wrong key clears
 the stored one.
 
 ## Implementation issues

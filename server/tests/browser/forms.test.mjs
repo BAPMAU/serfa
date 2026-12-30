@@ -53,13 +53,13 @@ for (const valid of [true, false]) {
     // Two submit events in the same turn, before the first POST can resolve.
     await page.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
     try {
-      await page.getByText(valid ? 'Réponse enregistrée.' : /non conforme au schéma/).waitFor();
+      await page.getByText(valid ? 'Answer saved.' : /does not match the schema/).waitFor();
       assert.equal(writes, 1);
     } finally {
       failHistory();
     }
-    await page.getByRole('button', { name: 'Actualiser l’historique' }).click();
-    await page.getByRole('button', { name: 'Envoyer' }).waitFor();
+    await page.getByRole('button', { name: 'Refresh the history' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
     assert.equal(reads, 3);
     assert.equal(writes, 1);
   });
@@ -71,9 +71,9 @@ test('generic form reports an uncertain outcome after an interrupted POST', asyn
   await page.route(endpoint + '/answers', route => route.abort());
   await page.goto(endpoint + '/page');
   await page.locator('textarea.comment').fill('answer');
-  await page.getByRole('button', { name: 'Envoyer' }).click();
-  await page.getByText(/Enregistrement incertain/).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Envoyer' }).isEnabled(), true);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText(/Your answer may not be saved/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Send' }).isEnabled(), true);
 });
 
 test('generic form shows a refused POST with its details and lets the person resend', async t => {
@@ -83,9 +83,9 @@ test('generic form shows a refused POST with its details and lets the person res
     code: 'request_invalid', message: 'comment refused', details: [{ path: '/comment', message: 'too long' }] } } }));
   await page.goto(endpoint + '/page');
   await page.locator('textarea.comment').fill('answer');
-  await page.getByRole('button', { name: 'Envoyer' }).click();
-  await page.getByText('400 · comment refused\n/comment : too long').waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Envoyer' }).isEnabled(), true);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText('400 · comment refused\n/comment: too long').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Send' }).isEnabled(), true);
 });
 
 // Contract v8: past a limit of the link, the person reads why, and what they entered stays.
@@ -147,13 +147,13 @@ for (const outcome of ['valid', 'flagged', 'offline']) {
       assert.doesNotMatch(value, /first version/);
     } else {
       const status = await page.locator('#status').innerText();
-      assert.match(status, outcome === 'valid' ? /✓ Réponse enregistrée/ : /non conforme au schéma/);
+      assert.match(status, outcome === 'valid' ? /✓ Answer saved/ : /does not match the schema/);
       assert.equal(await copy.isVisible(), false);
     }
   });
 }
 
-test('briefing: « Autre » answers {other}, and is asked for its text first', async t => {
+test('briefing: "Other" answers {other}, and is asked for its text first', async t => {
   const page = await formPage(t, 'briefing');
   const posts = [];
   await page.route(endpoint, route => route.fulfill({ json: question }));
@@ -162,13 +162,13 @@ test('briefing: « Autre » answers {other}, and is asked for its text first', a
     return route.fulfill({ status: 201, json: stored(true) });
   });
   await page.goto(endpoint + '/page');
-  assert.equal(await page.title(), 'Envoi des emails : sortir du chemin de la requête · serfa');
+  assert.equal(await page.title(), 'Email sending: out of the request path · serfa');
   const other = page.locator('[name="archi:other"]');
   assert.equal(await other.isVisible(), false);
   await page.locator('[name=archi][value=__other]').check();
   assert.match(await page.locator('#progress').innerText(), /^0 \//, 'not answered without its text');
   await page.locator('#submit').click();
-  await page.getByText('Précise « Autre » : Quelle architecture d’envoi ?').waitFor();
+  await page.getByText('Say what “Other” is: Which sending architecture?').waitFor();
   assert.equal(await other.evaluate(n => n === document.activeElement), true);
   assert.deepEqual(posts, []);
 
@@ -178,7 +178,7 @@ test('briefing: « Autre » answers {other}, and is asked for its text first', a
   await page.locator('[name="v1:other"]').fill('un journal');
   assert.match(await page.locator('#progress').innerText(), /^2 \//);
   await page.locator('#submit').click();
-  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  await page.getByText(/✓ Answer saved/).waitFor();
   assert.deepEqual(posts, [{ answer: { archi: { other: 'deux files' }, v1: ['dlq', { other: 'un journal' }] }, comment: '' }]);
 });
 
@@ -216,14 +216,14 @@ test('page: a required question left empty is designated once the answer is stor
     tags: { title: 'Étiquettes', type: 'array' },
     note: { type: 'string' },
   }, ['color', 'size', 'why', 'print', 'tags']));
-  const send = page.getByRole('button', { name: 'Envoyer' });
+  const send = page.getByRole('button', { name: 'Send' });
   await page.locator('[data-key=note] textarea').fill('à garder');
   await send.click();
-  await page.getByText('Réponse enregistrée, mais incomplète. Complète puis renvoie : Couleur (et 4 autres)', { exact: true }).waitFor();
+  await page.getByText('Answer saved, but incomplete. Complete it, then send it again: Couleur (and 4 more)', { exact: true }).waitFor();
   assert.deepEqual(await missing(page), ['color', 'size', 'why', 'print', 'tags']);
   assert.equal(await focused(page), 'f_color');
-  assert.equal(await page.getByText('Il manque ta réponse à cette question.').count(), 5);
-  await page.getByRole('heading', { name: 'Réponses (1)' }).waitFor();
+  assert.equal(await page.getByText('Your answer to this question is missing.').count(), 5);
+  await page.getByRole('heading', { name: 'Answers (1)' }).waitFor();
 
   await page.getByLabel('rouge').check();
   assert.deepEqual(await missing(page), ['size', 'why', 'print', 'tags'], 'an answer clears its mark');
@@ -232,13 +232,13 @@ test('page: a required question left empty is designated once the answer is stor
   await page.locator('[data-key=print] select').selectOption('false');
   await page.locator('[data-key=tags] textarea').fill('[]');
   await send.click();
-  await page.getByText('Complète puis renvoie : Raison').waitFor();
+  await page.getByText('Complete it, then send it again: Raison').waitFor();
   assert.deepEqual(await missing(page), ['why'], '0, false and [] are answers, blanks are not');
   assert.equal(await page.locator('[data-key=why] textarea').evaluate(n => n === document.activeElement), true);
 
   await page.locator('[data-key=why] textarea').fill('lisible');
   await send.click();
-  await page.getByText('Réponse enregistrée.', { exact: true }).waitFor();
+  await page.getByText('Answer saved.', { exact: true }).waitFor();
   const rest = { color: 'rouge', size: 0, print: false, tags: [], note: 'à garder' };
   assert.deepEqual(posts.map(p => p.answer), [{ note: 'à garder' }, rest, { ...rest, why: 'lisible' }]);
 });
@@ -251,7 +251,7 @@ test('briefing: a required question left empty is designated once the answer is 
   const send = page.locator('#submit');
   await page.locator('[name=delay][value="4"]').check({ force: true });
   await send.click();
-  await page.getByText('Réponse enregistrée, mais incomplète. Complète puis renvoie : Quelle architecture d’envoi ? (et 3 autres)', { exact: true }).waitFor();
+  await page.getByText('Answer saved, but incomplete. Complete it, then send it again: Which sending architecture? (and 3 more)', { exact: true }).waitFor();
   assert.deepEqual(await missing(page), ['archi', 'prio', 'v1', 'constraints']);
   assert.equal(await focused(page), 'archi');
 
@@ -260,15 +260,15 @@ test('briefing: a required question left empty is designated once the answer is 
   await page.locator('[name=v1][value=dlq]').check();
   await page.locator('[name=constraints]').fill('aucune');
   await send.click();
-  await page.getByText(/Complète puis renvoie : Classe ces critères[^(]*$/).waitFor();
+  await page.getByText(/Complete it, then send it again: Rank these criteria[^(]*$/).waitFor();
   // The order shown may be the right one: keeping it is an answer, without moving anything.
-  const keep = page.getByRole('button', { name: 'Garder cet ordre' });
+  const keep = page.getByRole('button', { name: 'Keep this order' });
   assert.equal(await keep.evaluate(n => n === document.activeElement), true);
   await keep.click();
   assert.deepEqual(await missing(page), []);
 
   await send.click();
-  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  await page.getByText(/✓ Answer saved/).waitFor();
   const rest = { archi: 'saas', delay: 4, v1: ['dlq'], constraints: 'aucune' };
   assert.deepEqual(posts.map(p => p.answer), [{ delay: 4 }, rest, { ...rest, prio: ['rel', 'lat', 'ops', 'cost'] }]);
 });
@@ -277,26 +277,26 @@ test('briefing: a required question that is hidden is not designated', async t =
   const { page } = await posting(t, 'briefing', requiring({ archi: {}, store: {}, constraints: {} }, ['store', 'constraints']));
   await page.locator('[name=archi][value=saas]').check();
   await page.locator('#submit').click();
-  await page.getByText(/Complète puis renvoie/).waitFor();
+  await page.getByText(/Complete it, then send it again/).waitFor();
   assert.deepEqual(await missing(page), ['constraints']);
   assert.match(await page.locator('#status').innerText(), /"store" is a required property/, 'the other errors are shown');
 });
 
-test('briefing: « Autre » answers a required question with its text only', async t => {
+test('briefing: "Other" answers a required question with its text only', async t => {
   const { page, posts } = await posting(t, 'briefing', requiring({
     archi: { anyOf: [{ enum: ['retry', 'queue', 'saas'] }, other] },
   }, ['archi']));
   await page.locator('[name=archi][value=__other]').check();
   await page.locator('[name=note]').fill('voir plus bas');
   await page.locator('#submit').click();
-  await page.getByText('Précise « Autre » : Quelle architecture d’envoi ?').waitFor();
+  await page.getByText('Say what “Other” is: Which sending architecture?').waitFor();
   assert.deepEqual(await missing(page), ['archi']);
   assert.equal(await focused(page), 'archi:other');
   assert.deepEqual(posts, []);
   await page.locator('[name="archi:other"]').fill('deux files');
   assert.deepEqual(await missing(page), []);
   await page.locator('#submit').click();
-  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  await page.getByText(/✓ Answer saved/).waitFor();
   assert.deepEqual(posts, [{ answer: { archi: { other: 'deux files' } }, comment: 'voir plus bas' }]);
 });
 
@@ -307,13 +307,13 @@ for (const template of ['page', 'briefing']) {
   test(`${template}: a comment alone is a valid answer to required questions`, async t => {
     const { page, posts } = await posting(t, template, requiring({ archi: { enum: ['retry', 'queue'] } }, ['archi']));
     await send(page);
-    await page.getByText(/Rien à envoyer\. Réponds d’abord à : /).waitFor();
+    await page.getByText(/Nothing to send\. Answer this first: /).waitFor();
     assert.deepEqual(await missing(page), ['archi']);
     assert.deepEqual(posts, []);
     await comment(page).fill('je ne peux pas trancher');
     await send(page);
-    await page.getByText(/Réponse enregistrée/).first().waitFor();
-    assert.equal(await page.getByText(/incomplète/).count(), 0);
+    await page.getByText(/Answer saved/).first().waitFor();
+    assert.equal(await page.getByText(/incomplete/).count(), 0);
     assert.deepEqual(posts, [{ comment: 'je ne peux pas trancher' }]);
   });
 
@@ -322,14 +322,14 @@ for (const template of ['page', 'briefing']) {
     const { page, posts } = await posting(t, template, form, [{ path: '/constraints', message: 'is too long' }]);
     await page.locator(template === 'page' ? '[data-key=constraints] input' : '[name=constraints]').fill('trop');
     await send(page);
-    await page.getByText(/mais incomplète\. Complète puis renvoie : .*\n\/constraints : is too long$/).waitFor();
+    await page.getByText(/but incomplete\. Complete it, then send it again: .*\n\/constraints: is too long$/).waitFor();
     assert.equal(await page.getByText(/required property/).count(), 0, 'the mark says it better');
     assert.equal(posts.length, 1);
 
     const complete = await posting(t, template, form);
     await complete.page.locator('input[type=radio]').first().check();
     await send(complete.page);
-    await complete.page.getByText(/Réponse enregistrée/).first().waitFor();
+    await complete.page.getByText(/Answer saved/).first().waitFor();
     assert.deepEqual(complete.posts, [{ answer: { archi: 'retry' }, comment: '' }]);
     assert.deepEqual(await missing(complete.page), []);
   });
@@ -354,7 +354,7 @@ test('briefing: a question answered by one line of text or a number is sent', as
   await page.locator('input[name=constraints]').fill('avant la réponse HTTP');
   await page.locator('input[name=delay]').fill('4');
   await page.locator('#submit').click();
-  await page.getByText(/✓ Réponse enregistrée/).waitFor();
+  await page.getByText(/✓ Answer saved/).waitFor();
   assert.deepEqual(posts, [{ answer: { delay: 4, constraints: 'avant la réponse HTTP' }, comment: '' }]);
 });
 
@@ -367,15 +367,15 @@ for (const template of ['page', 'briefing']) {
       } }));
       await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: stored(valid) }));
       await page.goto(endpoint + '/page');
-      await page.getByText(/Action à autoriser/).waitFor();
+      await page.getByText(/Action to authorize/).waitFor();
       await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('Uniquement la sélection validée');
       await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
-      await page.getByText(valid ? /Réponse enregistrée/ : /non conforme au schéma/).first().waitFor();
+      await page.getByText(valid ? /Answer saved/ : /does not match the schema/).first().waitFor();
       const authorization = page.locator('textarea.authorization-text');
       if (valid) {
         await authorization.waitFor();
         const value = await authorization.inputValue();
-        assert.match(value, /J’autorise/);
+        assert.match(value, /I authorize/);
         assert.match(value, /PR 42 de example\/project/);
         assert.match(value, /example/);
         assert.match(value, /Uniquement la sélection validée/);
@@ -401,13 +401,13 @@ for (const template of ['page', 'briefing']) {
       return route.fulfill({ status: 201, json: stored(true) });
     });
     await page.goto(endpoint + '/page');
-    await page.getByText(/Action à autoriser/).waitFor();
+    await page.getByText(/Action to authorize/).waitFor();
     const input = page.locator(template === 'page' ? 'textarea.comment' : '[name=note]');
     await input.fill('Selected comment only');
     await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
     await page.locator('textarea.authorization-text').waitFor();
     assert.deepEqual(await page.evaluate(() => window.copied), []);
-    await page.getByRole('button', { name: 'Copier l’autorisation' }).click();
+    await page.getByRole('button', { name: 'Copy the authorization' }).click();
     const copied = await page.evaluate(() => window.copied);
     assert.equal(copied.length, 1);
     assert.ok(copied[0].includes(JSON.stringify(submitted, null, 2)));
@@ -431,13 +431,13 @@ for (const template of ['page', 'briefing']) {
       return route.fulfill({ status: 201, json: stored(true) });
     });
     await page.goto(endpoint + '/page');
-    await page.getByText(/Action à autoriser/).waitFor();
+    await page.getByText(/Action to authorize/).waitFor();
     const input = page.locator(template === 'page' ? 'textarea.comment' : '[name=note]');
     await input.fill('first choice');
     await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
     await input.fill('changed while saving');
     release();
-    await page.getByText(/Réponse enregistrée/).first().waitFor();
+    await page.getByText(/Answer saved/).first().waitFor();
     assert.equal(await page.locator('textarea.authorization-text').count(), 0);
   });
 }
@@ -460,9 +460,9 @@ test('briefing: metadata arriving during a POST cannot introduce authorization',
   await page.locator('[name=note]').fill('selection');
   await page.locator('#submit').click();
   releaseQuestion();
-  await page.getByText(/Action à autoriser/).waitFor();
+  await page.getByText(/Action to authorize/).waitFor();
   releaseAnswer();
-  await page.getByText(/Réponse enregistrée/).waitFor();
+  await page.getByText(/Answer saved/).waitFor();
   assert.equal(await page.locator('textarea.authorization-text').count(), 0);
 });
 
@@ -476,10 +476,10 @@ for (const template of ['page', 'briefing']) {
     const page = await formPage(t, template);
     await page.route(endpoint, route => route.fulfill({ json: closed('cancelled') }));
     await page.goto(endpoint + '/page');
-    await page.getByText('Archivé', { exact: true }).waitFor();
+    await page.getByText('Archived', { exact: true }).waitFor();
     await page.getByText('plus utile <img src=x onerror=alert(1)>').waitFor();
-    await page.getByText(/Une réponse envoyée maintenant est gardée/).waitFor();
-    assert.equal(await page.getByRole('link', { name: /Ouvrir/ }).count(), 0);
+    await page.getByText(/An answer sent now is kept/).waitFor();
+    assert.equal(await page.getByRole('link', { name: /^Open/ }).count(), 0);
     assert.equal(await page.locator('img').count(), 0);
     assert.equal(await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').isEnabled(), true);
   });
@@ -488,10 +488,10 @@ for (const template of ['page', 'briefing']) {
     const page = await formPage(t, template);
     await page.route(endpoint, route => route.fulfill({ json: closed('superseded', { superseded_by: 'example v2' }) }));
     await page.goto(endpoint + '/page');
-    await page.getByText(/Archivé, remplacé par/).waitFor();
-    const open = page.getByRole('link', { name: 'Ouvrir example v2' });
+    await page.getByText(/Archived, replaced by/).waitFor();
+    const open = page.getByRole('link', { name: 'Open example v2' });
     assert.equal(await open.getAttribute('href'), '/forms/example%20v2/page');
-    assert.equal(await page.getByText('Archivé', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Archived', { exact: true }).count(), 0);
     assert.equal(await page.locator('img').count(), 0);
   });
 
@@ -502,15 +502,15 @@ for (const template of ['page', 'briefing']) {
         schema: { ...question.schema, 'x-serfa-action': 'Publier les commentaires choisis sur la PR 42 de example/project' } } }));
       await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: stored(valid) }));
       await page.goto(endpoint + '/page');
-      await page.getByText('Archivé', { exact: true }).waitFor();
+      await page.getByText('Archived', { exact: true }).waitFor();
       await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('quand même');
       await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
-      const msg = page.getByText(/Formulaire archivé : personne n’est prévenu/);
+      const msg = page.getByText(/This form is archived: nobody is notified/);
       await msg.first().waitFor();
       const text = await msg.first().innerText();
-      assert.match(text, /Réponse enregistrée/);
-      if (valid) assert.doesNotMatch(text, /non conforme/);
-      else assert.match(text, /non conforme au schéma :\n\/ : expected an integer/);
+      assert.match(text, /Answer saved/);
+      if (valid) assert.doesNotMatch(text, /does not match/);
+      else assert.match(text, /does not match the schema:\n\/: expected an integer/);
       // The closed question's action is no longer pending: nothing to authorize.
       assert.equal(await page.locator('textarea.authorization-text').count(), 0);
     });
@@ -539,7 +539,7 @@ async function answering(t, template, { key = 'k', valid = true, ...extra } = {}
 for (const template of ['page', 'briefing']) {
   test(`${template}: a valid answer goes back to the dashboard, which confirms it`, async t => {
     const page = await answering(t, template);
-    await page.getByText('Réponse à « Couleur » enregistrée.').waitFor();
+    await page.getByText('Answer to “Couleur” saved.').waitFor();
     assert.equal(page.url(), 'http://localhost/', 'the fragment leaves the address');
   });
 
@@ -551,7 +551,7 @@ for (const template of ['page', 'briefing']) {
   ]) {
     test(`${template}: the person stays on the form ${why}`, async t => {
       const page = await answering(t, template, options);
-      await page.getByText(/Réponse enregistrée/).first().waitFor();
+      await page.getByText(/Answer saved/).first().waitFor();
       await page.waitForTimeout(300);
       assert.equal(page.url(), endpoint + '/page');
     });
