@@ -221,7 +221,7 @@ fn with_refs_within<T>(
     };
     let mut refs = Refs::default();
     refs.declare(&root);
-    refs.collect(root, scope)?;
+    refs.collect(MAX_SCHEMA_COST, root, scope)?;
     let cost = Tally::of(&refs.nodes)?;
     Ok(read(&refs, cost))
 }
@@ -323,7 +323,27 @@ struct Node {
     marks: bool,
     /// A reference leads to it.
     named: bool,
-    next: Vec<Step>,
+    /// What it applies to the value itself.
+    same: Vec<Step>,
+    /// What it applies to the values below: by a keyword of [`AGAIN`], or by
+    /// another. Apart, so that no step is met for nothing: a wide subschema
+    /// is met many times.
+    below_again: Vec<Step>,
+    below: Vec<Step>,
+}
+
+impl Node {
+    fn add(&mut self, step: Step) {
+        match step {
+            Step { below: false, .. } => self.same.push(step),
+            Step { again: true, .. } => self.below_again.push(step),
+            _ => self.below.push(step),
+        }
+    }
+
+    fn steps(&self) -> impl Iterator<Item = &Step> {
+        self.same.iter().chain(&self.below_again).chain(&self.below)
+    }
 }
 
 /// From a subschema to one it applies.
@@ -353,6 +373,9 @@ struct Refs<'r> {
     known: HashMap<*const Value, usize>,
     /// Those whose keywords are still to read.
     pending: Vec<(usize, Place<'r>)>,
+    /// How many steps the subschemas found take. Those the root leads to
+    /// count for one each, at least: past the bound, the rest is not read.
+    steps: u64,
     /// The first reference that names nothing in the schema.
     unresolved: Option<String>,
     /// The URIs the `$id`s give, and the first subschema whose own is there
@@ -406,18 +429,15 @@ impl<'r> Refs<'r> {
         }
     }
 
-    /// Finds the subschemas `root` leads to, itself first.
-    fn collect(&mut self, root: Place<'r>, scope: Scope) -> Result<(), Refusal> {
+    /// Finds the subschemas `root` leads to, itself first, by `max` steps at
+    /// most.
+    fn collect(&mut self, max: u64, root: Place<'r>, scope: Scope) -> Result<(), Refusal> {
         self.index(root);
         let mut unused = Vec::new();
-        self.read_pending(&mut unused);
-        // Each counts for one at least.
-        if self.nodes.len() as u64 > MAX_SCHEMA_COST {
-            return Err(too_costly());
-        }
+        self.read_pending(max, &mut unused, true)?;
         while let Some(definition) = unused.pop().filter(|_| scope == Scope::All) {
             self.index(definition);
-            self.read_pending(&mut unused);
+            self.read_pending(max, &mut unused, false)?;
         }
         Ok(())
     }
@@ -434,18 +454,32 @@ impl<'r> Refs<'r> {
     }
 
     /// Reads the keywords of what is pending, and of what that leads to. The
-    /// definitions go to `unused`: only a reference applies one.
-    fn read_pending(&mut self, unused: &mut Vec<Place<'r>>) {
+    /// definitions go to `unused`: only a reference applies one. What is not
+    /// `met` is read for its references alone, and costs nothing.
+    fn read_pending(
+        &mut self,
+        max: u64,
+        unused: &mut Vec<Place<'r>>,
+        met: bool,
+    ) -> Result<(), Refusal> {
         while let Some((index, at)) = self.pending.pop() {
-            let node = self.read(&at, unused);
+            let node = self.read(&at, unused, met);
+            self.steps = self.steps.saturating_add(node.steps().count() as u64);
+            if !met {
+                continue;
+            }
+            if self.steps > max {
+                return Err(too_costly());
+            }
             if let Some(empty) = self.nodes.get_mut(index) {
                 let named = empty.named;
                 *empty = Node { named, ..node };
             }
         }
+        Ok(())
     }
 
-    fn read(&mut self, at: &Place<'r>, unused: &mut Vec<Place<'r>>) -> Node {
+    fn read(&mut self, at: &Place<'r>, unused: &mut Vec<Place<'r>>, met: bool) -> Node {
         let mut node = Node {
             own: 1,
             ..Node::default()
@@ -461,7 +495,7 @@ impl<'r> Refs<'r> {
                     continue;
                 }
                 _ if REFERENCES.contains(&keyword) => {
-                    self.follow(keyword, value, at, &mut node);
+                    self.follow(keyword, value, at, &mut node, met);
                     continue;
                 }
                 _ => {}
@@ -477,7 +511,7 @@ impl<'r> Refs<'r> {
             for schema in schemas {
                 match schema {
                     Value::Bool(_) => node.own = node.own.saturating_add(1),
-                    Value::Object(_) => node.next.push(Step {
+                    Value::Object(_) => node.add(Step {
                         to: self.index(at.schema(schema)),
                         down,
                         below: !SAME_VALUE.contains(&keyword),
@@ -492,8 +526,16 @@ impl<'r> Refs<'r> {
 
     /// Adds to `node` what a reference leads to: `says` is the value of its
     /// `keyword`, in the schema `at`. All that a dynamic one may lead to
-    /// counts.
-    fn follow(&mut self, keyword: &str, says: &'r Value, at: &Place<'r>, node: &mut Node) {
+    /// counts, if it is `met`; if not, the other targets are read where they
+    /// are declared.
+    fn follow(
+        &mut self,
+        keyword: &str,
+        says: &'r Value,
+        at: &Place<'r>,
+        node: &mut Node,
+        met: bool,
+    ) {
         let reference = match keyword {
             "$recursiveRef" => "#",
             _ => match says.as_str() {
@@ -511,16 +553,20 @@ impl<'r> Refs<'r> {
         let (target, places) = if is_bundled(found, &resolver, reference, at) {
             node.own = node.own.saturating_add(META_SCHEMA_COST);
             (Target::Bundled, Vec::new())
-        } else if let Some(name) = name {
-            let any = self.dynamic.get(name).cloned().unwrap_or_default();
-            (Target::Dynamic(name), any)
         } else {
             let place = Place {
                 node: found,
                 draft,
                 resolver,
             };
-            (Target::Schema(found), vec![place])
+            match name {
+                Some(name) if met => {
+                    let any = self.dynamic.get(name).cloned().unwrap_or_default();
+                    (Target::Dynamic(name), any)
+                }
+                Some(name) => (Target::Dynamic(name), vec![place]),
+                None => (Target::Schema(found), vec![place]),
+            }
         };
         self.targets.insert(address(says), target);
         for place in places {
@@ -528,7 +574,7 @@ impl<'r> Refs<'r> {
             if let Some(target) = self.nodes.get_mut(to) {
                 target.named = true;
             }
-            node.next.push(Step {
+            node.add(Step {
                 to,
                 down: 1,
                 below: false,
@@ -542,7 +588,9 @@ impl<'r> Refs<'r> {
 /// going through them as it does, one by one: `allOf: [{$ref: x}, {$ref: x}]`
 /// counts `x` twice, and a chain of them doubles at each link. It stops at
 /// [`MAX_SCHEMA_COST`], so it takes no longer than what it allows, and at
-/// [`MAX_COST_DEPTH`], which bounds the stack.
+/// [`MAX_COST_DEPTH`], which bounds the stack. Each step it takes spends one
+/// at least, so that its time follows what it counts, not how wide a subschema
+/// is.
 ///
 /// Nothing counted on the way is kept for later: what a subschema costs
 /// depends on the references being followed when the crate gets there.
@@ -564,6 +612,9 @@ struct Tally<'g> {
     checking: Vec<usize>,
     /// What is being marked, for any value: the crate compiles it once.
     marking: Vec<usize>,
+    /// How many steps were taken: never more than what was spent.
+    #[cfg(test)]
+    walked: u64,
 }
 
 /// How far the crate follows the references and the `allOf` of a branch to
@@ -585,17 +636,30 @@ enum At {
 impl<'g> Tally<'g> {
     /// The cost of the first of `nodes`.
     fn of(nodes: &'g [Node]) -> Result<u64, Refusal> {
-        let (loops, entries) = Loops::of(nodes).ok_or_else(too_costly)?;
-        let mut tally = Self {
+        let mut tally = Self::within(MAX_SCHEMA_COST, nodes).ok_or_else(too_costly)?;
+        tally.enter(0, 0).ok_or_else(too_costly)?;
+        Ok(MAX_SCHEMA_COST.saturating_sub(tally.left))
+    }
+
+    fn within(left: u64, nodes: &'g [Node]) -> Option<Self> {
+        let (loops, entries) = Loops::of(nodes)?;
+        Some(Self {
             nodes,
             loops,
             entries,
-            left: MAX_SCHEMA_COST,
+            left,
             checking: Vec::new(),
             marking: Vec::new(),
-        };
-        tally.enter(0, 0).ok_or_else(too_costly)?;
-        Ok(MAX_SCHEMA_COST.saturating_sub(tally.left))
+            #[cfg(test)]
+            walked: 0,
+        })
+    }
+
+    fn walk(&mut self) {
+        #[cfg(test)]
+        {
+            self.walked += 1;
+        }
     }
 
     /// `None` past the bound: the count stops there.
@@ -640,8 +704,15 @@ impl<'g> Tally<'g> {
         }
         self.spend(node.own)?;
         self.checking.push(index);
-        for step in &node.next {
+        for step in &node.same {
+            self.walk();
             self.take(index, *step, at, depth)?;
+        }
+        if at != At::Leaf {
+            for step in node.below_again.iter().chain(&node.below) {
+                self.walk();
+                self.take(index, *step, at, depth)?;
+            }
         }
         if node.marks {
             self.mark(index, at, depth)?;
@@ -654,10 +725,7 @@ impl<'g> Tally<'g> {
     fn take(&mut self, from: usize, step: Step, at: At, depth: usize) -> Option<()> {
         let depth = depth.saturating_add(step.down);
         if at == At::Leaf {
-            return match step.below {
-                true => Some(()),
-                false => self.check(step.to, at, depth),
-            };
+            return self.check(step.to, at, depth);
         }
         let of = self.loop_of(from);
         if of.is_none() || of != self.loop_of(step.to) {
@@ -685,12 +753,17 @@ impl<'g> Tally<'g> {
             return Some(());
         }
         self.marking.push(index);
-        for step in &node.next {
+        for step in &node.same {
+            self.walk();
             if step.again {
                 self.take(index, *step, at, depth)?;
             }
-            if !step.below {
-                self.mark(step.to, at, depth.saturating_add(step.down))?;
+            self.mark(step.to, at, depth.saturating_add(step.down))?;
+        }
+        if at != At::Leaf {
+            for step in &node.below_again {
+                self.walk();
+                self.take(index, *step, at, depth)?;
             }
         }
         self.marking.pop();
@@ -742,7 +815,7 @@ impl<'g> Loops<'g> {
         let node = self.nodes.get(index)?;
         let mut first = order;
         let mut to_itself = false;
-        for step in &node.next {
+        for step in node.steps() {
             to_itself |= step.to == index;
             let back = match *self.met.get(step.to)? {
                 None => self.visit(step.to, depth.saturating_add(step.down))?,
@@ -2236,6 +2309,18 @@ mod tests {
             total(&json!({"$ref": "#/$defs/a", "$defs": {"a": {}}, "unevaluatedItems": left}))
         };
         assert_eq!(by_ref(json!(false)), Ok(5));
+        // So is what applies to the values below, by the keywords that say
+        // which of them are left.
+        let below = |keyword: &str| {
+            let count = |held: usize| {
+                let own = vec![json!({}); held];
+                let schema = json!({keyword: {"allOf": own}, "unevaluatedItems": false});
+                total(&schema).unwrap()
+            };
+            count(9) - count(4)
+        };
+        assert_eq!(below("items"), 10);
+        assert_eq!(below("propertyNames"), 5);
         // In a loop too: what it holds is checked twice, and marked.
         let grows = |keyword: &str| {
             let looped = |held: usize| {
@@ -2474,5 +2559,96 @@ mod tests {
         assert!(bytes(json!({"title": "a", "anyOf": [{}, {}]})) >= plain + 2 * super::NODE_BYTES);
         let pattern = 12 << 20;
         assert!(bytes(json!({"title": "a", "pattern": "a"})) >= plain + pattern);
+    }
+
+    /// Reads the references of `schema`, then gives them to `then`.
+    fn collected<T>(
+        max: u64,
+        schema: &serde_json::Value,
+        then: impl FnOnce(Result<(), super::Refusal>, &super::Refs) -> T,
+    ) -> T {
+        use super::{Draft, Place, Refs, Registry, Scope};
+        let base = referencing::uri::from_str(super::DEFAULT_BASE).unwrap();
+        let draft = Draft::default().detect(schema);
+        let resource = draft.create_resource_ref(schema);
+        let registry = Registry::new().add(base.as_str(), resource).unwrap();
+        let registry = registry.prepare().unwrap();
+        let root = Place {
+            node: schema,
+            draft,
+            resolver: registry.resolver(base),
+        };
+        let mut refs = Refs::default();
+        refs.declare(&root);
+        let read = refs.collect(max, root, Scope::All);
+        then(read, &refs)
+    }
+
+    /// The count takes no more steps than it spends: a wide subschema behind
+    /// a loop, met again and again, does not make it longer than its budget.
+    #[test]
+    fn the_count_takes_no_longer_than_its_budget() {
+        use serde_json::json;
+        for keyword in ["not", "unevaluatedItems"] {
+            for (wide, budget) in [(5, 5_000), (50, 5_000), (50, 60)] {
+                let many = vec![json!({"$ref": "#/$defs/wide"}); 6];
+                let schema = json!({
+                    "$ref": "#/$defs/p",
+                    "$defs": {
+                        "n": {"properties": {"a": {"$ref": "#/$defs/p"}}},
+                        "p": {"allOf": [{"$ref": "#/$defs/n"}, {"anyOf": many}], keyword: false},
+                        "wide": {
+                            "items": {"$ref": "#/$defs/p"},
+                            "prefixItems": vec![json!({}); wide],
+                            "properties": {"a": {}, "b": {}, "c": {}}
+                        }
+                    }
+                });
+                collected(1_000, &schema, |read, refs| {
+                    assert_eq!(read, Ok(()));
+                    let mut tally = super::Tally::within(budget, &refs.nodes).unwrap();
+                    let ends = tally.enter(0, 0).is_some();
+                    let (walked, spent) = (tally.walked, budget - tally.left);
+                    assert!(
+                        0 < walked && walked <= spent,
+                        "{keyword} {wide}: {walked} for {spent}"
+                    );
+                    assert_eq!(ends, budget != 60, "{keyword} {wide}: {spent}");
+                });
+            }
+        }
+    }
+
+    /// What the count goes through is bounded before it starts, and a
+    /// definition that nothing refers to adds nothing to it.
+    #[test]
+    fn the_steps_to_count_are_bounded_too() {
+        use serde_json::json;
+        // Each dynamic reference may lead to every anchor.
+        let schema = |anchors: usize, used: bool| {
+            let any: Vec<_> = (0..anchors)
+                .map(|n| json!({"$id": format!("n{n}"), "$dynamicAnchor": "a"}))
+                .collect();
+            let refs = vec![json!({"$dynamicRef": "#a"}); 10];
+            let mut schema = json!({"$defs": {
+                "any": {"anyOf": any},
+                "r": {"$id": "r", "$dynamicAnchor": "a", "allOf": refs}
+            }});
+            if used {
+                schema["$ref"] = json!("r");
+            }
+            schema
+        };
+        // 1 for the root, 10 for `allOf`, 10 each for `r` and the others. The 9
+        // of `any` itself come after, and are not limited.
+        let steps = |max, used| {
+            collected(max, &schema(9, used), |read, refs| {
+                (read.is_ok(), refs.steps)
+            })
+        };
+        assert_eq!(steps(111, true), (true, 111 + 9));
+        assert!(!steps(110, true).0);
+        // 9 for the others, 10 for `allOf`, and one target each.
+        assert_eq!(steps(0, false), (true, 9 + 10 + 10));
     }
 }
