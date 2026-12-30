@@ -89,17 +89,18 @@ fn too_costly() -> String {
 /// around it. Only the meta-schemas embedded in the binary are trusted, at
 /// a fixed cost.
 ///
-/// The crate resolves the references, and says which keywords the draft has:
-/// what counts is what it compiles. The keys under `properties`, `$defs` and
-/// the like ([`NAMED`]) are names, never keywords. The values of `const`,
-/// `enum`, `default` and `examples`, and of a keyword the draft does not
-/// have, are data, not schemas.
+/// The crate resolves the references, and says which keywords the draft has.
+/// The keys under `properties`, `$defs` and the like ([`NAMED`]) are names,
+/// never keywords. The values of `const`, `enum`, `default` and `examples`,
+/// and of a keyword the draft does not have, are data, not schemas.
 ///
-/// `Err` says why the references do not resolve: the schema reaches outside
-/// itself, which the crate refuses too, but only once its compilation,
-/// unbounded, is over.
-pub(crate) fn cost(root: &Value) -> Result<u64, String> {
-    with_refs(root, |_, cost| cost)
+/// With it, why the first reference to nothing is one, if there is any. It
+/// counts for nothing: the crate stops there, if it ever gets there. A new
+/// schema is refused for it, a stored one is left to the crate.
+///
+/// `Err` says why no reference resolves: the crate refuses the schema too.
+pub(crate) fn cost(root: &Value) -> Result<(u64, Option<String>), String> {
+    with_refs(root, |refs, cost| (cost, refs.dangling()))
 }
 
 /// How deep `cost` follows subschemas and references before it gives up.
@@ -152,10 +153,7 @@ fn with_refs<T>(root: &Value, read: impl FnOnce(&Refs, u64) -> T) -> Result<T, S
     };
     refs.declare(&root);
     let cost = refs.walk(&root, false, 0);
-    match refs.unresolved {
-        Some(reference) => Err(outside(&reference)),
-        None => Ok(read(&refs, cost)),
-    }
+    Ok(read(&refs, cost))
 }
 
 /// A node of a schema, and what its references resolve against.
@@ -207,7 +205,8 @@ struct Refs<'r> {
     /// `$recursiveAnchor`, by [`RECURSIVE`].
     dynamic: HashMap<&'r str, Vec<Place<'r>>>,
     /// Where each reference met leads, by the address of its value. One that
-    /// is not there belongs to another draft: it does nothing.
+    /// is not there belongs to another draft, or names nothing: it does
+    /// nothing.
     targets: HashMap<*const Value, Target<'r>>,
     /// The cost of each target, by its address.
     done: HashMap<*const Value, u64>,
@@ -234,6 +233,11 @@ fn dynamic_name<'r>(keyword: &str, node: &'r Value) -> Option<&'r str> {
 }
 
 impl<'r> Refs<'r> {
+    /// Why the first reference to nothing is one, if there is any.
+    fn dangling(&self) -> Option<String> {
+        self.unresolved.as_deref().map(outside)
+    }
+
     /// Finds the dynamic anchors of `at` and of the schemas under it.
     fn declare(&mut self, at: &Place<'r>) {
         for keyword in ["$dynamicRef", "$recursiveRef"] {
@@ -283,7 +287,7 @@ impl<'r> Refs<'r> {
         };
         let Ok(found) = at.resolver.lookup(reference) else {
             self.unresolved.get_or_insert_with(|| reference.to_owned());
-            return u64::MAX;
+            return 0;
         };
         let (node, resolver, draft) = found.into_inner();
         let name = dynamic_name(keyword, node).filter(|name| self.dynamic.contains_key(name));
@@ -688,9 +692,9 @@ impl SchemaValidator for JsonSchema {
         // The cost first: the crate's compilation of a costly schema takes
         // gigabytes before any bound of serfa could stop it.
         match cost(&value) {
-            Ok(n) if n > MAX_SCHEMA_COST => return Err(whole(too_costly())),
+            Err(why) | Ok((_, Some(why))) => return Err(whole(why)),
+            Ok((n, None)) if n > MAX_SCHEMA_COST => return Err(whole(too_costly())),
             Ok(_) => {}
-            Err(why) => return Err(whole(why)),
         }
         let declared = value.get("$schema").and_then(Value::as_str);
         // 2020-12 then, by the strict meta-schema: every error, an unknown
@@ -709,11 +713,11 @@ impl SchemaValidator for JsonSchema {
         let unchecked = |why: String| Ok(only("", &format!("not checked: {why}")));
         let parsed: Value = serde_json::from_str(&schema.0).map_err(|e| e.to_string())?;
         let instance: Value = serde_json::from_str(&instance.0).map_err(|e| e.to_string())?;
-        let listable = with_refs(&parsed, |refs, cost| {
-            (cost <= MAX_SCHEMA_COST).then(|| listable(refs, &parsed, &instance))
+        let read = with_refs(&parsed, |refs, cost| {
+            (cost <= MAX_SCHEMA_COST).then(|| (listable(refs, &parsed, &instance), refs.dangling()))
         });
-        let listable = match listable {
-            Ok(Some(listable)) => listable,
+        let (listable, dangling) = match read {
+            Ok(Some(read)) => read,
             Ok(None) => return unchecked(too_costly()),
             Err(why) => {
                 return unchecked(format!("the form's schema no longer compiles: {why}"));
@@ -722,7 +726,7 @@ impl SchemaValidator for JsonSchema {
         let validator = match build(&parsed) {
             Ok(v) => v,
             Err(e) => {
-                let why = message(&e);
+                let why = dangling.unwrap_or_else(|| message(&e));
                 return unchecked(format!("the form's schema no longer compiles: {why}"));
             }
         };
@@ -865,6 +869,10 @@ mod tests {
         super::JsonSchema
             .validate(&schema, &Json(answer.into()))
             .unwrap()
+    }
+
+    fn total(schema: &serde_json::Value) -> Result<u64, String> {
+        super::cost(schema).map(|(cost, _)| cost)
     }
 
     fn listable(schema: &serde_json::Value, value: &serde_json::Value) -> bool {
@@ -1311,7 +1319,7 @@ mod tests {
             ("dependentRequired", &names),
         ] {
             let named = |name: &str| json!({keyword: {name: value}});
-            let ordinary = super::cost(&named("color"));
+            let ordinary = total(&named("color"));
             assert!(ordinary.is_ok(), "{keyword}: {ordinary:?}");
             for name in [
                 "$ref",
@@ -1326,7 +1334,7 @@ mod tests {
                 "properties",
                 "x-note",
             ] {
-                assert_eq!(super::cost(&named(name)), ordinary, "{keyword}/{name}");
+                assert_eq!(total(&named(name)), ordinary, "{keyword}/{name}");
                 assert_eq!(check(&named(name)), Ok(()), "{keyword}/{name}");
             }
         }
@@ -1361,7 +1369,7 @@ mod tests {
                 }
             })
         };
-        let expected = super::cost(&inner("https://example.com/inner", "#/$defs/n"));
+        let expected = total(&inner("https://example.com/inner", "#/$defs/n"));
         assert!(expected.is_ok(), "{expected:?}");
         for (id, reference) in [
             ("https://example.com/inner", "#/$defs/n"),
@@ -1371,7 +1379,7 @@ mod tests {
             ("inner", "https://example.com/inner#/$defs/n"),
         ] {
             let schema = inner(id, reference);
-            assert_eq!(super::cost(&schema), expected, "{id} {reference}");
+            assert_eq!(total(&schema), expected, "{id} {reference}");
             assert_eq!(check(&schema), Ok(()), "{id} {reference}");
             assert_eq!(verdict(&schema, r#"{"a": {"b": 1}}"#), []);
             let errors = verdict(&schema, r#"{"a": {"b": "x"}}"#);
@@ -1390,6 +1398,33 @@ mod tests {
         );
     }
 
+    /// The validator never meets a reference that nothing leads to: a new
+    /// schema with one to nothing is refused, a stored one still judges.
+    #[test]
+    fn a_stored_reference_to_nothing_counts_only_if_it_is_met() {
+        use serde_json::json;
+        // `#/$defs/y` is looked up in `x`, which does not have it.
+        let mut schema = json!({
+            "type": "integer",
+            "$defs": {"x": {"$id": "http://e.invalid/x", "$ref": "#/$defs/y"}, "y": {}}
+        });
+        let refused = check(&schema).unwrap_err();
+        assert!(refused[0].message.contains("names nothing"), "{refused:?}");
+        assert_eq!(verdict(&schema, "1"), []);
+        let errors = verdict(&schema, r#""a""#);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(!errors[0].message.contains("not checked"), "{errors:?}");
+        // Met, it does not compile.
+        schema["$ref"] = json!("http://e.invalid/x");
+        let errors = verdict(&schema, "1");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].message.contains("no longer compiles")
+                && errors[0].message.contains("names nothing"),
+            "{errors:?}"
+        );
+    }
+
     /// Which `$dynamicAnchor` a `$dynamicRef` finds depends on the way taken:
     /// the costliest of that name counts, as for `$recursiveAnchor`.
     #[test]
@@ -1398,7 +1433,7 @@ mod tests {
         let (light, costly) = (json!([{}]), json!([{}, {}, {}, {}, {}]));
         // `b` refers to its own `n`, reached from `a`, which has one too.
         let cost = |keyword: &str, a: &serde_json::Value, b: &serde_json::Value| {
-            super::cost(&json!({
+            total(&json!({
                 "$ref": "a",
                 "$defs": {
                     "a": {"$id": "a", "$ref": "b", "$defs": {"n": {"$dynamicAnchor": "n", "anyOf": a}}},
@@ -1414,7 +1449,7 @@ mod tests {
             cost("$ref", &light, &costly)
         );
         let cost = |anchor: bool, says: &str| {
-            super::cost(&json!({
+            total(&json!({
                 "$schema": "https://json-schema.org/draft/2019-09/schema",
                 "$defs": {
                     "a": {"$id": "a", "$recursiveAnchor": anchor, "anyOf": costly},
@@ -1438,11 +1473,11 @@ mod tests {
             "http://json-schema.org/draft-07/schema#",
             "https://json-schema.org/draft/2020-12/meta/core#/$defs/anchorString",
         ] {
-            let cost = super::cost(&json!({"$ref": uri}));
+            let cost = total(&json!({"$ref": uri}));
             assert_eq!(cost, Ok(super::META_SCHEMA_COST + 1), "{uri}");
         }
         let own = |id: &str| {
-            super::cost(&json!({
+            total(&json!({
                 "$ref": id,
                 "$defs": {"own": {"$id": id, "anyOf": [{}, {}]}}
             }))
