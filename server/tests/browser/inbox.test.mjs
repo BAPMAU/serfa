@@ -1,6 +1,6 @@
 // The dashboard closes and reopens questions with its key (contract v5). POST /closures: picked by
-// checkbox or by « Archiver » in a row's menu, all cancelled at once with one optional comment. POST /reopenings:
-// « Rouvrir » in a row's menu, then the message for the agent, which does not come back by itself.
+// checkbox or by "Archive" in a row's menu, all cancelled at once with one optional comment. POST /reopenings:
+// "Reopen" in a row's menu, then the message for the agent, which does not come back by itself.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
@@ -51,37 +51,37 @@ async function inbox(t, reply, first = {}) {
 
 test('the dashboard cancels the picked questions at once, with one comment', async t => {
   const { page, posts } = await inbox(t, [200, []]);
-  await page.getByRole('checkbox', { name: 'Sélectionner Question A' }).check();
-  await page.getByRole('checkbox', { name: 'Sélectionner Question C' }).check();
-  await page.getByText('2 sélectionnés').waitFor();
-  await page.getByText('Un agent qui attend la réponse s’arrête.').waitFor();
-  await page.getByPlaceholder('Commentaire (facultatif)').fill('  plus utile  ');
+  await page.getByRole('checkbox', { name: 'Select Question A' }).check();
+  await page.getByRole('checkbox', { name: 'Select Question C' }).check();
+  await page.getByText('2 selected').waitFor();
+  await page.getByText('An agent waiting for the answer stops.').waitFor();
+  await page.getByPlaceholder('Comment (optional)').fill('  plus utile  ');
   await page.locator('#close').click();
-  await page.getByRole('button', { name: /^Archivés\s*2$/ }).waitFor();
+  await page.getByRole('button', { name: /^Archived\s*2$/ }).waitFor();
   assert.deepEqual(posts, [{ body: { ids: ['a', 'c'], reason: 'cancelled', comment: 'plus utile' }, auth: `Bearer ${key}` }]);
   assert.equal(await page.locator('#act').isHidden(), true);
   assert.deepEqual(await page.locator('li.q .title').allTextContents(), ['Question B']);
-  await page.getByRole('button', { name: /^Archivés/ }).click();
-  assert.equal(await page.locator('li.q', { hasText: 'Question A' }).getByText('archivé', { exact: true }).count(), 1);
-  assert.equal(await page.locator('li.q', { hasText: '« plus utile »' }).count(), 2);
+  await page.getByRole('button', { name: /^Archived/ }).click();
+  assert.equal(await page.locator('li.q', { hasText: 'Question A' }).getByText('archived', { exact: true }).count(), 1);
+  assert.equal(await page.locator('li.q', { hasText: '“plus utile”' }).count(), 2);
   assert.equal(await page.locator('li.q input[type=checkbox]').count(), 0, 'a closed question cannot be picked');
 });
 
-test('a row’s « Archiver » picks that question alone, and the comment stays optional', async t => {
+test('a row’s "Archive" picks that question alone, and the comment stays optional', async t => {
   const { page, posts } = await inbox(t, [200, []]);
-  await page.getByRole('checkbox', { name: 'Sélectionner Question A' }).check();
+  await page.getByRole('checkbox', { name: 'Select Question A' }).check();
   await page.locator('li.q', { hasText: 'Question B' }).locator('summary').click();
-  await page.locator('li.q', { hasText: 'Question B' }).getByRole('button', { name: 'Archiver' }).click();
-  await page.getByText('1 sélectionné').waitFor();
-  await page.getByPlaceholder('Commentaire (facultatif)').press('Enter');
-  await page.getByRole('button', { name: /^Archivés\s*1$/ }).waitFor();
+  await page.locator('li.q', { hasText: 'Question B' }).getByRole('button', { name: 'Archive' }).click();
+  await page.getByText('1 selected').waitFor();
+  await page.getByPlaceholder('Comment (optional)').press('Enter');
+  await page.getByRole('button', { name: /^Archived\s*1$/ }).waitFor();
   assert.deepEqual(posts.map(p => p.body), [{ ids: ['b'], reason: 'cancelled' }]);
 });
 
 test('a row’s menu closes on Escape, on a click elsewhere and when another opens', async t => {
   const { page } = await inbox(t, [200, []]);
   const menu = n => page.locator('li.q', { hasText: `Question ${n}` }).locator('summary');
-  const archive = page.locator('.menu').getByRole('button', { name: 'Archiver' });
+  const archive = page.locator('.menu').getByRole('button', { name: 'Archive' });
   assert.equal(await archive.count(), 0, 'closed at first');
   await menu('A').click();
   assert.equal(await archive.count(), 1);
@@ -112,25 +112,25 @@ test('on a phone, a row keeps its width for its text and nothing overflows', asy
 test('a refused closure closes nothing, says why and keeps the selection', async t => {
   const refusal = { error: { code: 'form_closed', message: 'form "a" is closed already' } };
   const { page, posts } = await inbox(t, [409, refusal]);
-  await page.getByRole('checkbox', { name: 'Sélectionner Question A' }).check();
+  await page.getByRole('checkbox', { name: 'Select Question A' }).check();
   await page.locator('#close').click();
-  await page.getByText(/Rien n’a été archivé : form "a" is closed already/).waitFor();
+  await page.getByText(/Nothing was archived: form "a" is closed already/).waitFor();
   assert.equal(posts.length, 1);
-  assert.equal(await page.getByText('1 sélectionné').isVisible(), true);
+  assert.equal(await page.getByText('1 selected').isVisible(), true);
   assert.equal(await page.locator('li.q').count(), 3);
 });
 
 test('a comment too long for the forms picked says what to do, and stays', async t => {
   const refusal = { error: { code: 'closure_too_large', message: 'this comment is too long' } };
   const { page } = await inbox(t, [413, refusal]);
-  await page.getByRole('checkbox', { name: 'Sélectionner Question A' }).check();
-  await page.getByRole('checkbox', { name: 'Sélectionner Question B' }).check();
-  await page.getByPlaceholder('Commentaire (facultatif)').fill('trop long');
+  await page.getByRole('checkbox', { name: 'Select Question A' }).check();
+  await page.getByRole('checkbox', { name: 'Select Question B' }).check();
+  await page.getByPlaceholder('Comment (optional)').fill('trop long');
   await page.locator('#close').click();
-  await page.getByText('Rien n’a été archivé : ce commentaire est trop long pour 2 formulaires à la fois. '
-    + 'Raccourcis-le, ou archive moins de formulaires à la fois.', { exact: true }).waitFor();
-  assert.equal(await page.getByPlaceholder('Commentaire (facultatif)').inputValue(), 'trop long');
-  assert.equal(await page.getByText('2 sélectionnés').isVisible(), true);
+  await page.getByText('Nothing was archived: this comment is too long for 2 forms at once. '
+    + 'Shorten it, or archive fewer forms at once.', { exact: true }).waitFor();
+  assert.equal(await page.getByPlaceholder('Comment (optional)').inputValue(), 'trop long');
+  assert.equal(await page.getByText('2 selected').isVisible(), true);
 });
 
 // Two answers before the closure, one since. The agent may have handled none, even of the first two:
@@ -141,32 +141,32 @@ const archived = {
   closure: { reason: 'cancelled', closed_at: at(3), provenance: 'dashboard_key' },
 };
 
-test('« Rouvrir » reopens the question and gives the message for its agent', async t => {
+test('"Reopen" reopens the question and gives the message for its agent', async t => {
   const { page, posts } = await inbox(t, [200, []], archived);
   await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
-  await page.getByRole('button', { name: /^Archivés/ }).click();
+  await page.getByRole('button', { name: /^Archived/ }).click();
   await page.locator('li.q', { hasText: 'Question A' }).locator('summary').click();
-  await page.locator('li.q', { hasText: 'Question A' }).getByRole('button', { name: 'Rouvrir' }).click();
-  await page.getByText(/« Question A » est rouvert/).waitFor();
+  await page.locator('li.q', { hasText: 'Question A' }).getByRole('button', { name: 'Reopen' }).click();
+  await page.getByText(/“Question A” is reopened/).waitFor();
   assert.deepEqual(posts, [{ body: { ids: ['a'] }, auth: `Bearer ${key}` }]);
-  await page.getByRole('button', { name: /^Archivés\s*0$/ }).waitFor();
-  const message = 'Le formulaire Serfa a est rouvert. Relis-le avec serfa show a --json et traite les réponses que tu n’as pas encore traitées. '
-    + 'S’il te faut encore une réponse, reprends l’attente avec serfa watch a --after N --json, où N est le nombre de réponses relues.';
+  await page.getByRole('button', { name: /^Archived\s*0$/ }).waitFor();
+  const message = 'The Serfa form a is reopened. Read it again with serfa show a --json and handle the answers you have not handled yet. '
+    + 'If you still need an answer, resume the wait with serfa watch a --after N --json, where N is the number of answers you just read.';
   assert.equal(await page.locator('#message').textContent(), message);
-  await page.getByRole('button', { name: 'Copier' }).click();
-  await page.getByRole('button', { name: 'Copié' }).waitFor();
+  await page.getByRole('button', { name: 'Copy' }).click();
+  await page.getByRole('button', { name: 'Copied' }).waitFor();
   assert.equal(await page.evaluate(() => window.copied), message);
-  await page.getByRole('button', { name: 'Fermer' }).click();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
   assert.equal(await page.locator('#reopened').isHidden(), true);
 });
 
 test('a refused reopening says why and leaves the question archived', async t => {
   const refusal = { error: { code: 'form_open', message: 'form "a" is open already' } };
   const { page } = await inbox(t, [409, refusal], archived);
-  await page.getByRole('button', { name: /^Archivés/ }).click();
+  await page.getByRole('button', { name: /^Archived/ }).click();
   await page.locator('li.q summary').click();
-  await page.getByRole('button', { name: 'Rouvrir' }).click();
-  await page.getByText(/Rien n’a été rouvert : form "a" is open already/).waitFor();
+  await page.getByRole('button', { name: 'Reopen' }).click();
+  await page.getByText(/Nothing was reopened: form "a" is open already/).waitFor();
   assert.equal(await page.locator('#message').isHidden(), true);
-  await page.getByRole('button', { name: /^Archivés\s*1$/ }).waitFor();
+  await page.getByRole('button', { name: /^Archived\s*1$/ }).waitFor();
 });

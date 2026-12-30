@@ -496,8 +496,8 @@ keeps its URL and replaces the files atomically. The page stays
 available until it is removed.
 
 `pages` lists pages in server order and filters IDs by literal prefix. For example,
-`annonces` matches both `annonces/notes` and `annonces-archives/notes`.
-With `annonces/`, only the first ID matches.
+`reports` matches both `reports/notes` and `reports-archive/notes`.
+With `reports/`, only the first ID matches.
 `--json` prints the array from [contract v4](contract-v4.md#http-routes).
 `unpublish` is silent on success, or prints the removed ID with `--json`.
 An unknown ID gives exit code `3`.

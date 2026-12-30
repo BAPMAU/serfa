@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -98,7 +98,7 @@
     summary { width: 42px; }
     .menu button { padding: 11px 12px; }
     button.act { padding: 9px 14px; }
-    /* The count and « Annuler », then the comment and « Archiver ». */
+    /* The count and "Cancel", then the comment and "Archive". */
     #picked { order: -2; flex: 1; } #unpick { order: -1; }
     #message { flex-basis: 100%; }
   }
@@ -110,24 +110,24 @@
   <div class="top"><b>serfa</b><span id="summary"></span></div>
   <div class="bar">
     <nav id="tabs"></nav>
-    <input id="q" type="search" placeholder="Rechercher" autofocus>
+    <input id="q" type="search" placeholder="Search" autofocus>
   </div>
   <div id="act" hidden>
     <span class="n" id="picked"></span>
-    <input id="comment" type="text" placeholder="Commentaire (facultatif)">
-    <button type="button" class="act primary" id="close">Archiver</button>
-    <button type="button" class="act" id="unpick">Annuler</button>
-    <span class="note">Un agent qui attend la réponse s’arrête.</span>
+    <input id="comment" type="text" placeholder="Comment (optional)">
+    <button type="button" class="act primary" id="close">Archive</button>
+    <button type="button" class="act" id="unpick">Cancel</button>
+    <span class="note">An agent waiting for the answer stops.</span>
     <span class="err bad" id="err" role="status"></span>
   </div>
   <div id="reopened" role="status" hidden>
     <span id="said"></span>
     <code id="message"></code>
-    <button type="button" class="act" id="copy">Copier</button>
-    <button type="button" class="act" id="dismiss">Fermer</button>
+    <button type="button" class="act" id="copy">Copy</button>
+    <button type="button" class="act" id="dismiss">Dismiss</button>
   </div>
 </header>
-<main id="list"><p class="msg">Chargement…</p></main>
+<main id="list"><p class="msg">Loading…</p></main>
 </div>
 <script>
 const list = document.getElementById('list');
@@ -147,24 +147,24 @@ const el = (tag, props = {}, ...kids) => {
   n.append(...kids.filter(k => k != null));
   return n;
 };
-// Lowercase and without accents: « retention » finds « Rétention ».
+// Lowercase and without accents: a search needs neither.
 const fold = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 const ago = d => {
   const s = (Date.now() - new Date(d)) / 1000;
-  if (s < 60) return 'à l’instant';
-  if (s < 3600) return `il y a ${Math.floor(s / 60)} min`;
-  if (s < 86400) return `il y a ${Math.floor(s / 3600)} h`;
-  return `il y a ${Math.floor(s / 86400)} j`;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
 };
 
 // The state is the last answer's: none yet, valid, or not matching the schema.
 // A question is in the inbox until its last answer is valid, or until it is closed.
 function state(q) {
-  if (q.closure) return ['closed', 'archivé'];
+  if (q.closure) return ['closed', 'archived'];
   const last = q.answers.at(-1);
-  if (!last) return ['wait', 'en attente'];
-  return last.valid ? ['ok', 'répondu'] : ['bad', 'non conforme'];
+  if (!last) return ['wait', 'pending'];
+  return last.valid ? ['ok', 'answered'] : ['bad', 'invalid'];
 }
 const closed = q => !!q.closure;
 const todo = q => !closed(q) && state(q)[0] !== 'ok';
@@ -183,24 +183,24 @@ function row(q) {
   const title = name(q);
   const [tone, label] = state(q);
   const n = q.answers.length;
-  const verb = closed(q) ? 'archivé' : when(q) === q.reopened_at ? 'rouvert' : n ? (tone === 'ok' ? 'répondu' : 'réponse') : 'créé';
+  const verb = closed(q) ? 'archived' : when(q) === q.reopened_at ? 'reopened' : n ? (tone === 'ok' ? 'answered' : 'last answer') : 'created';
   const head = q.page_url ? el('a', { className: 'title', href: q.page_url, textContent: title })
-                          : el('span', { className: 'title', textContent: title, title: 'Pas de page' });
-  const go = q.page_url ? el('a', { href: q.page_url, textContent: todo(q) ? 'Répondre' : 'Voir' })
-                        : el('span', { className: 'nopage', textContent: 'sans page' });
+                          : el('span', { className: 'title', textContent: title, title: 'No page' });
+  const go = q.page_url ? el('a', { href: q.page_url, textContent: todo(q) ? 'Answer' : 'View' })
+                        : el('span', { className: 'nopage', textContent: 'no page' });
   // Superseded: each successor, linked to its page when the list has one. The link holds whether
   // the question is closed or reopened.
   const successors = (q.links ?? []).filter(l => l.relation === 'superseded_by').flatMap(({ id }) => {
     const next = questions.find(o => o.id === id);
-    return [' · remplacé par → ', next?.page_url ? el('a', { href: next.page_url, textContent: id }) : id];
+    return [' · replaced by → ', next?.page_url ? el('a', { href: next.page_url, textContent: id }) : id];
   });
-  const note = q.closure?.comment ? ` · « ${q.closure.comment} »` : '';
+  const note = q.closure?.comment ? ` · “${q.closure.comment}”` : '';
   // An open question can be closed, a closed one reopened.
-  const pick = !closed(q) && el('input', { type: 'checkbox', checked: picked.has(q.id), ariaLabel: `Sélectionner ${title}`,
+  const pick = !closed(q) && el('input', { type: 'checkbox', checked: picked.has(q.id), ariaLabel: `Select ${title}`,
     onchange: e => { e.target.checked ? picked.add(q.id) : picked.delete(q.id); bar(); } });
   const other = closed(q)
-    ? el('button', { type: 'button', textContent: 'Rouvrir', onclick: e => reopen(q, e.target) })
-    : el('button', { type: 'button', textContent: 'Archiver',
+    ? el('button', { type: 'button', textContent: 'Reopen', onclick: e => reopen(q, e.target) })
+    : el('button', { type: 'button', textContent: 'Archive',
         onclick: () => { picked.clear(); picked.add(q.id); render(); comment.focus(); } });
   const li = el('li', { className: closed(q) ? 'q closed' : todo(q) ? 'q' : 'q answered' },
     pick || null,
@@ -208,9 +208,9 @@ function row(q) {
     el('div', { className: 'body' }, head,
       el('div', { className: 'meta' },
         el('span', { className: `pill ${tone}`, textContent: label }), ...successors,
-        ` · ${n} réponse${n > 1 ? 's' : ''} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
+        ` · ${n} answer${n === 1 ? '' : 's'} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
     el('div', { className: todo(q) && q.page_url ? 'split primary' : 'split' }, go,
-      el('details', {}, el('summary', { ariaLabel: `Autres actions pour ${title}` }),
+      el('details', {}, el('summary', { ariaLabel: `More actions for ${title}` }),
         el('div', { className: 'menu' }, other))));
   li.dataset.text = fold(`${title} ${q.id}`);
   return li;
@@ -220,17 +220,17 @@ function row(q) {
 function bucket(d) {
   const day = 86400000, start = new Date(); start.setHours(0, 0, 0, 0);
   const t = new Date(d).getTime();
-  if (t >= start) return 'Aujourd’hui';
-  if (t >= start - day) return 'Hier';
-  if (t >= start - 6 * day) return 'Cette semaine';
-  return 'Plus ancien';
+  if (t >= start) return 'Today';
+  if (t >= start - day) return 'Yesterday';
+  if (t >= start - 6 * day) return 'This week';
+  return 'Older';
 }
 
 const views = [
-  ['todo', 'À traiter', todo],
-  ['done', 'Répondus', q => !closed(q) && !todo(q)],
-  ['closed', 'Archivés', closed],
-  ['all', 'Tout', () => true],
+  ['todo', 'To answer', todo],
+  ['done', 'Answered', q => !closed(q) && !todo(q)],
+  ['closed', 'Archived', closed],
+  ['all', 'All', () => true],
 ];
 let questions = [];
 let view = 'todo';
@@ -238,7 +238,7 @@ let view = 'todo';
 // The action bar shows while questions are picked.
 function bar() {
   act.hidden = !picked.size;
-  document.getElementById('picked').textContent = `${picked.size} sélectionné${picked.size > 1 ? 's' : ''}`;
+  document.getElementById('picked').textContent = `${picked.size} selected`;
 }
 
 function render() {
@@ -246,7 +246,7 @@ function render() {
   const needle = fold(search.value.trim());
   const pending = questions.filter(todo).length;
   document.title = pending ? `(${pending}) serfa` : 'serfa';
-  summary.textContent = pending ? `${pending} à traiter` : 'Inbox zéro';
+  summary.textContent = pending ? `${pending} to answer` : 'Inbox zero';
   tabs.replaceChildren(...views.map(([id, name, keep]) => el('button',
     { type: 'button', ariaPressed: String(id === view), onclick: () => { view = id; render(); } },
     name, el('span', { className: 'n', textContent: questions.filter(keep).length }))));
@@ -255,11 +255,11 @@ function render() {
   const shown = questions.filter(keep).map(q => [q, row(q)]).filter(([, li]) => li.dataset.text.includes(needle))
     .sort(([a], [b]) => new Date(when(b)) - new Date(when(a)));
   if (!shown.length) {
-    if (needle) return list.replaceChildren(el('p', { className: 'msg', textContent: 'Aucun résultat.' }));
+    if (needle) return list.replaceChildren(el('p', { className: 'msg', textContent: 'No results.' }));
     if (view === 'todo' && questions.length) return list.replaceChildren(el('div', { className: 'zero' },
-      el('div', { className: 'big', textContent: '✓' }), el('b', { textContent: 'Inbox zéro' }),
-      'Tous les formulaires ont une réponse.'));
-    return list.replaceChildren(el('p', { className: 'msg', textContent: 'Aucun formulaire.' }));
+      el('div', { className: 'big', textContent: '✓' }), el('b', { textContent: 'Inbox zero' }),
+      'All forms are answered.'));
+    return list.replaceChildren(el('p', { className: 'msg', textContent: 'No forms.' }));
   }
   const groups = new Map();
   for (const [q, li] of shown) {
@@ -280,7 +280,7 @@ const answered = fragment.get('answered');
 if (fromLink || answered) history.replaceState(null, '', location.pathname);
 // A link pasted in a tab already on / only changes the fragment: nothing reloads by itself.
 addEventListener('hashchange', () => location.reload());
-const noKey = () => list.replaceChildren(el('p', { className: 'msg', textContent: 'Ouvre le dashboard par le lien que donne serfa dashboard.' }));
+const noKey = () => list.replaceChildren(el('p', { className: 'msg', textContent: 'Open the dashboard with the link that serfa dashboard prints.' }));
 
 async function load(key) {
   const res = await fetch('/forms', { headers: { Authorization: `Bearer ${key}` } });
@@ -293,7 +293,7 @@ async function load(key) {
   render();
 }
 
-// « Archiver »: cancels the picked questions at once, with the one comment (contract v5,
+// "Archive": cancels the picked questions at once, with the one comment (contract v5,
 // POST /closures). It closes all of them or none: a refusal leaves the selection as it was.
 async function closePicked() {
   const k = localStorage.getItem('serfa_dashboard_key');
@@ -308,22 +308,22 @@ async function closePicked() {
     if (!res.ok) {
       const e = (await res.json().catch(() => ({}))).error;
       const why = e?.code === 'closure_too_large'
-        ? `ce commentaire est trop long pour ${body.ids.length} formulaires à la fois. Raccourcis-le, ou archive moins de formulaires à la fois.`
+        ? `this comment is too long for ${body.ids.length} forms at once. Shorten it, or archive fewer forms at once.`
         : e?.message ?? `${res.status} ${res.statusText}`;
-      err.textContent = `Rien n’a été archivé : ${why}`;
+      err.textContent = `Nothing was archived: ${why}`;
       return await load(k);
     }
     picked.clear();
     comment.value = '';
     await load(k);
   } catch (e) {
-    err.textContent = `serfa injoignable : ${e.message}`;
+    err.textContent = `Cannot reach Serfa: ${e.message}`;
   } finally {
     shut.disabled = false;
   }
 }
 
-// « Rouvrir »: reopens the question (contract v5, POST /reopenings). The agent that waited for it
+// "Reopen": reopens the question (contract v5, POST /reopenings). The agent that waited for it
 // left at the closure and serfa cannot call it back: the notice gives the message to paste to it.
 // Only the agent knows what it handled, so the message has it read the question again, without a count.
 async function reopen(q, button) {
@@ -331,29 +331,29 @@ async function reopen(q, button) {
   if (!k) return;
   const say = (text, tone, forAgent = '') => {
     said.textContent = text; said.className = tone; message.textContent = forAgent;
-    copy.textContent = 'Copier'; notice.hidden = false;
+    copy.textContent = 'Copy'; notice.hidden = false;
   };
   button.disabled = true;
   try {
     const res = await fetch('/reopenings', { method: 'POST', body: JSON.stringify({ ids: [q.id] }),
       headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' } });
     if (res.ok) {
-      say(`« ${name(q)} » est rouvert. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.`, '',
-        `Le formulaire Serfa ${q.id} est rouvert. Relis-le avec serfa show ${q.id} --json et traite les réponses que tu n’as pas encore traitées. S’il te faut encore une réponse, reprends l’attente avec serfa watch ${q.id} --after N --json, où N est le nombre de réponses relues.`);
+      say(`“${name(q)}” is reopened. The agent that waited for it does not come back by itself: paste this message to it.`, '',
+        `The Serfa form ${q.id} is reopened. Read it again with serfa show ${q.id} --json and handle the answers you have not handled yet. If you still need an answer, resume the wait with serfa watch ${q.id} --after N --json, where N is the number of answers you just read.`);
     } else {
       const e = (await res.json().catch(() => ({}))).error;
-      say(`Rien n’a été rouvert : ${e?.message ?? `${res.status} ${res.statusText}`}`, 'bad');
+      say(`Nothing was reopened: ${e?.message ?? `${res.status} ${res.statusText}`}`, 'bad');
     }
     await load(k);
   } catch (e) {
-    say(`serfa injoignable : ${e.message}`, 'bad');
+    say(`Cannot reach Serfa: ${e.message}`, 'bad');
   } finally {
     button.disabled = false;
   }
 }
 copy.onclick = async () => {
-  try { await navigator.clipboard.writeText(message.textContent); copy.textContent = 'Copié'; }
-  catch { getSelection().selectAllChildren(message); copy.textContent = 'Sélectionné'; }
+  try { await navigator.clipboard.writeText(message.textContent); copy.textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren(message); copy.textContent = 'Selected'; }
 };
 // A row's menu closes on a choice, a click elsewhere or Escape.
 addEventListener('click', e => {
@@ -367,7 +367,7 @@ addEventListener('keydown', e => {
 function confirmAnswer() {
   const q = questions.find(q => q.id === answered);
   if (!q?.answers.length) return;
-  said.textContent = `Réponse à « ${name(q)} » enregistrée.` + (closed(q) ? ' Formulaire archivé : personne n’est prévenu.' : '');
+  said.textContent = `Answer to “${name(q)}” saved.` + (closed(q) ? ' This form is archived: nobody is notified.' : '');
   said.className = closed(q) ? 'wait' : 'ok';
   notice.hidden = false;
 }
@@ -375,7 +375,7 @@ document.getElementById('dismiss').onclick = () => { notice.hidden = true; };
 shut.onclick = closePicked;
 document.getElementById('unpick').onclick = () => { picked.clear(); err.textContent = ''; render(); };
 comment.onkeydown = e => { if (e.key === 'Enter') closePicked(); };
-const failed = err => list.replaceChildren(el('p', { className: 'msg bad', textContent: `serfa injoignable : ${err.message}` }));
+const failed = err => list.replaceChildren(el('p', { className: 'msg bad', textContent: `Cannot reach Serfa: ${err.message}` }));
 
 const key = localStorage.getItem('serfa_dashboard_key');
 if (!key) noKey();

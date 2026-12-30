@@ -106,8 +106,8 @@ test('a person answers, archives and reads at the public address, and another po
 
   // 2. The page answers with it.
   await page.locator('textarea.comment').fill('from the phone');
-  await page.getByRole('button', { name: 'Envoyer' }).click();
-  await page.getByText('Réponse enregistrée.').waitFor();
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText('Answer saved.').waitFor();
   assert.deepEqual((await answers()).map(a => [a.comment, a.provenance]), [['from the phone', 'form_key']]);
 
   // 3. A page of another port: the browser sends it the cookie of the form, serfa refuses its write.
@@ -123,18 +123,18 @@ test('a person answers, archives and reads at the public address, and another po
 
   // 4. The inbox lists the answered form, and archives it.
   await page.goto(await link('dashboard'));
-  await page.getByRole('button', { name: /^Répondus/ }).click();
+  await page.getByRole('button', { name: /^Answered/ }).click();
   const row = page.locator('li.q', { hasText: 'From the phone' });
   await row.getByRole('checkbox').check();
   await page.locator('#close').click();
-  await page.getByRole('button', { name: /^Archivés\s*1$/ }).waitFor();
+  await page.getByRole('button', { name: /^Archived\s*1$/ }).waitFor();
 
   // 5. The link of the archived form says so, and still opens the page.
   await context.clearCookies();
   await page.goto(form);
-  await page.getByText('Archivé', { exact: true }).waitFor();
+  await page.getByText('Archived', { exact: true }).waitFor();
   assert.equal((await formCookie()).secure, true);
-  await page.getByRole('link', { name: 'Répondre quand même' }).click();
+  await page.getByRole('link', { name: 'Answer anyway' }).click();
   await page.locator('textarea.comment').waitFor();
 
   // 6. A standalone page opens too.
