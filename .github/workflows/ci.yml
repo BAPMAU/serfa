@@ -27,7 +27,7 @@ jobs:
       # Cargo.lock. Only main saves: a pull request reads what main left.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMPORARY, for the measurement
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
@@ -54,7 +54,7 @@ jobs:
           workspaces: |
             .
             tools/verdicts
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMPORARY, for the measurement
       - name: No tracked file over 512 KB
         run: git ls-files -z | xargs -0 -I{} find {} -size +512k | awk '{ print } END { exit (NR > 0) }'
       - run: cargo fmt --check
@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMPORARY, for the measurement
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
