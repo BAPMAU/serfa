@@ -77,7 +77,7 @@ pub enum Invocation {
 pub struct Command {
     pub name: Name,
     pub addr: String,
-    /// Where `addr` comes from, as `list` says it.
+    /// Where `addr` comes from, as `list` and a refused address say it.
     pub addr_source: &'static str,
     pub data: PathBuf,
     pub json: bool,
@@ -519,17 +519,17 @@ impl Command {
         // connection, and may reach a squatter on the other.
         if matches!(self.name, Name::Dashboard) && client::names_localhost(&self.addr) {
             return Err(Failure::argument(format!(
-                "{}: write 127.0.0.1 in --addr, not localhost: localhost names two addresses, \
+                "{} ({}): write 127.0.0.1, not localhost: localhost names two addresses, \
                  and the one that did not prove itself may belong to another account",
-                self.addr
+                self.addr, self.addr_source
             )));
         }
         let numeric = matches!(
             self.name,
             Name::Publish { .. } | Name::Pages(_) | Name::Unpublish(_)
         );
-        let client =
-            Client::connect(&self.addr, &self.data.with_file_name("token"), numeric).await?;
+        let token = self.data.with_file_name("token");
+        let client = Client::connect(&self.addr, self.addr_source, &token, numeric).await?;
         let tz = jiff::tz::TimeZone::system();
         match self.name {
             Name::Publish {
@@ -1105,6 +1105,42 @@ mod tests {
             };
             assert_eq!(list.target(), target);
         }
+    }
+
+    /// A refused address names its source, by `list`'s words: `SERFA_ADDR`
+    /// may be a variable forgotten in the shell. Refused before the token is
+    /// read; the empty folder stops a command that would go on.
+    #[tokio::test]
+    async fn a_refused_address_names_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("serfa.db").display().to_string();
+        for (args, env, start) in [
+            (
+                "list --addr 192.0.2.1:8",
+                None,
+                "192.0.2.1:8 (from --addr): not a loopback address",
+            ),
+            (
+                "list",
+                Some("192.0.2.1:8"),
+                "192.0.2.1:8 (from SERFA_ADDR): not a loopback address",
+            ),
+            (
+                "dashboard",
+                Some("localhost:8"),
+                "localhost:8 (from SERFA_ADDR): write 127.0.0.1",
+            ),
+        ] {
+            let Ok(Invocation::Command(c)) = parse(&format!("{args} --data {data}"), env) else {
+                panic!("{args}");
+            };
+            let refused = c.execute().await.unwrap_err();
+            assert_eq!(refused.exit(), 2, "{args}: {refused:?}");
+            assert!(refused.message().starts_with(start), "{args}: {refused:?}");
+        }
+        // The default address is one that no rule refuses.
+        assert!(client::loopback_addr(DEFAULT_ADDR).is_ok());
+        assert!(!client::names_localhost(DEFAULT_ADDR));
     }
 
     /// What each command takes, and nothing else: an option it would ignore

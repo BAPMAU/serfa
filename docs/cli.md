@@ -52,7 +52,8 @@ On Linux, the messages name the
 - **Address.** The CLI uses `--addr` or `SERFA_ADDR`, defaulting to
   `127.0.0.1:7777`. It accepts only `127.0.0.1`, `localhost`, or `[::1]`,
   optionally followed by a port from 1 to 65535 with no leading zero.
-  Other addresses give exit code `2`. After verification, the CLI pins
+  Other addresses give exit code `2`, and the message says where the address
+  comes from, such as `192.0.2.1:7777 (from SERFA_ADDR)`. After verification, the CLI pins
   `localhost` to the address that proved it holds the token. A browser
   resolves it again, so `dashboard` rejects `localhost`.
 - **Client identification.** The CLI sends `User-Agent: serfa-cli/<version>`.

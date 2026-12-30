@@ -24,14 +24,16 @@ impl Client {
     /// Refuses an address that is not loopback (the token never leaves the
     /// machine) and a token file that is missing, not serfa's, or that
     /// another account owns or can read; then checks that the server holds
-    /// the token before sending it.
+    /// the token before sending it. A refusal names `addr_source`, where the
+    /// address comes from: a forgotten `SERFA_ADDR` shows.
     pub async fn connect(
         addr: &str,
+        addr_source: &str,
         token_file: &Path,
         numeric_addr: bool,
     ) -> Result<Self, Failure> {
         if let Err(why) = loopback_addr(addr) {
-            return Err(Failure::usage(format!("{addr}: {why}")));
+            return Err(Failure::usage(format!("{addr} ({addr_source}): {why}")));
         }
         let token = read_token(token_file)?;
         let mut client = Self {

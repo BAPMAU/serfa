@@ -1156,7 +1156,7 @@ async fn serfa_addr_gives_the_address() {
         .unwrap();
     assert_eq!(exit(&o), 2, "{}", stderr(&o));
     assert!(
-        stderr(&o).contains("192.0.2.1:7777: not a loopback address"),
+        stderr(&o).contains("192.0.2.1:7777 (from SERFA_ADDR): not a loopback address"),
         "{}",
         stderr(&o)
     );
