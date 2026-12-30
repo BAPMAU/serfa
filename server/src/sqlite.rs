@@ -1199,16 +1199,12 @@ fn question_row(
     // answer to it would fail.
     let value: serde_json::Value =
         serde_json::from_str(schema).map_err(|e| format!("the schema is not JSON: {e}"))?;
-    // Costed before it compiles: a compilation is unbounded, and a few KiB
-    // of $refs can take minutes and gigabytes (#58).
-    let broken = |why: String| format!("the schema does not compile: {why}");
-    let (cost, dangling) = crate::schema::cost(&value).map_err(broken)?;
-    // Past the bound, possible before #58 set it: kept, not compiled; each
-    // answer to it gets the verdict "not checked", as on the base in place.
-    // A reference to nothing that nothing leads to compiles: 0.2.1 took some.
-    if cost <= crate::schema::MAX_SCHEMA_COST {
-        jsonschema::validator_for(&value)
-            .map_err(|e| broken(dangling.unwrap_or_else(|| e.to_string())))?;
+    // Past the bounds of a check, possible before they were set (#58): kept,
+    // not compiled; each answer to it gets the verdict "not checked", as on
+    // the base in place. A reference to nothing that nothing leads to
+    // compiles: 0.2.1 took some.
+    if let Err(crate::schema::Refusal::Broken(why)) = crate::schema::compile(&value) {
+        return Err(format!("the schema does not compile: {why}"));
     }
     instant(created_at)?;
     match page {

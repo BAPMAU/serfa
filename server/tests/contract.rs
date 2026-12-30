@@ -2851,13 +2851,13 @@ async fn restore_checks_rows_at_their_bounds() {
         std::fs::read(&path).unwrap()
     };
     // r references to a definition of m empty subschemas cost
-    // (r + 1)(m + 2) + 1: 271 × 369 + 1 = 100 000, the bound. A schema
-    // with {"type": 12} never compiles.
+    // r(m + 2) + 1: 271 × 369 + 1 = 100 000, the bound. A schema with
+    // {"type": 12} never compiles.
     let costed = |past: bool| {
         let mut schema = json!({
             "type": 12,
             "$defs": {"d": {"allOf": vec![json!({}); 367]}},
-            "anyOf": vec![json!({"$ref": "#/$defs/d"}); 270],
+            "anyOf": vec![json!({"$ref": "#/$defs/d"}); 271],
         });
         if past {
             schema["not"] = json!({});
