@@ -127,7 +127,7 @@ default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors '
 |---|---|---|
 | Who resolves a reference | The validator's own library | Serfa's own reading: it differed from the validator on an `$id` in a subschema, so it refused good schemas and could count the wrong target. |
 | A form that exists, with a reference to nothing that no other part leads to | Restored, answers validated | Refusing it as in a new form: it worked, and one such form would stop a whole restore. |
-| How references that loop are counted | Each way into the loop counts all of it | Counting the loop once: the count depended on the order of the schema. Refusing loops: a tree needs one. |
+| How references that loop are counted | Each way into the loop counts all of it | Counting it once: less than what the validator does. Refusing loops: a tree needs one. |
 | Which validators are kept | Those used last, found by the text of their schema | One for each open form, for as long as it is open: no limit on the memory. None: each answer pays for a compilation. |
 | A form past a limit now that more of it counts | Answers kept, “not checked” | Closing the form, or refusing the answer: what the person wrote would be lost. |
 | Language of the interface | English only, even around a form in another language. | Following the language of the browser: every text to write and check in each language. Having the agent translate its copy of a page: a chance to break the page each time. |

@@ -1200,11 +1200,10 @@ impl SchemaValidator for JsonSchema {
 
 const REPEATED: &str = "another subschema has the same $id: a reference to it could mean either";
 
-/// The validators compiled last. A compilation takes far longer than a check,
-/// and whoever has the link of a form asks for a check: the form pays for the
-/// compilation once. Nothing makes an entry wrong, since it is found by the
-/// whole text of its schema; it goes when others take its room, or with the
-/// process.
+/// The validators compiled last: a compilation takes far longer than a check,
+/// so a form pays for it once. Nothing makes an entry wrong, since it is found
+/// by the whole text of its schema; it goes when others take its room, or with
+/// the process.
 static KEPT: Kept = Kept(Mutex::new(Vec::new()));
 
 /// The most validators serfa keeps, and what they may take in memory. One of
