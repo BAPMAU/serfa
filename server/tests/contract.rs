@@ -2860,7 +2860,7 @@ async fn restore_checks_rows_at_their_bounds() {
             "anyOf": vec![json!({"$ref": "#/$defs/d"}); 270],
         });
         if past {
-            schema["x-one-more"] = json!({});
+            schema["not"] = json!({});
         }
         format!("UPDATE questions SET schema = '{schema}'")
     };
@@ -2937,6 +2937,47 @@ async fn restore_checks_rows_at_their_bounds() {
                 assert!(body.contains(why), "{name}: {body}");
             }
         }
+    }
+}
+
+/// A schema that 0.2.1 accepted and v10 refuses, for a reference to nothing
+/// that nothing leads to: its form restores, and still judges its answers.
+#[tokio::test]
+async fn a_form_with_an_unused_reference_to_nothing_restores_and_judges() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    create(&srv, "q").await;
+    let dump = format!("{}/admin/dump", srv.url);
+    let base = srv.http.get(dump).send().await.unwrap();
+    let copy = dir.path().join("copy.db");
+    std::fs::write(&copy, base.bytes().await.unwrap()).unwrap();
+    let schema = r##"{"type": "integer", "$defs": {
+        "x": {"$id": "http://e.invalid/x", "$ref": "#/$defs/y"}, "y": {}}}"##;
+    rusqlite::Connection::open(&copy)
+        .unwrap()
+        .execute("UPDATE questions SET schema = ?1", [schema])
+        .unwrap();
+    let res = srv
+        .http
+        .post(format!("{}/admin/restore", srv.url))
+        .body(std::fs::read(&copy).unwrap())
+        .send()
+        .await
+        .unwrap();
+    let (status, body) = (res.status(), res.text().await.unwrap());
+    assert_eq!(status, 200, "{body}");
+    for (answer, valid) in [(r#"{"answer": 1}"#, true), (r#"{"answer": "a"}"#, false)] {
+        let res = srv
+            .http
+            .post(format!("{}/forms/q/answers", srv.url))
+            .body(answer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["valid"], valid, "{body}");
+        assert!(!body.to_string().contains("not checked"), "{body}");
     }
 }
 
@@ -3192,6 +3233,13 @@ async fn schema_validation() {
         )
         .await
     );
+
+    // A field may have the name of a keyword (contract v10).
+    let named = json!({"type": "object", "properties": {"$ref": {"type": "string"}}});
+    let (status, body) = ask("named-ref", named).await;
+    assert_eq!(status, 201, "{body}");
+    assert!(verdict("named-ref", json!({"$ref": "A-12"})).await);
+    assert!(!verdict("named-ref", json!({"$ref": 12})).await);
 
     // Many typos: refused at once, a hundred listed at most. The bound guards
     // the search for the deepest errors: it takes half a second, and about

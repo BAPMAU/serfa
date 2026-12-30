@@ -432,6 +432,9 @@ pub trait Store: Send + Sync {
     /// stays as it is. Fails with [`Error::UnknownQuestion`].
     fn follow(&self, id: &str, follows: &[String]) -> Result<()>;
     fn question(&self, id: &str) -> Result<Option<Question>>;
+    /// The schema of the question `id` alone: reading it costs the same
+    /// however many answers the question has.
+    fn schema(&self, id: &str) -> Result<Option<Json>>;
     /// Newest first: the reverse of the order they were inserted in.
     fn questions(&self) -> Result<Vec<Question>>;
     /// Fails with [`Error::NotFound`] when the question is unknown.
@@ -622,7 +625,7 @@ impl Serfa {
             let value = answer.as_ref().map_or(0, |a| a.0.len());
             self.check_link(id, value.saturating_add(comment.len()))?;
         }
-        let question = self.get(id)?;
+        let schema = self.store.schema(id)?.ok_or(Error::NotFound)?;
         if answer.is_none() && comment.is_empty() {
             return Err(Error::EmptyAnswer);
         }
@@ -633,7 +636,7 @@ impl Serfa {
         let errors = match &answer {
             Some(value) => self
                 .validator
-                .validate(&question.schema, value)
+                .validate(&schema, value)
                 .map_err(Error::Store)?,
             None => Vec::new(),
         };
@@ -797,6 +800,7 @@ fn check_comment(comment: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -811,6 +815,8 @@ mod tests {
         supersedes: Vec<(String, String)>,
         /// What every question keeps from its link; nothing when absent.
         link_use: Option<LinkUse>,
+        /// How many times a question was read whole, its answers included.
+        whole_reads: Arc<AtomicUsize>,
     }
 
     impl Mem {
@@ -953,7 +959,12 @@ mod tests {
         }
         fn question(&self, id: &str) -> Result<Option<Question>> {
             let m = self.0.lock().unwrap();
+            m.whole_reads.fetch_add(1, Ordering::Relaxed);
             Ok(m.questions.get(id).map(|q| m.read(q)))
+        }
+        fn schema(&self, id: &str) -> Result<Option<Json>> {
+            let m = self.0.lock().unwrap();
+            Ok(m.questions.get(id).map(|(q, _)| q.schema.clone()))
         }
         fn questions(&self) -> Result<Vec<Question>> {
             let m = self.0.lock().unwrap();
@@ -1236,6 +1247,28 @@ mod tests {
             assert_eq!(*validated.lock().unwrap(), usize::from(refused.is_none()));
             assert!(send(AnswerProvenance::AccountToken).is_ok());
         }
+    }
+
+    /// An answer costs the same however many came before it: it reads the
+    /// schema of its question, never the answers.
+    #[test]
+    fn an_answer_does_not_read_the_others() {
+        let whole_reads = Arc::new(AtomicUsize::new(0));
+        let store = MemStore(Mutex::new(Mem {
+            whole_reads: whole_reads.clone(),
+            ..Mem::default()
+        }));
+        let s = Serfa::new(
+            Box::new(store),
+            Box::new(TypeValidator),
+            Box::new(FixedClock),
+            Box::new(Signals::default()),
+        );
+        s.create_question("q", json(r#""string""#)).unwrap();
+        let before = whole_reads.load(Ordering::Relaxed);
+        let answer = s.add_answer("q", Some(json("3")), String::new()).unwrap();
+        assert!(!answer.valid);
+        assert_eq!(whole_reads.load(Ordering::Relaxed), before);
     }
 
     #[test]

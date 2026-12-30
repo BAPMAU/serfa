@@ -91,11 +91,8 @@ ruby tools/formula/service.rb "$stage/tap/Formula/serfa.rb" "$(brew --prefix ser
 test "$(serfa --version)" = "$version"
 share="$(brew --prefix serfa)/share/serfa"
 diff -r "$stage/serfa-$version/skills" "$share/skills"
-cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
-cmp "$stage/serfa-$version/SECURITY.md" "$share/SECURITY.md"
-docs="$stage/serfa-$version/docs"
-for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/linux.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
-  cmp "$doc" "$share/docs/${doc#"$docs"/}"
+(cd "$share" && find . -type f) | while read -r file; do
+  cmp "$stage/serfa-$version/$file" "$share/$file"
 done
 brew uninstall serfa
 brew install --HEAD serfa
@@ -211,11 +208,8 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
    test "$(serfa --version)" = "$version"
    share="$(brew --prefix serfa)/share/serfa"
    diff -r "$stage/serfa-$version/skills" "$share/skills"
-   cmp "$stage/serfa-$version/GLOSSARY.md" "$share/GLOSSARY.md"
-   cmp "$stage/serfa-$version/SECURITY.md" "$share/SECURITY.md"
-   docs="$stage/serfa-$version/docs"
-   for doc in "$docs"/contract-v*.md "$docs/cli.md" "$docs/dashboard.md" "$docs/errors.md" "$docs/linux.md" "$docs/tailscale.md" "$docs/adr/0001-reecriture-rust.md"; do
-     cmp "$doc" "$share/docs/${doc#"$docs"/}"
+   (cd "$share" && find . -type f) | while read -r file; do
+     cmp "$stage/serfa-$version/$file" "$share/$file"
    done
    brew services start serfa
    trap 'brew services stop serfa' EXIT
