@@ -983,6 +983,11 @@ fn read_page(path: &std::path::Path) -> Result<String, Failure> {
     Ok(html)
 }
 
+/// Prints the text of [`Invocation::Print`]; the exit code.
+pub fn print(text: &str) -> u8 {
+    out(text).map_or_else(Failure::report, |()| 0)
+}
+
 /// Writes to the standard output, newline added. A closed pipe
 /// (`serfa list | head -n 1`) is not an error: whoever reads has had enough.
 fn out(text: &str) -> Result<(), Failure> {

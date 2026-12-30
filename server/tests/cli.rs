@@ -451,6 +451,22 @@ fn serfa_alone_prints_the_help() {
     }
 }
 
+/// `serfa | head -n 1`: the help follows the rule of every command.
+#[test]
+fn the_help_into_a_closed_pipe_ends_quietly() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_serfa"))
+        .env_remove("HOME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The only reader of the pipe: every write fails with EPIPE.
+    drop(child.stdout.take());
+    let o = bounded::output(child, bounded::LIMIT);
+    assert_eq!((exit(&o), stderr(&o)), (0, String::new()));
+}
+
 /// `serfa serve` runs the server.
 #[tokio::test]
 async fn serve_runs_the_server() {

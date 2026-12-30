@@ -35,10 +35,7 @@ async fn main() {
             prepare();
             serve(&addr, &data, &home, public, serfa::cli::resolve).await
         }
-        Ok(Invocation::Print(text)) => {
-            println!("{text}");
-            0
-        }
+        Ok(Invocation::Print(text)) => serfa::cli::print(&text),
         Ok(Invocation::Command(command)) => command.run().await,
         Err(failure) => failure.report(),
     };
