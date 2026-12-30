@@ -52,6 +52,6 @@ jobs:
           visit() { curl --disable --fail --silent --show-error --cookie "$stage/jar" --cookie-jar "$stage/jar" "$@"; }
           visit "$link" > /dev/null
           visit "$form/page" | cmp - "$page"
-          visit "$form/answers" --header "Origin: ${form%/forms/*}" --json '{"answer": {"jour": "jeudi"}}'
+          visit "$form/answers" --header "Origin: ${form%/forms/*}" --json '{"answer": {"day": "Thursday"}}'
           serfa show install-check --json | jq -e '.answers | length == 1 and
-            (.[0] | .valid and .answer == {jour: "jeudi"} and .provenance == "form_key")'
+            (.[0] | .valid and .answer == {day: "Thursday"} and .provenance == "form_key")'
