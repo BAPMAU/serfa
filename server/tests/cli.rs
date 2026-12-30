@@ -1313,7 +1313,7 @@ async fn dump_and_restore() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        format!("dumped 2 forms, 2 answers, 1 pages to {copy}\n")
+        format!("dumped 2 forms, 2 answers, 1 form pages to {copy}\n")
     );
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "it holds everything");
@@ -1343,7 +1343,7 @@ async fn dump_and_restore() {
     assert_eq!(exit(&o), 0, "{}", stderr(&o));
     let text = stdout(&o);
     assert!(
-        text.starts_with("restored 2 forms, 2 answers, 1 pages; the previous base is in "),
+        text.starts_with("restored 2 forms, 2 answers, 1 form pages; the previous base is in "),
         "{text}"
     );
     let backup = text.trim_end().rsplit(' ').next().unwrap();

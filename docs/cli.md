@@ -549,7 +549,7 @@ running server's API.
 
 ```text
 serfa dump ~/serfa-2026-11-04.db
-dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
+dumped 42 forms, 57 answers, 12 form pages to /Users/me/serfa-2026-11-04.db
 ```
 
 - **`dump`.** The server creates a consistent copy with `VACUUM INTO` in
@@ -557,17 +557,22 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
   `application/vnd.sqlite3`, and removes it. The CLI writes the output
   with mode 0600 because it contains all the data. It refuses to overwrite
   an existing file (exit code `2` before the first request). It first
-  writes to a hidden neighbor called `.<name>.serfa-partial-<pid>` and
-  renames it to the requested file only after receiving the full copy.
+  writes to a hidden neighbor called `.<name>.serfa-partial-<pid>`, then
+  gives it the requested name with a hard link, once the full copy is there.
+  On a file system without hard links, such as exFAT or FAT32 on a USB stick,
+  it copies the neighbor to the requested file instead. That takes twice the
+  space for a moment, and only a killed command can leave an incomplete file.
+  Such a file system has no mode 0600 either: the way it is mounted decides
+  which accounts can read the file.
   A failed transfer or interruption by `Ctrl-C` or `SIGTERM` removes the
-  partial file. An interruption gives `130`. `serfa dump -` is rejected
+  partial files. An interruption gives `130`. `serfa dump -` is rejected
   because the destination must be a file. The counts come from the copy,
   opened read-only. The CLI never opens the live database. With
   `--json`, returns `{"forms", "answers", "pages", "file"}`.
   If the completed copy exceeds the 1 GiB restore limit, the CLI keeps the
   file, exits successfully and warns on standard error in both output modes.
-  Both commands include standalone pages and their assets. Their `pages`
-  count records how many forms have a page.
+  Both commands include standalone pages and their assets, but do not count
+  them: `form pages`, `pages` in JSON, is how many forms have a page.
 - **`restore`.** This command replaces the entire database. The CLI
   uploads the backup and the server reads it in read-only mode throughout,
   whether it accepts the backup or rejects it. The server checks:
@@ -617,7 +622,7 @@ dumped 42 forms, 57 answers, 12 pages to /Users/me/serfa-2026-11-04.db
 
   ```text
   serfa restore ~/serfa-cleaned.db
-  restored 30 forms, 41 answers, 9 pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
+  restored 30 forms, 41 answers, 9 form pages; the previous base is in /Users/me/.serfa/serfa.db.20261104-113012.bak
   ```
 
   Forms that are absent from the backup are removed and their IDs
@@ -641,8 +646,9 @@ Both routes require the Bearer token, as `POST /forms` does.
 `POST /admin/restore` accepts up to 1 GiB and streams its request body to a
 temporary file in the database directory in mode 0600. Serfa removes the
 file afterward or on the next startup if the process was killed.
-`dump` streams its copy to the client. Neither command buffers the full
-database in memory. An empty file, an invalid SQLite database, or a file
+`dump` streams its copy to the client, and neither the server nor the CLI
+holds it in memory. For `restore`, the CLI reads the whole file into memory
+before it sends it. An empty file, an invalid SQLite database, or a file
 without Serfa's tables returns `request_invalid` and leaves the current
 database intact. A full disk, exhausted quota, or busy database returns
 `storage_unavailable` and exit code `6` so the operation can be retried.
@@ -680,8 +686,7 @@ space equal to the current database size during transfer.
 
 ## Output
 
-- **Text** is the default for people. Colors are used only on a terminal
-  when `NO_COLOR` is unset.
+- **Text** is the default for people. It has no colors.
 - **`--json`** writes JSON objects or arrays to standard output, including
   local checkpoints when `watch --cycle` times out.
   Scripts should use this mode, since the text format may change.

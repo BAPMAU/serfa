@@ -684,7 +684,7 @@ impl Command {
                 }
                 out(&text::visible(
                     &format!(
-                        "dumped {} forms, {} answers, {} pages to {}",
+                        "dumped {} forms, {} answers, {} form pages to {}",
                         counts.questions,
                         counts.answers,
                         counts.pages,
@@ -703,7 +703,7 @@ impl Command {
                 let r: admin::Restored = client::parse_body(&restored)?;
                 out(&text::visible(
                     &format!(
-                        "restored {} forms, {} answers, {} pages; the previous base is in {}",
+                        "restored {} forms, {} answers, {} form pages; the previous base is in {}",
                         r.questions, r.answers, r.pages, r.backup
                     ),
                     false,
