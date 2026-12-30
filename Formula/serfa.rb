@@ -29,10 +29,6 @@ class Serfa < Formula
       Agents use the `serfa` command. Since 0.2.0, serfa no longer speaks MCP. If you
       registered it as an MCP server, remove it:
         claude mcp remove serfa -s user
-
-      Coming from the Go POC: run `claude mcp remove serfa -s local` in the project where it
-      was added. The Rust server starts from scratch in ~/.serfa/serfa.db; the POC's
-      ~/.serfa/store.json can be deleted.
     EOS
   end
 

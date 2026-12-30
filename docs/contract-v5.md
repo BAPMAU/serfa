@@ -1,5 +1,10 @@
 # Serfa contract v5 — Closing and reopening questions
 
+> **An earlier contract.** `/questions` is `/forms` since [v7](contract-v7.md),
+> and MCP is gone since [v6](contract-v6.md).
+> For what Serfa does now, read the [CLI reference](cli.md) and the
+> [current contract](https://github.com/BAPMAU/serfa/blob/main/README.md#reference-and-contribution).
+
 [Contract v4](contract-v4.md) still applies, and through it contract v3.
 V5 lets a question be closed, cancelled or superseded by another one, then
 reopened, and links questions that replace or follow each other. It only

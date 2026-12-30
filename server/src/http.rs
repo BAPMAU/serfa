@@ -2339,7 +2339,7 @@ mod tests {
             request: RequestId::default(),
         };
         app.serfa.add_answer("q", None, "first".into()).unwrap();
-        let history = app.serfa.answers_after("q", 0).unwrap();
+        let history = app.serfa.get("q").unwrap().answers;
         let mut stream = Box::pin(answer_stream(subscription, history, None));
         let first = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
         assert!(first.expect("the first answer comes").is_some());

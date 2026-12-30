@@ -57,14 +57,14 @@ accordingly.
 - **Link.** `serfa dashboard` prints `http://<host>/#key=<key>`. It
   derives the key from the token file, as it does for form page
   links ([CLI reference](cli.md)). Keep it out of agent conversations
-  and the `brew services` log, which other accounts can read (#17).
+  and the `brew services` log, which other accounts can read.
 - **Fragment.** The browser keeps it out of the request and
   `Referer`. The page reads it, saves the key in `localStorage`, and
   removes it from the address with `history.replaceState`. The
   original URL can remain in browser history, as can a form
   link with `?key=`.
-- **Browser storage.** A cookie goes to every port on `127.0.0.1`
-  (#20), so it would reach another account's server when one of
+- **Browser storage.** A cookie goes to every port on `127.0.0.1`,
+  so it would reach another account's server when one of
   its pages opens. `localStorage` is scoped to the origin and port.
   On 4 November 2026, Chrome testing confirmed that a key saved
   by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
@@ -95,7 +95,7 @@ accordingly.
 
 | Route | Access | Behavior |
 |---|---|---|
-| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Like `GET /proof` (#17) and [`/favicon.ico`](contract-v9.md#faviconico), it opens without a token or key. Serfa still validates `Host`. |
+| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Like `GET /proof` and [`/favicon.ico`](contract-v9.md#faviconico), it opens without a token or key. Serfa still validates `Host`. |
 | `GET /forms` | Bearer or dashboard key | Returns forms newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each form also carries its `closure`, `links`, and `reopened_at`. |
 | `POST /closures` | Bearer or dashboard key | Closes one or several forms, all or none ([contract v5](contract-v5.md#http-routes)). |
 | `POST /reopenings` | Bearer or dashboard key | Reopens one or several forms, all or none ([contract v5](contract-v5.md#reopening)). |
@@ -140,7 +140,7 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 - **Superseded form.** `replaced by →` follows the status, with the
   successor's ID, linked to its page when the list has one. The link shows
   whether the form is closed or reopened.
-- **Untrusted content (#17).** IDs, titles, and other data come from
+- **Untrusted content.** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
   `<script>…` and a title containing `<img onerror>`.
@@ -209,31 +209,9 @@ An empty `To answer` tab, with forms elsewhere, shows `Inbox zero`.
 | Authentication | A dashboard key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach another account's server on another port with a key that can read every form and enable replies, close to the rejected idea of putting the account token in a cookie. A single-use code would require server state and a command for each open, for little benefit over a fragment that stays in the browser. |
 | Row and API | Keep the prototype row and the shape of `GET /forms`. Return the newest forms first and add `page_url`. The page computes the status and count. | A summary API would add a second form representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
 
-## Prototype browser checks
+## What `serfa dashboard` computes
 
-The prototype ran in the built-in browser against the Rust server from
-`main` with disposable data. Before `/` and the dashboard key existed,
-a temporary proxy implemented the two new routes on one origin. It
-served the page, accepted the key on `GET /forms`, reversed the
-order, added `page_url`, and forwarded other requests unchanged.
-
-- Without a key, the page asks for the link.
-- The link saves the key, removes it from the address, and loads the
-  newest forms first.
-- Search filters for `retention`, `POC`, and a term with no match.
-- A row opens the form page through the v2 transition page and
-  the submitted answer is accepted.
-- An invalid key clears the stored key.
-
-Pasting a link into a tab already open at `/` changes only the fragment
-by default. The dashboard reloads on `hashchange` to handle this.
-The built-in browser isolates storage by tab, so a second tab cannot
-retrieve the saved key. Persistence was verified in Chrome with a
-persistent profile.
-
-## What `serfa dashboard` computes (#34)
-
-The command prints the link. The server already accepts it (#33).
+The command prints the link to the dashboard.
 
 - **Token.** Read `token` beside the database, as for other commands.
   A missing token gives exit code `7`. See the [CLI reference](cli.md).
@@ -245,7 +223,7 @@ The command prints the link. The server already accepts it (#33).
 - **Link.** `http://<addr>/#key=<key>`. `<addr>` comes from
   `--addr` or `SERFA_ADDR` and defaults to `127.0.0.1:7777`.
   Only loopback addresses are allowed, with `localhost` rejected
-  (#17) because a browser could resolve it to `[::1]`, where another
+  because a browser could resolve it to `[::1]`, where another
   account can listen while Serfa runs on `127.0.0.1`. The command keeps the
   written address. Form page links use the host from the browser
   request and stay on that origin. With a
@@ -254,26 +232,3 @@ The command prints the link. The server already accepts it (#33).
   out of command arguments, since `open <link>` exposes it to `ps`,
   and out of the `brew services` log. Run `serfa dashboard` as a person
   so the link stays out of agent conversations.
-
-## Production browser checks (#33)
-
-The server from the implementation branch ran on a temporary port with
-disposable data in the built-in browser. Without a key, the page asks for
-the link. Pasting it into a tab at `/` reloads the page, saves the key,
-and clears the fragment. The forms appear newest first. An ID with
-`<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`
-render as plain text. Search filters correctly: `couleur` works,
-`retention` matches `Rétention`, `POC` works, and an absent term gives
-`No results.`. A form without a page is gray and has no link.
-Clicking a row passes through the v2 transition page to the form.
-After submitting an answer, the row shows `answered`. A wrong key clears
-the stored one.
-
-## Implementation issues
-
-Milestone 4.
-
-| Issue | Scope | Depends on |
-|---|---|---|
-| #33 | `GET /` and the page, dashboard key, ordered `GET /forms` with `page_url`, and contract | #13 |
-| #34 | `serfa dashboard` prints the link | #33, #25 |
