@@ -8,9 +8,9 @@ The person does not read your conversation: open the page in their browser, and 
 
 ## Wait (step 5)
 
-Wait in the foreground: run the command of step 5 as an ordinary shell call, with a timeout above S, and run it again in the same turn for each cycle. Wait for as long as your caller said, 30 minutes if they gave no limit, all forms included. Cycle C is your last when (C + 1) × S exceeds that limit in seconds: cycle 3 for 30 minutes with S = 580. The cycle that an invalid answer adds may go past the limit. Then hand the wait back, even with the form open and no answer.
+Wait in the foreground: run the command of step 5 as an ordinary shell call, with a timeout above S, and run it again in the same turn for each cycle. Wait for as long as your caller said, 30 minutes if they gave no limit, all forms included. Cycle C is your last when (C + 1) × S exceeds that limit in seconds: cycle 3 for 30 minutes with S = 580. A smaller S uses a short limit better: 280 for 15 minutes. The cycle that an invalid answer adds may go past the limit. Then hand the wait back, even with the form open and no answer.
 
-What the person must say or paste in the chat goes through your caller: hand the wait back instead of asking, and say in your reply what to ask for.
+Only your caller can ask the person something. Hand the wait back at once, before your limit, when an invalid answer is still unclear after its extra cycle, or when an authorization must be pasted in the chat, and say in your reply what to ask for.
 
 ## Close (end of the task)
 
@@ -24,6 +24,7 @@ Always finish your reply with this line, even when nothing is left to wait for, 
 {"form": "<id>", "page": "<url>", "state": "<state>", "read": <N>, "position": <handled>, "next_cycle": <C>, "interval_seconds": <S>, "answers": []}
 ```
 
+- `form`: the last one, if you replaced another; every other field is about it.
 - `page`: the whole link of step 3, key included. Only your caller reads this line; the position file still holds no key.
 - `state`, how your wait ended: `answer` (you applied it or hand it back, even if you then closed the form), `silence`, `unseen` (you could not open the page), `closed` (add the `closure`) or `failed` (add the message).
 - `read`: how many answers you read. `answers` holds each of them, as serfa printed it.
