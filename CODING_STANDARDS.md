@@ -49,6 +49,11 @@ checks. Use this document for decisions that require reviewer judgment.
   the `Clock` port, on both sides of its bound: see `start_at` in
   `server/tests/contract.rs`. A test that sleeps, or measures the machine,
   fails when the machine is busy.
+  A bound on a cost is the one exception, when the result alone does not
+  show the cost: set it at five times the normal time or more, and below the
+  measured cost of the regression it guards against. Cut the wait short with
+  `tokio::time::timeout`, as `schema_validation` does. A clock read after the
+  answer never fails if the answer takes hours.
 - **Initialize handler extensions on every path.** When middleware sets
   an Axum extension for a handler, test every branch that reaches the
   handler. A missing extension can make Axum return a plain-text 500
