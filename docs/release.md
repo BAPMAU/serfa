@@ -232,5 +232,5 @@ cargo install --locked --path server
 serfa --version
 ```
 
-Run `serfa` to start the server. Follow the README to set up the skill,
+Run `serfa serve` to start the server. Follow the README to set up the skill,
 with `$PWD/skills/serfa` as its location.

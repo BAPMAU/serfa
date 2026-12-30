@@ -96,3 +96,20 @@ test('a closed question is archived, and a reopened one goes back to its tab', a
   assert.ok(openKids.some(c => c.textContent === 'Archive'));
   assert.ok(!openKids.some(c => c.textContent === 'Reopen'));
 });
+
+// `serfa list` writes the state of each form by the same rule (`Question::state`, server/src/cli/text.rs):
+// both pass the cases of states.json.
+test('the tabs follow the states of serfa list', async () => {
+  const html = await readFile(new URL('../src/dashboard.html', import.meta.url), 'utf8');
+  const [script] = html.split('<script>')[1].split('</script>');
+  const views = runInNewContext(script + '\nviews', {
+    document: { getElementById: () => ({ replaceChildren() {} }), createElement: () => ({ append() {} }) },
+    URLSearchParams, location: { hash: '' }, localStorage: { getItem: () => null }, addEventListener() {},
+  });
+  const tabs = { pending: 'todo', answered: 'done', closed: 'closed' };
+  const cases = JSON.parse(await readFile(new URL('states.json', import.meta.url), 'utf8'));
+  for (const { name, state, form } of cases) {
+    const shown = views.filter(([id, , keep]) => id !== 'all' && keep(form)).map(([id]) => id);
+    assert.deepEqual([...shown], [tabs[state]], name);
+  }
+});

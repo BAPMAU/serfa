@@ -1,0 +1,30 @@
+[
+  {"name": "no answer", "state": "pending", "form": {"answers": []}},
+  {"name": "a valid answer", "state": "answered", "form": {"answers": [{"answer": 1, "valid": true, "created_at": "2026-12-02T10:00:00Z"}]}},
+  {
+    "name": "a valid answer, then one that does not match the schema",
+    "state": "pending",
+    "form": {"answers": [
+      {"answer": 1, "valid": true, "created_at": "2026-12-02T10:00:00Z"},
+      {"answer": "x", "valid": false, "created_at": "2026-12-03T10:00:00Z"}
+    ]}
+  },
+  {
+    "name": "an answer that does not match the schema, then a valid one",
+    "state": "answered",
+    "form": {"answers": [
+      {"answer": "x", "valid": false, "created_at": "2026-12-02T10:00:00Z"},
+      {"answer": 1, "valid": true, "created_at": "2026-12-03T10:00:00Z"}
+    ]}
+  },
+  {"name": "closed without an answer", "state": "closed", "form": {"answers": [], "closure": {"reason": "cancelled"}}},
+  {
+    "name": "closed after a valid answer",
+    "state": "closed",
+    "form": {
+      "answers": [{"answer": 1, "valid": true, "created_at": "2026-12-02T10:00:00Z"}],
+      "closure": {"reason": "superseded", "superseded_by": "v2"}
+    }
+  },
+  {"name": "reopened", "state": "pending", "form": {"answers": [], "reopened_at": "2026-12-03T10:00:00Z"}}
+]

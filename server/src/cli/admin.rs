@@ -2,7 +2,7 @@
 //! (`docs/cli.md`). The CLI never opens the base serfa serves; it only reads
 //! the copy it was sent, to count what it holds.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -32,8 +32,8 @@ pub struct Restored {
 
 /// Writes the copy to `file`, created 0600 (it holds everything) and never
 /// over an existing one. The bytes go to a hidden file beside it first,
-/// which becomes `file` only once whole: a transfer cut short, `Ctrl-C`,
-/// `SIGTERM` or `SIGHUP` leave no partial copy behind.
+/// which becomes `file` only once whole ([`place`]): a transfer cut short,
+/// `Ctrl-C`, `SIGTERM` or `SIGHUP` leave no partial copy behind.
 pub async fn dump(client: &Client, file: &Path) -> Result<Counts, Failure> {
     let shown = file.display();
     if file.as_os_str() == "-" {
@@ -76,8 +76,8 @@ pub async fn dump(client: &Client, file: &Path) -> Result<Counts, Failure> {
         }
         out.sync_all().map_err(Failure::output)?;
         let counts = count(&partial)?;
-        // A link, unlike a rename, never replaces a file made meanwhile.
-        std::fs::hard_link(&partial, file)
+        place(&partial, file, |from, to| std::fs::hard_link(from, to))
+            .await
             .map_err(|e| Failure::argument(format!("cannot write {shown}: {e}")))?;
         if let Some(warning) = restore_warning(bytes) {
             writeln!(std::io::stderr().lock(), "{warning}").map_err(Failure::output)?;
@@ -90,13 +90,62 @@ pub async fn dump(client: &Client, file: &Path) -> Result<Counts, Failure> {
         _ = terminate.recv() => Err(Failure::interrupted("interrupted: no copy written")),
         _ = hangup.recv() => Err(Failure::interrupted("interrupted: no copy written")),
     };
-    match std::fs::remove_file(&partial) {
+    remove(&partial);
+    result
+}
+
+/// How much [`place`] copies before it lets a signal stop it.
+const CHUNK: u64 = 1 << 20;
+
+/// Makes `partial`, whole, appear as `file`. `link` is a hard link: unlike a
+/// rename, it never replaces a file made meanwhile. exFAT and FAT32 have
+/// none (a USB stick): there `file` is created, never opened over another,
+/// and the bytes are copied, twice the space for that time.
+async fn place(
+    partial: &Path,
+    file: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if link(partial, file).is_ok() {
+        return Ok(());
+    }
+    let from = std::fs::File::open(partial)?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)?;
+    let mut unfinished = Unfinished(Some(file));
+    loop {
+        if std::io::copy(&mut (&from).take(CHUNK), &mut to)? == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    to.sync_all()?;
+    unfinished.0 = None;
+    Ok(())
+}
+
+/// A file being copied: removed if the copy fails, or stops at a signal.
+struct Unfinished<'a>(Option<&'a Path>);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if let Some(file) = self.0 {
+            remove(file);
+        }
+    }
+}
+
+/// Removes a partial copy, and says so when it cannot.
+fn remove(file: &Path) {
+    match std::fs::remove_file(file) {
         // Gone already, or removed: nothing partial is left.
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => eprintln!("serfa: cannot remove {}: {e}", partial.display()),
+        Err(e) => eprintln!("serfa: cannot remove {}: {e}", file.display()),
     }
-    result
 }
 
 /// What the copy holds, read from the copy itself.
@@ -127,6 +176,57 @@ fn restore_warning(bytes: u64) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What exFAT and FAT32 answer to a hard link.
+    fn no_link(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Without hard links, the copy is whole, private, and never written
+    /// over a file that is there: this one is not removed either.
+    #[tokio::test]
+    async fn without_hard_links_the_copy_is_copied() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (partial, file) = (dir.path().join("partial"), dir.path().join("copy.db"));
+        let bytes: Vec<u8> = (0..CHUNK * 5 / 2).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&partial, &bytes).unwrap();
+        place(&partial, &file, no_link).await.unwrap();
+        assert!(std::fs::read(&file).unwrap() == bytes);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        std::fs::write(&file, "mine").unwrap();
+        for taken in [
+            place(&partial, &file, no_link).await,
+            place(&partial, &file, |a, b| std::fs::hard_link(a, b)).await,
+        ] {
+            assert_eq!(taken.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        }
+    }
+
+    /// A copy that fails, or that a signal stops between two chunks, leaves
+    /// no file.
+    #[tokio::test]
+    async fn a_copy_cut_short_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("copy.db");
+        // A folder opens, then does not read.
+        assert!(place(dir.path(), &file, no_link).await.is_err());
+        assert!(!file.exists());
+
+        let partial = dir.path().join("partial");
+        std::fs::write(&partial, vec![1; CHUNK as usize * 2]).unwrap();
+        let begun = std::cell::Cell::new(false);
+        tokio::select! {
+            biased;
+            _ = place(&partial, &file, no_link) => panic!("nothing stopped it"),
+            () = async { begun.set(file.exists()) } => {}
+        }
+        assert!(begun.get(), "stopped before the file was there");
+        assert!(!file.exists());
+    }
 
     #[test]
     fn dump_warns_only_above_the_restore_limit() {

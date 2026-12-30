@@ -1,5 +1,5 @@
 //! serfa: a tiny server where an agent asks questions (id + JSON Schema) and
-//! a person answers them on a page. `serfa` alone runs it; the other
+//! a person answers them on a page. `serfa serve` runs it; the other
 //! commands are its command line (`docs/cli.md`).
 
 // #11: no panic outside tests. An exception is written where it is, with
@@ -35,10 +35,7 @@ async fn main() {
             prepare();
             serve(&addr, &data, &home, public, serfa::cli::resolve).await
         }
-        Ok(Invocation::Print(text)) => {
-            println!("{text}");
-            0
-        }
+        Ok(Invocation::Print(text)) => serfa::cli::print(&text),
         Ok(Invocation::Command(command)) => command.run().await,
         Err(failure) => failure.report(),
     };
