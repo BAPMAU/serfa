@@ -286,9 +286,8 @@ impl<'r> Refs<'r> {
             return u64::MAX;
         };
         let (node, resolver, draft) = found.into_inner();
-        let met = self.done.contains_key(&address(node)) || self.open.contains(&address(node));
         let name = dynamic_name(keyword, node).filter(|name| self.dynamic.contains_key(name));
-        let (target, cost) = if !met && is_bundled(node, reference, at) {
+        let (target, cost) = if is_bundled(node, &resolver, reference, at) {
             (Target::Bundled, META_SCHEMA_COST)
         } else if let Some(name) = name {
             (Target::Dynamic(name), self.enter_any(name, depth))
@@ -338,12 +337,16 @@ fn address(node: &Value) -> *const Value {
 }
 
 /// Whether `node`, to which `reference` leads from `at`, belongs to a
-/// meta-schema of JSON Schema that the crate embeds.
-fn is_bundled(node: &Value, reference: &str, at: &Place) -> bool {
-    SPECIFICATIONS
-        .resolver(at.resolver.base_uri().as_ref().clone())
-        .lookup(reference)
-        .is_ok_and(|embedded| std::ptr::eq(embedded.contents(), node))
+/// meta-schema of JSON Schema that the crate embeds. `lands` is based at the
+/// `$id` it has there: read first, it spares a second lookup to the others.
+fn is_bundled(node: &Value, lands: &Resolver, reference: &str, at: &Place) -> bool {
+    let id = lands.base_uri();
+    let site = ["https://json-schema.org/", "http://json-schema.org/"];
+    site.iter().any(|site| id.as_str().starts_with(site))
+        && SPECIFICATIONS
+            .resolver(at.resolver.base_uri().as_ref().clone())
+            .lookup(reference)
+            .is_ok_and(|embedded| std::ptr::eq(embedded.contents(), node))
 }
 
 /// The most memory the crate may take to list the errors of one value. It
@@ -366,19 +369,16 @@ const META_ERRORS: u64 = 8;
 /// within [`MAX_LISTING`]. An estimate from above, that counts each keyword
 /// that meets a value as an error. It takes no longer than its budget: each
 /// step spends some, even one that can give no error.
-fn listable(root: &Value, value: &Value) -> bool {
+fn listable(refs: &Refs, root: &Value, value: &Value) -> bool {
     let backtracks = backtracks(root);
     let left = if backtracks {
         MAX_LISTING / MAX_RUNS
     } else {
         MAX_LISTING
     };
-    with_refs(root, |refs, _| {
-        Listing { refs, left }
-            .visit(root, value, 0, backtracks, 0)
-            .is_some()
-    })
-    .unwrap_or(false)
+    Listing { refs, left }
+        .visit(root, value, 0, backtracks, 0)
+        .is_some()
 }
 
 /// How many lists of errors the crate compares, each with its messages
@@ -708,13 +708,17 @@ impl SchemaValidator for JsonSchema {
     fn validate(&self, schema: &Json, instance: &Json) -> Result<Vec<SchemaError>, String> {
         let unchecked = |why: String| Ok(only("", &format!("not checked: {why}")));
         let parsed: Value = serde_json::from_str(&schema.0).map_err(|e| e.to_string())?;
-        match cost(&parsed) {
-            Ok(n) if n > MAX_SCHEMA_COST => return unchecked(too_costly()),
-            Ok(_) => {}
+        let instance: Value = serde_json::from_str(&instance.0).map_err(|e| e.to_string())?;
+        let listable = with_refs(&parsed, |refs, cost| {
+            (cost <= MAX_SCHEMA_COST).then(|| listable(refs, &parsed, &instance))
+        });
+        let listable = match listable {
+            Ok(Some(listable)) => listable,
+            Ok(None) => return unchecked(too_costly()),
             Err(why) => {
                 return unchecked(format!("the form's schema no longer compiles: {why}"));
             }
-        }
+        };
         let validator = match build(&parsed) {
             Ok(v) => v,
             Err(e) => {
@@ -722,8 +726,7 @@ impl SchemaValidator for JsonSchema {
                 return unchecked(format!("the form's schema no longer compiles: {why}"));
             }
         };
-        let instance: Value = serde_json::from_str(&instance.0).map_err(|e| e.to_string())?;
-        if !listable(&parsed, &instance) {
+        if !listable {
             return Ok(if validator.is_valid(&instance) {
                 Vec::new()
             } else {
@@ -864,6 +867,10 @@ mod tests {
             .unwrap()
     }
 
+    fn listable(schema: &serde_json::Value, value: &serde_json::Value) -> bool {
+        super::with_refs(schema, |refs, _| super::listable(refs, schema, value)).unwrap()
+    }
+
     /// Contract v3: checking a value goes through 100 000 subschemas at
     /// most, that many included. Past it, a question is refused; a stored
     /// one (from before the bound) gets its answers "not checked".
@@ -986,11 +993,7 @@ mod tests {
                 &json!({long.as_str(): vec![0; 4_000]}),
             ),
         ] {
-            assert!(
-                !super::listable(&schema, value),
-                "{:.300}",
-                schema.to_string()
-            );
+            assert!(!listable(&schema, value), "{:.300}", schema.to_string());
         }
         // The same values against what gives them few errors.
         let named: serde_json::Map<_, _> =
@@ -1017,7 +1020,7 @@ mod tests {
             (json!({"items": {"type": "string"}}), &objects),
             (json!({"items": {"type": "null"}}), &texts),
         ] {
-            assert!(super::listable(&schema, value), "{schema:.300}");
+            assert!(listable(&schema, value), "{schema:.300}");
         }
     }
 
@@ -1046,9 +1049,9 @@ mod tests {
                 json!(vec![0; 200]),
             ),
         ] {
-            assert!(!super::listable(&schema, &value), "{schema:.100}");
+            assert!(!listable(&schema, &value), "{schema:.100}");
             let one = json!([value[0]]);
-            assert!(super::listable(&schema, &one), "{schema:.100}");
+            assert!(listable(&schema, &one), "{schema:.100}");
         }
     }
 
@@ -1063,8 +1066,8 @@ mod tests {
         }
         let schema = json!({"items": inner});
         let nested = |levels| (0..levels).fold(json!(0), |value, _| json!([value]));
-        assert!(super::listable(&schema, &nested(64)));
-        assert!(!super::listable(&schema, &nested(65)));
+        assert!(listable(&schema, &nested(64)));
+        assert!(!listable(&schema, &nested(65)));
     }
 
     /// A pattern matched by backtracking may cost many lists.
@@ -1085,9 +1088,9 @@ mod tests {
                 json!({"items": {"patternProperties": {pattern: {"type": "null"}}, "required": vec!["c"; 20]}}),
             ] {
                 assert_eq!(super::backtracks(&schema), backtracks, "{schema}");
-                assert_eq!(super::listable(&schema, &value), !backtracks, "{schema}");
+                assert_eq!(listable(&schema, &value), !backtracks, "{schema}");
                 // An ordinary answer keeps its list, whatever the pattern.
-                assert!(super::listable(&schema, &json!([{"a": "x"}])), "{schema}");
+                assert!(listable(&schema, &json!([{"a": "x"}])), "{schema}");
             }
         }
     }
@@ -1410,17 +1413,19 @@ mod tests {
             cost("$dynamicRef", &light, &costly),
             cost("$ref", &light, &costly)
         );
-        let cost = |anchor: bool| {
+        let cost = |anchor: bool, says: &str| {
             super::cost(&json!({
                 "$schema": "https://json-schema.org/draft/2019-09/schema",
                 "$defs": {
                     "a": {"$id": "a", "$recursiveAnchor": anchor, "anyOf": costly},
-                    "b": {"$id": "b", "$recursiveAnchor": true, "$defs": {"c": {"$recursiveRef": "#"}}}
+                    "b": {"$id": "b", "$recursiveAnchor": true, "$defs": {"c": {"$recursiveRef": says}}}
                 }
             }))
             .unwrap()
         };
-        assert!(cost(true) > cost(false));
+        assert!(cost(true, "#") > cost(false, "#"));
+        // The validator reads `#`, whatever the value says.
+        assert_eq!(cost(true, "#/nowhere"), cost(true, "#"));
     }
 
     /// Only a meta-schema the crate embeds has the fixed cost: a schema that
