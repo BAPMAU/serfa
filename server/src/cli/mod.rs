@@ -164,6 +164,19 @@ fn leftover(
     word.or_else(|| option().map(|o| format!("--{o} does not go with {command}")))
 }
 
+/// The form id of `command`, which goes into the path of a request: empty,
+/// `.` or `..` would make it another path. Any other id goes to the server,
+/// since a restored base keeps ids that `ask` refuses now.
+fn form_id(word: Option<String>, command: &str) -> Result<String, String> {
+    match word {
+        None => Err(format!("{command} needs a form id")),
+        Some(id) if matches!(id.as_str(), "" | "." | "..") => {
+            Err(format!("{command} needs a form id, not \"{id}\""))
+        }
+        Some(id) => Ok(id),
+    }
+}
+
 /// `a,b`: question ids, which never hold a comma.
 fn id_list(list: Option<String>) -> Vec<String> {
     list.map(|l| l.split(',').map(str::to_owned).collect())
@@ -313,6 +326,8 @@ pub fn parse(
     let mut words = words.into_iter();
     let command = words.next();
     let usage = |what: String| Err(Failure::usage(what).json(json));
+    let id_of =
+        |word, command| form_id(word, command).map_err(|what| Failure::usage(what).json(json));
     let name = match command.as_deref() {
         // Options alone ran the server up to 0.2.1. An error, not the help:
         // a service written that way must not end as a success.
@@ -341,14 +356,9 @@ pub fn parse(
             };
         }
         Some("list") => Name::List,
-        Some("show") => match words.next() {
-            Some(id) => Name::Show(id),
-            None => return usage("show needs a form id".into()),
-        },
+        Some("show") => Name::Show(id_of(words.next(), "show")?),
         Some("answer") => {
-            let Some(id) = words.next() else {
-                return usage("answer needs a form id".into());
-            };
+            let id = id_of(words.next(), "answer")?;
             let (value, comment) = (words.next(), own.remove("comment"));
             if value.is_none() && comment.is_none() {
                 return usage(
@@ -393,9 +403,7 @@ pub fn parse(
             None => return usage(format!("{command} needs a file")),
         },
         Some("watch") => {
-            let Some(id) = words.next() else {
-                return usage("watch needs a form id".into());
-            };
+            let id = id_of(words.next(), "watch")?;
             let after = match own.remove("after").map(|n| n.parse()) {
                 None => 0,
                 Some(Ok(n)) => n,
@@ -437,7 +445,7 @@ pub fn parse(
                 return usage("upload needs a form id and an HTML file".into());
             };
             Name::Upload {
-                id,
+                id: id_of(Some(id), "upload")?,
                 page: page.into(),
             }
         }
@@ -460,9 +468,7 @@ pub fn parse(
             Name::Reopen(ids)
         }
         Some("link") => {
-            let Some(id) = words.next() else {
-                return usage("link needs a form id".into());
-            };
+            let id = id_of(words.next(), "link")?;
             let Some(follows) = own.remove("follows") else {
                 return usage("link needs --follows <id,…>".into());
             };
@@ -1234,6 +1240,34 @@ mod tests {
         );
         // After --, even an option-looking value is one.
         assert_eq!(parse("answer q -- --x", None), answer(Some("--x"), None));
+    }
+
+    /// `serfa show "$ID"` with a variable not set: refused here, since the
+    /// path would be another route. An id that `ask` refuses now still goes.
+    #[test]
+    fn an_id_that_is_no_path_segment_is_refused() {
+        for args in [
+            vec!["show"],
+            vec!["answer", "1"],
+            vec!["watch"],
+            vec!["upload", "p.html"],
+            vec!["link", "--follows", "a"],
+        ] {
+            let with = |id: &str| {
+                let mut all: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+                all.insert(1, id.into());
+                super::parse(all, None, "/h".into())
+            };
+            for id in ["", ".", ".."] {
+                let refused = with(id).unwrap_err();
+                assert_eq!(refused.exit(), 2, "{args:?} {id:?}");
+                let why = format!("{} needs a form id, not \"{id}\"", args[0]);
+                assert!(refused.message().starts_with(&why), "{refused:?}");
+            }
+            for id in ["...", "é a/b", "a.b"] {
+                assert!(with(id).is_ok(), "{args:?} {id:?}");
+            }
+        }
     }
 
     #[test]

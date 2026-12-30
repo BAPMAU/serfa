@@ -109,6 +109,9 @@ serfa [help | --help | --version]
 - `--` ends option parsing. `serfa show -- -x` reads the ID `-x`.
   `--json` has an effect only when parsed as an option.
   `--comment --json` sets the comment to `--json`.
+- `show`, `answer`, `watch`, `upload`, and `link` refuse an empty form ID, `.`,
+  and `..` with exit code `2`: `serfa show "$ID"` with a variable that is not set
+  names no form.
 - `--json` changes standard output and standard error, including for
   usage errors. See [Output](#output).
 
