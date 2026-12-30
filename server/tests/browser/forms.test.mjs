@@ -94,9 +94,10 @@ test('page: a flagged answer keeps the entries, and marks the faulty questions b
   await page.locator('[data-key="a/b"] textarea').fill('[1]');
   await page.locator('form > .field > textarea.comment').fill('à garder');
   await page.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
-  await page.getByRole('status').getByText('Answer saved, but it does not match the schema. Correct it, then send it again:\n'
-    + 'Code postal: "abc" does not match "^[0-9]{5}$"\nCode postal: "abc" is shorter than 5 characters\n'
-    + 'a/b /0: 1 is not of type "string"\n/: something else', { exact: true }).waitFor();
+  await page.getByRole('status').getByText('Answer saved, but it does not match the schema. Correct it, then send it again: '
+    + 'Code postal (and 1 more)\n/: something else', { exact: true }).waitFor();
+  for (const why of [/does not match "/, /is shorter than 5/, /^\/0: 1 is not of type "string"$/])
+    assert.equal(await page.locator('form').getByText(why).count(), 1, 'an error is said once, beside its question');
   assert.equal(posts.length, 1);
   assert.deepEqual(await missing(page), ['code', 'a/b']);
   const code = page.locator('[data-key=code] input');
@@ -122,7 +123,8 @@ test('page: a flagged answer to a schema that is not an object keeps the entry',
   await page.goto(endpoint + '/page');
   await page.getByLabel('Answer (JSON)').fill('"x"');
   await page.getByRole('button', { name: 'Send' }).click();
-  await page.getByText(/does not match the schema.*\n\/: expected an integer$/).waitFor();
+  await page.getByText(/does not match the schema\. Correct it, then send it again: Answer \(JSON\)$/).waitFor();
+  assert.equal(await page.getByText('expected an integer', { exact: true }).count(), 1);
   assert.equal(await page.getByLabel('Answer (JSON)').inputValue(), '"x"');
   assert.equal(await page.locator('.missing').count(), 1);
 });
@@ -427,7 +429,10 @@ for (const template of ['page', 'briefing']) {
     const { page, posts } = await posting(t, template, form, [{ path: '/constraints', message: 'is too long' }]);
     await page.locator(template === 'page' ? '[data-key=constraints] input' : '[name=constraints]').fill('trop');
     await send(page);
-    await page.getByText(/but incomplete\. Complete it, then send it again: .*\n\/?constraints: is too long$/).waitFor();
+    // page.html says the error beside its question, briefing.html in its bar.
+    await page.getByText(template === 'page' ? /but incomplete\. Complete it, then send it again: archi \(and 1 more\)$/
+      : /but incomplete\. Complete it, then send it again: .*\n\/constraints: is too long$/).waitFor();
+    assert.equal(await page.getByText(/is too long/).count(), 1);
     assert.equal(await page.getByText(/required property/).count(), 0, 'the mark says it better');
     assert.equal(posts.length, 1);
 

@@ -131,22 +131,23 @@ async function showForm(id, confirmation) {
     catch (err) { msg.className = 'msg bad'; msg.textContent = err.message; return; }
     const body = { comment: comment.value.trim() };
     const missing = isObject ? fields.filter(f => required.has(f.dataset.key) && !Object.hasOwn(answer ?? {}, f.dataset.key)) : [];
-    const title = f => said('span', { textContent: s.properties[f.dataset.key].title || f.dataset.key });
-    // Marks the questions to answer or to correct, and goes to the first one. `refused`: the errors of the answer.
+    // Marks the questions to answer or to correct, each with its reason, and goes to the first one: the message below only
+    // names it. `refused`: the errors of the answer; one that belongs to no question is in the message.
     const showFaulty = (intro, refused = [], outro = '') => {
       fields.forEach(unmark);
       missing.forEach(f => mark(f, 'Your answer to this question is missing.'));
-      const lines = refused.flatMap(({ path, message }) => {
+      const others = refused.filter(({ path, message }) => {
         // The path is a JSON Pointer: its first name is the question.
-        const [, key, ...rest] = path.split('/').map(k => k.replaceAll('~1', '/').replaceAll('~0', '~'));
-        const box = isObject ? fields.find(f => f.dataset.key === key) : fields[0];
-        if (box) mark(box, message);
-        return ['\n', ...(box && isObject ? [title(box), ...rest.map(k => ' /' + k)] : [path || '/']), ': ' + message];
+        const [, key, ...rest] = path.split('/');
+        const box = isObject ? fields.find(f => f.dataset.key === key?.replaceAll('~1', '/').replaceAll('~0', '~')) : fields[0];
+        const inside = isObject ? rest.map(k => '/' + k).join('') : path;
+        if (box) mark(box, (inside && inside + ': ') + message);
+        return !box;
       });
+      const [first, ...more] = fields.filter(f => f.classList.contains('missing'));
       msg.className = 'msg bad';
-      msg.replaceChildren(intro + (missing.length ? ': ' : ':'), ...(missing.length ? [title(missing[0])] : []),
-        missing.length > 1 ? ` (and ${missing.length - 1} more)` : '', ...lines, outro);
-      const first = fields.find(f => f.classList.contains('missing'));
+      msg.replaceChildren(intro + ':', ...(first ? [' ', said('span', { textContent: first.querySelector('.name').firstChild?.data })] : []),
+        more.length ? ` (and ${more.length} more)` : '', ...others.map(e => `\n${e.path || '/'}: ${e.message}`), outro);
       first?.scrollIntoView();
       first?.querySelector('input, select, textarea').focus({ preventScroll: true });
     };
