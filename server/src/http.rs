@@ -41,7 +41,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/proof", get(proof))
-        .route("/favicon.ico", get(no_favicon))
+        .route("/favicon.ico", get(favicon))
         .route(
             "/forms",
             get(list)
@@ -104,10 +104,12 @@ async fn dashboard() -> Response {
         .into_response()
 }
 
-/// A browser asks for it by itself, without a key, for a page that names no
-/// icon: a `401` in the log would look like somebody turned away.
-async fn no_favicon() -> StatusCode {
-    StatusCode::NO_CONTENT
+/// Browsers also request this icon for pages that declare none of their own.
+async fn favicon() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        include_bytes!("../../docs/brand/serfa-le-retour-carre.png").as_slice(),
+    )
 }
 
 #[derive(Deserialize)]
@@ -1154,7 +1156,7 @@ async fn restore(State(app): State<App>, body: axum::body::Body) -> Response {
 /// since before forgets its key at any `401`.
 /// `GET /proof` opens without anything too: a client calls it before it sends the token.
 /// So does a page link made before contract v7: it only redirects.
-/// So does `/favicon.ico`, which is empty.
+/// So does `/favicon.ico`, which is embedded in the binary.
 pub async fn authorized(State(token): State<Arc<str>>, mut req: Request, next: Next) -> Response {
     let (method, path) = (req.method(), req.uri().path());
     if method == Method::GET && (path == "/" || path == "/proof")
