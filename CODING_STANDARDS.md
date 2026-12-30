@@ -38,7 +38,7 @@ checks. Use this document for decisions that require reviewer judgment.
   to violate that behavior and name the mutation in the pull request.
   Bound waits on streams, channels, threads, and requests. A mutation
   that removes the expected event should cause a test failure instead of
-  hanging (#127). For a negative assertion such as “no event” or “no
+  hanging. For a negative assertion such as “no event” or “no
   duplicate,” wait for a bounded interval and set up a case where an
   incorrect event could occur. A test with no pending answer proves
   nothing about whether an event arrives. Arrange the test so a safe
@@ -57,8 +57,9 @@ checks. Use this document for decisions that require reviewer judgment.
 - **Initialize handler extensions on every path.** When middleware sets
   an Axum extension for a handler, test every branch that reaches the
   handler. A missing extension can make Axum return a plain-text 500
-  instead of the format in [the error contract](docs/errors.md). See
-  #90 and `POST /forms//answers`.
+  instead of the format in [the error contract](docs/errors.md).
+  `POST /forms//answers` once did: the middleware does not take an empty ID
+  for a form page, so it set nothing, and the router still called the handler.
 - **Bound every output that grows with untrusted input.** This covers a
   refusal, an error list, a log line, and a response. Name the bound with
   a constant, as `MAX_FIELDS` in `server/src/http.rs` and `MAX_ERRORS` in
@@ -91,12 +92,13 @@ checks. Use this document for decisions that require reviewer judgment.
   `token.rs`, `log.rs`, or `main.rs`). Reason about these cases in the
   pull request. Run one locally only when the task explicitly allows it
   and you have verified that the test can reach only a disposable port,
-  as with `localhost` pinning in #133. Use a temporary `--data` directory
-  for other local mutations. On pull requests touching `core/src` or
-  `server/src`, the optional `in-diff` job mutates changed lines. Review
-  any surviving mutation by adding a test or explaining why the mutation
-  is equivalent. Pull requests that add only tests, including
-  `#[cfg(test)]` modules, wait for the next `scope: workspace` run.
+  as in `localhost_stays_on_the_address_that_proved_itself`: Serfa and the
+  program that must not get the token both listen on a port the test opened.
+  Use a temporary `--data` directory for other local mutations. On pull
+  requests touching `core/src` or `server/src`, the optional `in-diff` job
+  mutates changed lines. Review any surviving mutation by adding a test or
+  explaining why the mutation is equivalent. Pull requests that add only
+  tests, including `#[cfg(test)]` modules, wait for the next `scope: workspace` run.
   A mutation under `cfg(target_os = "macos")` always survives on Ubuntu.
   Note it in the pull request with the test that catches it on macOS.
 - **Keep shared contract tests easy to integrate.** Server changes
