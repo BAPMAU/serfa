@@ -183,9 +183,18 @@ gives, pass its program and the `skills/serfa` folder installed with it, with
    sections from a clone at the tag on a clean Mac. Put the public
    `url` and `sha256` from step 3 in the local tap formula. Use the
    published checksum since a different Git or gzip version can
-   produce different bytes that Homebrew would reject. After the
-   pull request is merged, run the following public installation
-   check on a clean Mac with port `7777` free. If Homebrew asks you
+   produce different bytes that Homebrew would reject.
+
+   After the pull request is merged, for each release, run the
+   [public installation workflow](../.github/workflows/public-install.yml)
+   with `gh workflow run public-install.yml -f tag="$tag"`. On a clean macOS
+   runner, it runs the block below, then creates a form and answers it on its
+   page with `curl`.
+
+   A runner does not show the permissions macOS asks for, the browser, or a
+   person opening the link of a page. When a release changes the service or the
+   pages, check these by hand: run the block on a clean Mac with port `7777`
+   free, then open a form from its link and answer it. If Homebrew asks you
    to trust the public formula, run
    `brew trust --formula bapmau/serfa/serfa` after `brew tap`.
 
