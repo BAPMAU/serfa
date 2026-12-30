@@ -31,7 +31,7 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSyn
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
@@ -79,17 +79,46 @@ async function compile(commit, kept) {
   const partial = `${kept}.${process.pid}`;
   cpSync(join(source, 'skills/serfa'), join(partial, 'skill'), { recursive: true });
   copyFileSync(join(tmp, 'target/release/serfa'), join(partial, 'serfa'));
-  renameSync(partial, kept);
+  // Two trials may take over an abandoned lock at the same instant, and both build.
+  if (existsSync(kept)) rmSync(partial, { recursive: true });
+  else renameSync(partial, kept);
   rmSync(tmp, { recursive: true });
 }
 
-const compiling = {}; // two refs can name one commit
+// The lock holds the pid of its trial. A trial that died leaves its lock behind.
+function abandoned(lock) {
+  let pid;
+  try { pid = Number(readFileSync(lock, 'utf8')); } catch { return false; } // released just now
+  try { process.kill(pid, 0); } catch (error) { return error.code === 'ESRCH'; }
+  return false;
+}
+
+// Trials side by side, or two refs that name one commit, share one build.
 async function build(ref) {
   const commit = git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}');
   const kept = join(ROOT, 'target/upgrade', commit);
-  if (!existsSync(kept)) {
-    console.error(`building ${ref} (${commit.slice(0, 7)})`);
-    await (compiling[commit] ??= compile(commit, kept));
+  const lock = `${kept}.lock`;
+  mkdirSync(dirname(kept), { recursive: true });
+  for (let waiting = false; !existsSync(kept);) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (abandoned(lock)) rmSync(lock, { force: true });
+      else {
+        if (!waiting) console.error(`waiting for the build of ${ref} (${commit.slice(0, 7)}), locked by ${lock}`);
+        waiting = true;
+        await sleep(500);
+      }
+      continue;
+    }
+    try {
+      if (existsSync(kept)) break; // built just before the lock was free
+      console.error(`building ${ref} (${commit.slice(0, 7)})`);
+      await compile(commit, kept);
+    } finally {
+      rmSync(lock, { force: true });
+    }
   }
   return { name: `${ref} (${commit.slice(0, 7)})`, binary: join(kept, 'serfa'), skill: join(kept, 'skill') };
 }
