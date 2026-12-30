@@ -7,7 +7,7 @@
 <link rel="icon" href="/favicon.ico">
 <!-- Generic serfa answer page: builds a form from its schema. It works unchanged, whatever the language of the form. -->
 <style>
-  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #1e8449; --wait: #b7791f; --wait-bg: #fdf3e1; }
+  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #0a66d8; --bad: #c0392b; --ok: #197741; --wait: #8f5c12; --wait-bg: #fdf3e1; }
   * { box-sizing: border-box; }
   body { font: 15px/1.5 -apple-system, system-ui, sans-serif; color: var(--fg); max-width: 680px; margin: 40px auto; padding: 0 20px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
@@ -15,8 +15,8 @@
   .desc { margin: 8px 0 24px; white-space: pre-wrap; }
   .field { margin: 0 0 20px; scroll-margin-top: 20px; }
   .field.missing { border-left: 3px solid var(--bad); padding-left: 12px; }
-  .field .missing-note { color: var(--bad); font-weight: 600; margin: 0 0 6px; }
-  label.name { display: block; font-weight: 600; margin-bottom: 4px; }
+  .field .missing-note { color: var(--bad); font-weight: 600; margin: 0 0 6px; white-space: pre-wrap; }
+  .name { display: block; font-weight: 600; margin-bottom: 4px; }
   .req { color: var(--bad); }
   .help { color: var(--muted); font-size: 13px; margin: 2px 0 6px; white-space: pre-wrap; }
   input[type=text], input[type=number], select, textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
@@ -49,6 +49,9 @@ const el = (tag, props = {}, ...kids) => {
   n.append(...kids.filter(k => k != null));
   return n;
 };
+// What the form says is in a language that nothing declares: `lang=""` keeps a screen reader from
+// reading it with an English voice. The interface around it stays in English.
+const said = (tag, props, ...kids) => el(tag, { lang: '', ...props }, ...kids);
 // This template is uploaded alone: keep the copy control self-contained.
 function authorization(action, questionId, payload) {
   const section = document.createElement('section');
@@ -106,12 +109,12 @@ async function showForm(id, confirmation) {
         return box;
       })
     : [rawField('Answer (JSON)', s.description, readers, '')];
-  const comment = el('textarea', { className: 'comment', placeholder: 'Optional' });
+  const comment = el('textarea', { id: 'comment', className: 'comment', placeholder: 'Optional' });
   const msg = el('div', { role: 'status' });
   const send = el('button', { type: 'submit', textContent: 'Send' });
   const form = el('form', {},
     ...fields,
-    el('div', { className: 'field' }, el('label', { className: 'name', textContent: 'Comment' }), comment),
+    el('div', { className: 'field' }, el('label', { className: 'name', htmlFor: 'comment', textContent: 'Comment' }), comment),
     send, msg);
 
   let revision = 0;
@@ -128,16 +131,27 @@ async function showForm(id, confirmation) {
     catch (err) { msg.className = 'msg bad'; msg.textContent = err.message; return; }
     const body = { comment: comment.value.trim() };
     const missing = isObject ? fields.filter(f => required.has(f.dataset.key) && !Object.hasOwn(answer ?? {}, f.dataset.key)) : [];
-    const showMissing = (intro, outro = '') => {
-      missing.forEach(mark);
-      const rest = missing.length - 1;
+    // Marks the questions to answer or to correct, each with its reason, and goes to the first one: the message below only
+    // names it. `refused`: the errors of the answer; one that belongs to no question is in the message.
+    const showFaulty = (intro, refused = [], outro = '') => {
+      fields.forEach(unmark);
+      missing.forEach(f => mark(f, 'Your answer to this question is missing.'));
+      const others = refused.filter(({ path, message }) => {
+        // The path is a JSON Pointer: its first name is the question.
+        const [, key, ...rest] = path.split('/');
+        const box = isObject ? fields.find(f => f.dataset.key === key?.replaceAll('~1', '/').replaceAll('~0', '~')) : fields[0];
+        const inside = isObject ? rest.map(k => '/' + k).join('') : path;
+        if (box) mark(box, (inside && inside + ': ') + message);
+        return !box;
+      });
+      const [first, ...more] = fields.filter(f => f.classList.contains('missing'));
       msg.className = 'msg bad';
-      msg.textContent = `${intro}: ${s.properties[missing[0].dataset.key].title || missing[0].dataset.key}`
-        + (rest ? ` (and ${rest} more)` : '') + outro;
-      missing[0].scrollIntoView();
-      missing[0].querySelector('input, select, textarea').focus({ preventScroll: true });
+      msg.replaceChildren(intro + ':', ...(first ? [' ', said('span', { textContent: first.querySelector('.name').firstChild?.data })] : []),
+        more.length ? ` (and ${more.length} more)` : '', ...others.map(e => `\n${e.path || '/'}: ${e.message}`), outro);
+      first?.scrollIntoView();
+      first?.querySelector('input, select, textarea').focus({ preventScroll: true });
     };
-    if (answer === undefined && !body.comment && missing.length) return showMissing('Nothing to send. Answer this first');
+    if (answer === undefined && !body.comment && missing.length) return showFaulty('Nothing to send. Answer this first');
     const submittedRevision = revision;
     if (answer !== undefined) body.answer = answer;
     confirmation?.remove();
@@ -163,25 +177,24 @@ async function showForm(id, confirmation) {
       return;
     }
     const alone = q.closure ? '\nThis form is archived: nobody is notified.' : '';
-    // serfa keeps an answer without a required question, and flags it: the form stays filled in, to complete and send again.
+    // serfa keeps an answer that does not match the schema, and flags it: the form stays filled in, to correct and send again.
     // A comment alone is valid: the person says why they do not answer.
-    if (!out.valid && missing.length) {
+    if (!out.valid) {
       send.disabled = false;
       q.answers.push(out);
       showHistory();
       const names = missing.map(f => `"${f.dataset.key}" is a required property`);
-      return showMissing('Answer saved, but incomplete. Complete it, then send it again',
-        out.errors.filter(e => !names.includes(e.message)).map(e => `\n${e.path || '/'}: ${e.message}`).join('') + alone);
+      return showFaulty(missing.length ? 'Answer saved, but incomplete. Complete it, then send it again'
+        : 'Answer saved, but it does not match the schema. Correct it, then send it again',
+        out.errors.filter(e => e.path || !names.includes(e.message)), alone);
     }
     // An answer to a closed form is kept, but nobody waits for it (contract v5).
-    msg.className = !out.valid ? 'msg bad' : q.closure ? 'msg wait' : 'msg ok';
-    msg.textContent = (out.valid ? 'Answer saved.' : 'Answer saved, but it does not match the schema:\n'
-        + out.errors.map(e => `${e.path || '/'}: ${e.message}`).join('\n'))
-      + alone;
-    if (out.valid === true && !q.closure && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
+    msg.className = q.closure ? 'msg wait' : 'msg ok';
+    msg.textContent = 'Answer saved.' + alone;
+    if (!q.closure && action && revision === submittedRevision) msg.append(authorization(action, q.id, body));
     form.replaceWith(msg);
     // Done: back to the dashboard, which confirms the answer, if this browser can read it. An action keeps its text to copy.
-    if (out.valid && !q.closure && !action && localStorage.getItem('serfa_dashboard_key')) return location.assign('/#answered=' + encodeURIComponent(q.id));
+    if (!q.closure && !action && localStorage.getItem('serfa_dashboard_key')) return location.assign('/#answered=' + encodeURIComponent(q.id));
     const retry = el('button', { type: 'button', textContent: 'Refresh the history' });
     async function refreshHistory() {
       retry.disabled = true;
@@ -198,15 +211,15 @@ async function showForm(id, confirmation) {
     el('h2', { textContent: `Answers (${q.answers.length})` }),
     ...q.answers.slice().reverse().map(a => el('div', { className: 'answer' },
       el('div', { className: 'muted', textContent: fmt(a.created_at) + (a.valid === false ? ' · invalid' : '') }),
-      a.answer !== undefined ? el('pre', { textContent: JSON.stringify(a.answer, null, 2) }) : null,
-      a.comment ? el('div', { textContent: a.comment }) : null)));
+      a.answer !== undefined ? said('pre', { textContent: JSON.stringify(a.answer, null, 2) }) : null,
+      a.comment ? said('div', { textContent: a.comment }) : null)));
   showHistory();
   app.replaceChildren(
-    el('h1', { textContent: s.title || q.id }),
+    said('h1', { textContent: s.title || q.id }),
     el('div', { className: 'muted', textContent: `${q.id} · created ${fmt(q.created_at)}` }),
-    s.description ? el('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
+    s.description ? said('p', { className: 'desc', textContent: s.description }) : el('div', { className: 'desc' }),
     ...(q.closure ? [closedBanner(q.closure)] : []),
-    ...(action ? [el('p', { textContent: 'Action to authorize in the chat: ' + action })] : []),
+    ...(action ? [el('p', {}, 'Action to authorize in the chat: ', said('span', { textContent: action }))] : []),
     ...(confirmation ? [confirmation] : []), form, el('hr'), history);
 }
 
@@ -216,22 +229,29 @@ function closedBanner(c) {
   const by = c.reason === 'superseded' && c.superseded_by;
   return el('div', { className: 'closed', role: 'alert' },
     el('span', { className: 'state' }, ...(by ? ['Archived, replaced by ', el('b', { textContent: by })] : ['Archived'])),
-    c.comment ? el('blockquote', { textContent: c.comment }) : null,
+    c.comment ? said('blockquote', { textContent: c.comment }) : null,
     by ? el('p', {}, el('a', { href: `/forms/${encodeURIComponent(by)}/page`, textContent: `Open ${by}` })) : null,
     el('p', { className: 'muted', textContent: 'An answer sent now is kept, but nobody is notified.' }));
 }
 
-// A required question left empty says so next to its name, until the person touches it.
-function mark(box, i) {
-  unmark(box);
+// A question left empty or refused says why next to its name, until the person touches it.
+function mark(box, why) {
+  const noted = box.querySelector('.missing-note');
+  if (noted) return noted.append('\n' + why);
   box.classList.add('missing');
-  const note = el('p', { className: 'missing-note', id: 'missing-' + i, textContent: 'Your answer to this question is missing.' });
-  box.querySelector('.name').after(note);
-  box.querySelector('input, select, textarea').setAttribute('aria-describedby', note.id);
+  const name = box.querySelector('.name');
+  const control = box.querySelector('[role=radiogroup], input, select, textarea');
+  name.after(el('p', { className: 'missing-note', id: name.id + '-note', textContent: why }));
+  control.setAttribute('aria-describedby', name.id + '-note');
+  control.setAttribute('aria-invalid', 'true');
 }
 function unmark(box) {
-  box?.classList.remove('missing');
-  box?.querySelector('.missing-note')?.remove();
+  if (!box?.classList.contains('missing')) return;
+  box.classList.remove('missing');
+  box.querySelector('.missing-note').remove();
+  const control = box.querySelector('[aria-invalid]');
+  control.removeAttribute('aria-describedby');
+  control.removeAttribute('aria-invalid');
 }
 
 // Each reader returns the question's value, or undefined when left empty.
@@ -245,15 +265,22 @@ function collect(readers) {
   return any ? out : undefined;
 }
 
+// The name of a question labels its control. A choice is a group of controls: its name is not a label, the group refers to it.
+function head(id, name, help, isRequired, tag = 'label') {
+  return [
+    said(tag, { className: 'name', id: id + '-name', ...(tag === 'label' && { htmlFor: id }), textContent: name },
+      isRequired ? el('span', { className: 'req', textContent: ' *' }) : null),
+    help ? said('div', { className: 'help', textContent: help }) : null];
+}
+
 function field(name, p, isRequired, readers) {
-  const head = [
-    el('label', { className: 'name', textContent: p.title || name }, isRequired ? el('span', { className: 'req', textContent: ' *' }) : null),
-    p.description ? el('div', { className: 'help', textContent: p.description }) : null];
+  const id = 'question-' + readers.length;
   let input, read;
   if (p.enum) {
     const group = 'f_' + name;
-    input = el('div', { className: 'choices' }, ...p.enum.map(v => el('label', {},
+    input = said('div', { className: 'choices', role: 'radiogroup' }, ...p.enum.map(v => el('label', {},
       el('input', { type: 'radio', name: group, value: JSON.stringify(v), checked: p.default === v }), ' ' + v)));
+    input.setAttribute('aria-labelledby', id + '-name');
     read = () => { const c = input.querySelector('input:checked'); return c ? JSON.parse(c.value) : undefined; };
   } else if (p.type === 'boolean') {
     input = el('select', {}, el('option', { value: '', textContent: '—' }),
@@ -271,20 +298,20 @@ function field(name, p, isRequired, readers) {
     return rawField(p.title || name, p.description, readers, name, isRequired);
   }
   readers.push(() => [name, read()]);
-  return el('div', { className: 'field' }, ...head, input);
+  input.id = id;
+  return el('div', { className: 'field' }, ...head(id, p.title || name, p.description, isRequired, p.enum ? 'div' : 'label'), input);
 }
 
 // Fallback for arrays, nested objects or non-object schemas: the user types JSON.
 function rawField(label, help, readers, name, isRequired) {
-  const input = el('textarea', { placeholder: 'JSON' });
+  const id = 'question-' + readers.length;
+  const input = el('textarea', { id, placeholder: 'JSON' });
   const read = () => {
     if (input.value.trim() === '') return undefined;
     try { return JSON.parse(input.value); } catch { throw new Error(`“${label}” is not valid JSON.`); }
   };
   readers.push(name ? () => [name, read()] : read);
-  return el('div', { className: 'field' },
-    el('label', { className: 'name', textContent: label }, isRequired ? el('span', { className: 'req', textContent: ' *' }) : null),
-    help ? el('div', { className: 'help', textContent: help }) : null, input);
+  return el('div', { className: 'field' }, ...head(id, label, help, isRequired), input);
 }
 </script>
 </body>

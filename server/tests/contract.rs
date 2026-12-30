@@ -2851,13 +2851,13 @@ async fn restore_checks_rows_at_their_bounds() {
         std::fs::read(&path).unwrap()
     };
     // r references to a definition of m empty subschemas cost
-    // (r + 1)(m + 2) + 1: 271 × 369 + 1 = 100 000, the bound. A schema
-    // with {"type": 12} never compiles.
+    // r(m + 2) + 1: 271 × 369 + 1 = 100 000, the bound. A schema with
+    // {"type": 12} never compiles.
     let costed = |past: bool| {
         let mut schema = json!({
             "type": 12,
             "$defs": {"d": {"allOf": vec![json!({}); 367]}},
-            "anyOf": vec![json!({"$ref": "#/$defs/d"}); 270],
+            "anyOf": vec![json!({"$ref": "#/$defs/d"}); 271],
         });
         if past {
             schema["not"] = json!({});
@@ -2978,6 +2978,70 @@ async fn a_form_with_an_unused_reference_to_nothing_restores_and_judges() {
         let body: Value = res.json().await.unwrap();
         assert_eq!(body["valid"], valid, "{body}");
         assert!(!body.to_string().contains("not checked"), "{body}");
+    }
+}
+
+/// Two subschemas with the same `$id`: refused with the path of the second.
+/// A base that holds one all the same restores, or is refused, and its form
+/// takes its answers: never an internal error.
+#[tokio::test]
+async fn an_id_given_twice_is_refused_with_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = start(&dir.path().join("serfa.db")).await;
+    let twice = |reference: &str| {
+        json!({
+            "$ref": reference,
+            "$defs": {
+                "a": {"$id": "x", "$defs": {"n": {"$anchor": "n", "type": "string"}}},
+                "b": {"$id": "x", "type": "integer"}
+            }
+        })
+    };
+    let post = |path: &str, body: Vec<u8>| {
+        let request = srv.http.post(format!("{}{path}", srv.url)).body(body);
+        async move {
+            let res = request.send().await.unwrap();
+            let status = res.status().as_u16();
+            (status, res.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    for reference in ["#/$defs/b", "x#n"] {
+        let form = json!({"id": "twice", "schema": twice(reference)});
+        let (status, body) = post("/forms", form.to_string().into()).await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["error"]["code"], "schema_invalid", "{body}");
+        let details = &body["error"]["details"];
+        assert_eq!(details.as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(details[0]["path"], "/schema/$defs/b", "{body}");
+        let message = details[0]["message"].as_str().unwrap();
+        assert!(message.contains("same $id"), "{body}");
+    }
+
+    create(&srv, "q").await;
+    let dump = format!("{}/admin/dump", srv.url);
+    let base = srv.http.get(dump).send().await.unwrap();
+    let base = base.bytes().await.unwrap();
+    let copy = |reference: &str| {
+        let path = dir.path().join("copy.db");
+        std::fs::write(&path, &base).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE questions SET schema = ?1",
+                [twice(reference).to_string()],
+            )
+            .unwrap();
+        std::fs::read(&path).unwrap()
+    };
+    let (status, body) = post("/admin/restore", copy("x#n")).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("does not compile"), "{body}");
+    let (status, body) = post("/admin/restore", copy("#/$defs/b")).await;
+    assert_eq!(status, 200, "{body}");
+    for (answer, valid) in [(r#"{"answer": 1}"#, true), (r#"{"answer": "a"}"#, false)] {
+        let (status, body) = post("/forms/q/answers", answer.into()).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(body["valid"], valid, "{body}");
     }
 }
 
@@ -5132,8 +5196,16 @@ async fn the_page_link_of_a_closed_question_says_so() {
         !html.contains("http-equiv"),
         "a closed question does not move on by itself: {html}"
     );
-    assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
     assert!(html.contains(r#"<html lang="en">"#), "{html}");
+    // What the form says is in a language that nothing declares.
+    assert!(
+        html.contains(r#"<h1 lang="">Rétention &lt;b&gt;"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<blockquote lang="">&lt;script&gt;"#),
+        "{html}"
+    );
     assert!(html.contains("Archived, replaced by <b>new</b>"), "{html}");
     let to_new = format!(
         r#"href="/forms/new/page?key={}">Open new</a>"#,

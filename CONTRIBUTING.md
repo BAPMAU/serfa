@@ -193,7 +193,8 @@ CLI command prints.
 
 ## Upgrade jsonschema
 
-Serfa recompiles a form's schema when it receives an answer.
+Serfa compiles a form's schema again when it receives an answer, unless it
+still has the validator in memory.
 Changing the `jsonschema` version can affect how future answers to existing
 forms are judged. Stored verdicts stay the same. Run the
 [verdict comparison tool](tools/verdicts) for every upgrade of
