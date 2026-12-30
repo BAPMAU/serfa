@@ -2860,7 +2860,7 @@ async fn restore_checks_rows_at_their_bounds() {
             "anyOf": vec![json!({"$ref": "#/$defs/d"}); 270],
         });
         if past {
-            schema["x-one-more"] = json!({});
+            schema["not"] = json!({});
         }
         format!("UPDATE questions SET schema = '{schema}'")
     };
@@ -3186,6 +3186,13 @@ async fn schema_validation() {
         )
         .await
     );
+
+    // A field may have the name of a keyword (contract v10).
+    let named = json!({"type": "object", "properties": {"$ref": {"type": "string"}}});
+    let (status, body) = ask("named-ref", named).await;
+    assert_eq!(status, 201, "{body}");
+    assert!(verdict("named-ref", json!({"$ref": "A-12"})).await);
+    assert!(!verdict("named-ref", json!({"$ref": 12})).await);
 
     // Many typos: refused at once, a hundred listed at most.
     let typos: serde_json::Map<String, Value> = (0..50_000)

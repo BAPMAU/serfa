@@ -10,6 +10,7 @@ use std::ops::Bound;
 use std::sync::LazyLock;
 
 use jsonschema::error::{ValidationError, ValidationErrorKind};
+use referencing::{Draft, Registry, Resolver, SPECIFICATIONS};
 use serde_json::Value;
 use serfa_core::{Json, SchemaError, SchemaValidator};
 
@@ -82,34 +83,23 @@ fn too_costly() -> String {
 
 /// How many subschemas checking one value may go through, each reference
 /// inlined: `allOf: [{$ref: x}, {$ref: x}]` counts `x` twice, and a chain
-/// of them doubles at each link. Every reference keyword is followed
-/// (`$ref`, `$dynamicRef`, `$recursiveRef`), to every target the schema
-/// names: a JSON Pointer, an `$anchor` or `$dynamicAnchor`, an `$id`. A
-/// cycle counts once: its recursion follows the value, bounded by the
-/// depth rule. A reference this cannot resolve, or a walk deeper than
-/// [`MAX_COST_DEPTH`], counts as too costly: the bound must not have a way
+/// of them doubles at each link. A cycle counts once: its recursion follows
+/// the value, bounded by the depth rule. A walk deeper than
+/// [`MAX_COST_DEPTH`] counts as too costly: the bound must not have a way
 /// around it. Only the meta-schemas embedded in the binary are trusted, at
-/// a fixed cost. The values of `const`, `enum`, `default` and `examples`
-/// are data, not schemas.
+/// a fixed cost.
 ///
-/// `Err` names the first reference it cannot resolve: the schema reaches
-/// outside itself, which the crate refuses too, but only once its
-/// compilation, unbounded, is over.
+/// The crate resolves the references, and says which keywords the draft has:
+/// what counts is what it compiles. The keys under `properties`, `$defs` and
+/// the like ([`NAMED`]) are names, never keywords. The values of `const`,
+/// `enum`, `default` and `examples`, and of a keyword the draft does not
+/// have, are data, not schemas.
+///
+/// `Err` says why the references do not resolve: the schema reaches outside
+/// itself, which the crate refuses too, but only once its compilation,
+/// unbounded, is over.
 pub(crate) fn cost(root: &Value) -> Result<u64, String> {
-    let mut names = HashMap::new();
-    collect_names(root, &mut String::new(), &mut names);
-    let mut seen = Refs {
-        root,
-        names,
-        done: HashMap::new(),
-        open: HashSet::new(),
-        unresolved: None,
-    };
-    let total = walk(root, &mut seen, 0);
-    match seen.unresolved {
-        Some(reference) => Err(reference),
-        None => Ok(total),
-    }
+    with_refs(root, |_, cost| cost)
 }
 
 /// How deep `cost` follows subschemas and references before it gives up.
@@ -119,113 +109,241 @@ const MAX_COST_DEPTH: usize = 512;
 /// embedded, and checking against one is bounded.
 const META_SCHEMA_COST: u64 = 1_000;
 
-struct Refs<'a> {
-    root: &'a Value,
-    /// `$anchor`, `$dynamicAnchor` and `$id` values, to their JSON Pointer.
-    names: HashMap<String, String>,
-    done: HashMap<String, u64>,
-    open: HashSet<String>,
+/// The keywords whose value maps names to schemas, or to lists of names.
+const NAMED: [&str; 7] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependentRequired",
+    "dependencies",
+];
+
+/// The URI of a schema without an `$id`, as the crate has it.
+const DEFAULT_BASE: &str = "json-schema:///";
+
+/// Gives `read` the references of `root`, resolved, and the cost of `root`.
+fn with_refs<T>(root: &Value, read: impl FnOnce(&Refs, u64) -> T) -> Result<T, String> {
+    let draft = Draft::default().detect(root);
+    let resource = draft.create_resource_ref(root);
+    let why = |e| match e {
+        referencing::Error::Unretrievable { uri, .. } => outside(&uri),
+        e => e.to_string(),
+    };
+    let base = referencing::uri::from_str(resource.id().unwrap_or(DEFAULT_BASE)).map_err(why)?;
+    let registry = Registry::new()
+        .draft(draft)
+        .add(base.as_str(), resource)
+        .and_then(|schemas| schemas.prepare())
+        .map_err(why)?;
+    let root = Place {
+        node: root,
+        draft,
+        resolver: registry.resolver(base),
+    };
+    let mut refs = Refs {
+        dynamic: HashMap::new(),
+        targets: HashMap::new(),
+        done: HashMap::new(),
+        named: HashMap::new(),
+        open: HashSet::new(),
+        unresolved: None,
+    };
+    refs.declare(&root);
+    let cost = refs.walk(&root, false, 0);
+    match refs.unresolved {
+        Some(reference) => Err(outside(&reference)),
+        None => Ok(read(&refs, cost)),
+    }
+}
+
+/// A node of a schema, and what its references resolve against.
+#[derive(Clone)]
+struct Place<'r> {
+    node: &'r Value,
+    draft: Draft,
+    resolver: Resolver<'r>,
+}
+
+impl<'r> Place<'r> {
+    /// A schema under this one: its `$schema` and its `$id` take effect.
+    fn schema(&self, node: &'r Value) -> Self {
+        let draft = self.draft.detect(node);
+        let below = self
+            .resolver
+            .in_subresource(draft.create_resource_ref(node));
+        Self {
+            node,
+            draft,
+            // An `$id` that is no URI: the registry refused it already.
+            resolver: below.unwrap_or_else(|_| self.resolver.clone()),
+        }
+    }
+
+    /// What a keyword of [`NAMED`] holds: no schema itself.
+    fn names(&self, node: &'r Value) -> Self {
+        Self {
+            node,
+            draft: self.draft,
+            resolver: self.resolver.clone(),
+        }
+    }
+}
+
+/// Where a reference leads.
+#[derive(Clone, Copy)]
+enum Target<'r> {
+    Schema(&'r Value),
+    /// Any schema with this `$dynamicAnchor`: which one depends on the way
+    /// taken to the reference.
+    Dynamic(&'r str),
+    /// A meta-schema of JSON Schema, which the crate embeds.
+    Bundled,
+}
+
+struct Refs<'r> {
+    /// The schemas with a `$dynamicAnchor`, by its name; those with a
+    /// `$recursiveAnchor`, by [`RECURSIVE`].
+    dynamic: HashMap<&'r str, Vec<Place<'r>>>,
+    /// Where each reference met leads, by the address of its value. One that
+    /// is not there belongs to another draft: it does nothing.
+    targets: HashMap<*const Value, Target<'r>>,
+    /// The cost of each target, by its address.
+    done: HashMap<*const Value, u64>,
+    /// The cost of each [`Target::Dynamic`].
+    named: HashMap<&'r str, u64>,
+    open: HashSet<*const Value>,
     /// The first reference that names nothing in the schema.
     unresolved: Option<String>,
 }
 
-fn collect_names(node: &Value, at: &mut String, names: &mut HashMap<String, String>) {
-    match node {
-        Value::Object(members) => {
-            for key in ["$anchor", "$dynamicAnchor", "$id"] {
-                if let Some(name) = members.get(key).and_then(Value::as_str) {
-                    let name = if key == "$id" {
-                        name.trim_end_matches('#')
-                    } else {
-                        name
-                    };
-                    names.insert(name.to_owned(), at.clone());
-                }
-            }
-            for (key, value) in members {
-                let len = at.len();
-                at.push('/');
-                at.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                collect_names(value, at, names);
-                at.truncate(len);
-            }
+/// Stands for `$recursiveAnchor`, which has no name.
+const RECURSIVE: &str = "";
+
+/// The name a `$dynamicRef` or a `$recursiveRef` to `node` looks for on its
+/// way, if it does.
+fn dynamic_name<'r>(keyword: &str, node: &'r Value) -> Option<&'r str> {
+    match keyword {
+        "$dynamicRef" => node.get("$dynamicAnchor").and_then(Value::as_str),
+        "$recursiveRef" => {
+            (node.get("$recursiveAnchor") == Some(&Value::Bool(true))).then_some(RECURSIVE)
         }
-        Value::Array(items) => {
-            for (n, item) in items.iter().enumerate() {
-                let len = at.len();
-                at.push_str(&format!("/{n}"));
-                collect_names(item, at, names);
-                at.truncate(len);
-            }
-        }
-        _ => {}
+        _ => None,
     }
 }
 
-fn walk(node: &Value, seen: &mut Refs, depth: usize) -> u64 {
-    if depth > MAX_COST_DEPTH {
-        return u64::MAX;
+impl<'r> Refs<'r> {
+    /// Finds the dynamic anchors of `at` and of the schemas under it.
+    fn declare(&mut self, at: &Place<'r>) {
+        for keyword in ["$dynamicRef", "$recursiveRef"] {
+            if let Some(name) = dynamic_name(keyword, at.node) {
+                self.dynamic.entry(name).or_default().push(at.clone());
+            }
+        }
+        for child in at.draft.subresources_of(at.node) {
+            self.declare(&at.schema(child));
+        }
     }
-    let deeper = depth.saturating_add(1);
-    match node {
-        Value::Object(members) => members.iter().fold(1u64, |total, (key, value)| {
-            let more = match key.as_str() {
-                "$ref" | "$dynamicRef" => {
-                    value.as_str().map_or(u64::MAX, |r| follow(r, seen, deeper))
-                }
-                "$recursiveRef" => follow("#", seen, deeper),
-                "const" | "enum" | "default" | "examples" => 1,
-                _ => walk(value, seen, deeper),
+
+    /// The cost of `at`, a schema, or the value of a keyword of [`NAMED`].
+    fn walk(&mut self, at: &Place<'r>, names: bool, depth: usize) -> u64 {
+        if depth > MAX_COST_DEPTH {
+            return u64::MAX;
+        }
+        let deeper = depth.saturating_add(1);
+        match at.node {
+            Value::Object(members) => members.iter().fold(1u64, |total, (key, value)| {
+                let more = match key.as_str() {
+                    _ if names => self.walk(&at.schema(value), false, deeper),
+                    "const" | "enum" | "default" | "examples" => 1,
+                    unknown if !at.draft.is_known_keyword(unknown) => 0,
+                    "$ref" | "$dynamicRef" | "$recursiveRef" => self.follow(key, value, at, deeper),
+                    named if NAMED.contains(&named) => self.walk(&at.names(value), true, deeper),
+                    _ => self.walk(&at.schema(value), false, deeper),
+                };
+                total.saturating_add(more)
+            }),
+            Value::Array(items) => items.iter().fold(0u64, |total, item| {
+                total.saturating_add(self.walk(&at.schema(item), false, deeper))
+            }),
+            _ => 0,
+        }
+    }
+
+    /// The cost of what a reference leads to: `says` is the value of its
+    /// `keyword`, in the schema `at`.
+    fn follow(&mut self, keyword: &str, says: &'r Value, at: &Place<'r>, depth: usize) -> u64 {
+        let reference = match keyword {
+            "$recursiveRef" => "#",
+            _ => match says.as_str() {
+                Some(reference) => reference,
+                None => return u64::MAX,
+            },
+        };
+        let Ok(found) = at.resolver.lookup(reference) else {
+            self.unresolved.get_or_insert_with(|| reference.to_owned());
+            return u64::MAX;
+        };
+        let (node, resolver, draft) = found.into_inner();
+        let met = self.done.contains_key(&address(node)) || self.open.contains(&address(node));
+        let name = dynamic_name(keyword, node).filter(|name| self.dynamic.contains_key(name));
+        let (target, cost) = if !met && is_bundled(node, reference, at) {
+            (Target::Bundled, META_SCHEMA_COST)
+        } else if let Some(name) = name {
+            (Target::Dynamic(name), self.enter_any(name, depth))
+        } else {
+            let place = Place {
+                node,
+                draft,
+                resolver,
             };
-            total.saturating_add(more)
-        }),
-        Value::Array(items) => items.iter().fold(0u64, |total, item| {
-            total.saturating_add(walk(item, seen, deeper))
-        }),
-        _ => 0,
+            (Target::Schema(node), self.enter(&place, depth))
+        };
+        self.targets.insert(address(says), target);
+        cost
     }
-}
 
-fn follow(reference: &str, seen: &mut Refs, depth: usize) -> u64 {
-    let root = seen.root;
-    let pointer = target(reference, seen);
-    let Some((pointer, target)) = pointer.and_then(|p| root.pointer(&p).map(|t| (p, t))) else {
-        if is_meta_schema(reference) {
-            return META_SCHEMA_COST;
+    fn enter(&mut self, target: &Place<'r>, depth: usize) -> u64 {
+        let at = address(target.node);
+        if let Some(cost) = self.done.get(&at) {
+            return *cost;
         }
-        seen.unresolved.get_or_insert_with(|| reference.to_owned());
-        return u64::MAX;
-    };
-    if let Some(cost) = seen.done.get(&pointer) {
-        return *cost;
+        if !self.open.insert(at) {
+            return 1;
+        }
+        let cost = self.walk(target, false, depth);
+        self.open.remove(&at);
+        self.done.insert(at, cost);
+        cost
     }
-    if !seen.open.insert(pointer.clone()) {
-        return 1;
+
+    /// The highest cost among the schemas that have the dynamic anchor `name`.
+    fn enter_any(&mut self, name: &'r str, depth: usize) -> u64 {
+        if let Some(cost) = self.named.get(name) {
+            return *cost;
+        }
+        // Met again on the way, it is a cycle, as in `enter`.
+        self.named.insert(name, 1);
+        let same = self.dynamic.get(name).cloned().unwrap_or_default();
+        let costs = same.iter().map(|place| self.enter(place, depth));
+        let cost = costs.max().unwrap_or(1);
+        self.named.insert(name, cost);
+        cost
     }
-    let cost = walk(target, seen, depth);
-    seen.open.remove(&pointer);
-    seen.done.insert(pointer, cost);
-    cost
 }
 
-/// The JSON Pointer a reference names in the schema, if it names one there.
-fn target(reference: &str, seen: &Refs) -> Option<String> {
-    let (base, fragment) = reference.split_once('#').unwrap_or((reference, ""));
-    let decoded = percent_encoding::percent_decode_str(fragment)
-        .decode_utf8()
-        .ok()?;
-    let start = if base.is_empty() {
-        String::new()
-    } else {
-        seen.names.get(base.trim_end_matches('#'))?.clone()
-    };
-    if decoded.is_empty() || decoded.starts_with('/') {
-        Some(format!("{start}{decoded}"))
-    } else {
-        // An anchor, looked up in the whole schema: anchors are few, and a
-        // false match only counts a subschema that exists.
-        seen.names.get(decoded.as_ref()).cloned()
-    }
+fn address(node: &Value) -> *const Value {
+    std::ptr::from_ref(node)
+}
+
+/// Whether `node`, to which `reference` leads from `at`, belongs to a
+/// meta-schema of JSON Schema that the crate embeds.
+fn is_bundled(node: &Value, reference: &str, at: &Place) -> bool {
+    SPECIFICATIONS
+        .resolver(at.resolver.base_uri().as_ref().clone())
+        .lookup(reference)
+        .is_ok_and(|embedded| std::ptr::eq(embedded.contents(), node))
 }
 
 /// The most memory the crate may take to list the errors of one value. It
@@ -249,24 +367,18 @@ const META_ERRORS: u64 = 8;
 /// that meets a value as an error. It takes no longer than its budget: each
 /// step spends some, even one that can give no error.
 fn listable(root: &Value, value: &Value) -> bool {
-    let mut names = HashMap::new();
-    collect_names(root, &mut String::new(), &mut names);
     let backtracks = backtracks(root);
-    let mut listing = Listing {
-        refs: Refs {
-            root,
-            names,
-            done: HashMap::new(),
-            open: HashSet::new(),
-            unresolved: None,
-        },
-        left: if backtracks {
-            MAX_LISTING / MAX_RUNS
-        } else {
-            MAX_LISTING
-        },
+    let left = if backtracks {
+        MAX_LISTING / MAX_RUNS
+    } else {
+        MAX_LISTING
     };
-    listing.visit(root, value, 0, backtracks, 0).is_some()
+    with_refs(root, |refs, _| {
+        Listing { refs, left }
+            .visit(root, value, 0, backtracks, 0)
+            .is_some()
+    })
+    .unwrap_or(false)
 }
 
 /// How many lists of errors the crate compares, each with its messages
@@ -366,7 +478,7 @@ fn copied(value: &Value) -> u64 {
 }
 
 struct Listing<'a> {
-    refs: Refs<'a>,
+    refs: &'a Refs<'a>,
     left: u64,
 }
 
@@ -425,10 +537,9 @@ impl<'a> Listing<'a> {
                     }
                 }
                 ("then" | "else", _) => self.visit(says, value, path, kept, deeper)?,
-                ("$ref" | "$dynamicRef", Value::String(reference)) => {
-                    self.follow(reference, value, path, kept, deeper)?;
+                ("$ref" | "$dynamicRef" | "$recursiveRef", _) => {
+                    self.follow(says, value, path, kept, deeper)?;
                 }
-                ("$recursiveRef", _) => self.follow("#", value, path, kept, deeper)?,
                 ("properties", Value::Object(named)) => {
                     for (name, one) in named {
                         self.spend(step(name))?;
@@ -507,19 +618,23 @@ impl<'a> Listing<'a> {
 
     fn follow(
         &mut self,
-        reference: &str,
+        says: &Value,
         value: &Value,
         path: u64,
         kept: bool,
         depth: usize,
     ) -> Option<()> {
-        let root = self.refs.root;
-        let pointer = target(reference, &self.refs);
-        self.spend(pointer.as_ref().map_or(0, |p| p.len() as u64))?;
-        match pointer.and_then(|p| root.pointer(&p)) {
-            Some(schema) => self.visit(schema, value, path, kept, depth),
-            // Only a meta-schema is left: `cost` refused any other.
-            None => self.spend(spread(value, path).saturating_mul(META_ERRORS)),
+        let refs = self.refs;
+        match refs.targets.get(&address(says)) {
+            Some(Target::Schema(schema)) => self.visit(schema, value, path, kept, depth),
+            Some(Target::Dynamic(name)) => refs
+                .dynamic
+                .get(name)
+                .into_iter()
+                .flatten()
+                .try_for_each(|place| self.visit(place.node, value, path, kept, depth)),
+            Some(Target::Bundled) => self.spend(spread(value, path).saturating_mul(META_ERRORS)),
+            None => Some(()),
         }
     }
 }
@@ -551,15 +666,6 @@ fn message(error: &ValidationError) -> String {
 /// bytes: enough to recognize it.
 const MAX_EXCERPT: usize = 100;
 
-/// A meta-schema of JSON Schema, which the crate embeds.
-fn is_meta_schema(reference: &str) -> bool {
-    let uri = reference
-        .strip_prefix("https://")
-        .or_else(|| reference.strip_prefix("http://"))
-        .unwrap_or_default();
-    uri.starts_with("json-schema.org/")
-}
-
 /// `$schema` names 2020-12: http or https, with or without the empty
 /// fragment, as the crate reads it.
 fn is_2020_12(uri: &str) -> bool {
@@ -584,7 +690,7 @@ impl SchemaValidator for JsonSchema {
         match cost(&value) {
             Ok(n) if n > MAX_SCHEMA_COST => return Err(whole(too_costly())),
             Ok(_) => {}
-            Err(reference) => return Err(whole(outside(&reference))),
+            Err(why) => return Err(whole(why)),
         }
         let declared = value.get("$schema").and_then(Value::as_str);
         // 2020-12 then, by the strict meta-schema: every error, an unknown
@@ -605,8 +711,7 @@ impl SchemaValidator for JsonSchema {
         match cost(&parsed) {
             Ok(n) if n > MAX_SCHEMA_COST => return unchecked(too_costly()),
             Ok(_) => {}
-            Err(reference) => {
-                let why = outside(&reference);
+            Err(why) => {
                 return unchecked(format!("the form's schema no longer compiles: {why}"));
             }
         }
@@ -923,7 +1028,6 @@ mod tests {
         let named = |says: serde_json::Value| -> serde_json::Map<_, _> {
             (0..70_000).map(|n| (n.to_string(), says.clone())).collect()
         };
-        let long = "n".repeat(20_000);
         for (schema, value) in [
             (
                 json!({"anyOf": vec![json!({}); 10]}),
@@ -940,10 +1044,6 @@ mod tests {
             (
                 json!({"items": {"dependentRequired": named(json!([]))}}),
                 json!(vec![0; 200]),
-            ),
-            (
-                json!({"items": {"$ref": "#a"}, "$defs": {long: {"$anchor": "a"}}}),
-                json!(vec![0; 4_000]),
             ),
         ] {
             assert!(!super::listable(&schema, &value), "{schema:.100}");
@@ -1190,8 +1290,166 @@ mod tests {
         assert!(refused[0].message.contains("too costly"), "{refused:?}");
     }
 
-    /// The values of `const`, `enum`, `default` and `examples` are data: a
-    /// `$ref` there is no reference.
+    /// The keys under `properties`, `$defs` and the like are names: one
+    /// spelled as a keyword costs what any other name does.
+    #[test]
+    fn a_name_is_never_a_keyword() {
+        use serde_json::json;
+        let schema = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
+        let names = json!(["other"]);
+        for (keyword, value) in [
+            ("properties", &schema),
+            ("patternProperties", &schema),
+            ("$defs", &schema),
+            ("definitions", &schema),
+            ("dependentSchemas", &schema),
+            ("dependencies", &schema),
+            ("dependencies", &names),
+            ("dependentRequired", &names),
+        ] {
+            let named = |name: &str| json!({keyword: {name: value}});
+            let ordinary = super::cost(&named("color"));
+            assert!(ordinary.is_ok(), "{keyword}: {ordinary:?}");
+            for name in [
+                "$ref",
+                "$dynamicRef",
+                "$recursiveRef",
+                "$id",
+                "$schema",
+                "const",
+                "enum",
+                "default",
+                "examples",
+                "properties",
+                "x-note",
+            ] {
+                assert_eq!(super::cost(&named(name)), ordinary, "{keyword}/{name}");
+                assert_eq!(check(&named(name)), Ok(()), "{keyword}/{name}");
+            }
+        }
+        // A field of that name is checked as any other.
+        let errors = verdict(
+            &json!({"properties": {"$ref": {"type": "string"}}}),
+            r#"{"$ref": 1}"#,
+        );
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].path, "/$ref");
+    }
+
+    /// A schema with an `$id` inside another starts a scope of its own: a
+    /// pointer, an anchor and a relative `$id` are read from there, and the
+    /// cost is the one of what they lead to.
+    #[test]
+    fn a_reference_is_read_from_its_own_id() {
+        use serde_json::json;
+        let number = json!({"type": "integer", "anyOf": [{}, {}, {}]});
+        let inner = |id: &str, reference: &str| {
+            json!({
+                "$id": "https://example.com/form",
+                "properties": {"a": {"$ref": id}},
+                "$defs": {
+                    "inner": {
+                        "$id": id,
+                        "properties": {"b": {"$ref": reference}},
+                        "$defs": {"n": {"$anchor": "n", "allOf": [number]}}
+                    },
+                    // The same names, for the schema around it.
+                    "n": {"$anchor": "n", "type": "string"}
+                }
+            })
+        };
+        let expected = super::cost(&inner("https://example.com/inner", "#/$defs/n"));
+        assert!(expected.is_ok(), "{expected:?}");
+        for (id, reference) in [
+            ("https://example.com/inner", "#/$defs/n"),
+            ("https://example.com/inner", "#n"),
+            ("inner", "#n"),
+            ("inner", "inner#n"),
+            ("inner", "https://example.com/inner#/$defs/n"),
+        ] {
+            let schema = inner(id, reference);
+            assert_eq!(super::cost(&schema), expected, "{id} {reference}");
+            assert_eq!(check(&schema), Ok(()), "{id} {reference}");
+            assert_eq!(verdict(&schema, r#"{"a": {"b": 1}}"#), []);
+            let errors = verdict(&schema, r#"{"a": {"b": "x"}}"#);
+            assert_eq!(errors.len(), 1, "{id} {reference}: {errors:?}");
+            assert_eq!(errors[0].path, "/a/b");
+        }
+        // What the inner schema does not have is not looked for around it.
+        let mut schema = inner("inner", "#/$defs/n");
+        schema["$defs"]["inner"]["$defs"] = json!({});
+        let refused = check(&schema).unwrap_err();
+        assert!(
+            refused[0]
+                .message
+                .starts_with(r##"$ref "#/$defs/n" names nothing in the schema"##),
+            "{refused:?}"
+        );
+    }
+
+    /// Which `$dynamicAnchor` a `$dynamicRef` finds depends on the way taken:
+    /// the costliest of that name counts, as for `$recursiveAnchor`.
+    #[test]
+    fn a_dynamic_reference_counts_the_costliest_target() {
+        use serde_json::json;
+        let (light, costly) = (json!([{}]), json!([{}, {}, {}, {}, {}]));
+        // `b` refers to its own `n`, reached from `a`, which has one too.
+        let cost = |keyword: &str, a: &serde_json::Value, b: &serde_json::Value| {
+            super::cost(&json!({
+                "$ref": "a",
+                "$defs": {
+                    "a": {"$id": "a", "$ref": "b", "$defs": {"n": {"$dynamicAnchor": "n", "anyOf": a}}},
+                    "b": {"$id": "b", "items": {keyword: "#n"},
+                          "$defs": {"n": {"$dynamicAnchor": "n", "anyOf": b}}}
+                }
+            }))
+            .unwrap()
+        };
+        assert!(cost("$dynamicRef", &costly, &light) > cost("$ref", &costly, &light));
+        assert_eq!(
+            cost("$dynamicRef", &light, &costly),
+            cost("$ref", &light, &costly)
+        );
+        let cost = |anchor: bool| {
+            super::cost(&json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$defs": {
+                    "a": {"$id": "a", "$recursiveAnchor": anchor, "anyOf": costly},
+                    "b": {"$id": "b", "$recursiveAnchor": true, "$defs": {"c": {"$recursiveRef": "#"}}}
+                }
+            }))
+            .unwrap()
+        };
+        assert!(cost(true) > cost(false));
+    }
+
+    /// Only a meta-schema the crate embeds has the fixed cost: a schema that
+    /// takes an `$id` beside theirs is counted.
+    #[test]
+    fn only_an_embedded_meta_schema_has_a_fixed_cost() {
+        use serde_json::json;
+        for uri in [
+            super::DRAFT_2020_12,
+            "http://json-schema.org/draft-07/schema#",
+            "https://json-schema.org/draft/2020-12/meta/core#/$defs/anchorString",
+        ] {
+            let cost = super::cost(&json!({"$ref": uri}));
+            assert_eq!(cost, Ok(super::META_SCHEMA_COST + 1), "{uri}");
+        }
+        let own = |id: &str| {
+            super::cost(&json!({
+                "$ref": id,
+                "$defs": {"own": {"$id": id, "anyOf": [{}, {}]}}
+            }))
+        };
+        assert_eq!(
+            own("https://json-schema.org/draft/2020-12/own"),
+            own("https://example.com/own")
+        );
+    }
+
+    /// The values of `const`, `enum`, `default` and `examples` are data, and
+    /// so are those of the agent's own keys: a `$ref` there is no reference.
     #[test]
     fn data_holds_no_reference() {
         let data = serde_json::json!({"$ref": "#/nowhere"});
@@ -1200,6 +1458,7 @@ mod tests {
             ("enum", serde_json::json!([data])),
             ("default", data.clone()),
             ("examples", serde_json::json!([data])),
+            ("x-note", data.clone()),
         ] {
             assert_eq!(
                 check(&serde_json::json!({keyword: value})),

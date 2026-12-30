@@ -1203,11 +1203,7 @@ fn question_row(
     // of $refs can take minutes and gigabytes (#58).
     match crate::schema::cost(&value) {
         // The crate refuses a $ref to nothing: no serfa could create it.
-        Err(reference) => {
-            return Err(format!(
-                "the schema's $ref {reference:?} names nothing in it"
-            ));
-        }
+        Err(why) => return Err(format!("the schema does not compile: {why}")),
         // Possible before #58 bounded it: kept, not compiled; each answer
         // to it gets the verdict "not checked", as on the base in place.
         Ok(n) if n > crate::schema::MAX_SCHEMA_COST => {}
