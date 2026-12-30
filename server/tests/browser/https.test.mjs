@@ -12,6 +12,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
+import { pale } from './contrast.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -180,4 +181,22 @@ test('a standalone page shows its own files in a frame', async t => {
   const [link] = (await cli('publish', 'whole', join(dir, 'whole.html'), join(dir, 'part.html'))).match(/https:\/\/\S+/);
   await page.goto(link);
   await page.frameLocator('iframe').getByText('The part').waitFor();
+});
+
+test('every text of the page of an archived form is readable, light and dark', async t => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => context.close());
+  context.setDefaultTimeout(5000);
+  const page = await context.newPage();
+  const schema = join(dir, 'logo.json');
+  await writeFile(schema, JSON.stringify({ title: 'Quel logo ?', type: 'object', properties: {} }));
+  const [link] = (await cli('ask', 'logo', '--schema', schema, '--page', join(root, 'skills/serfa/page.html'))).match(/https:\/\/\S+/);
+  await cli('ask', 'logo-v2', '--schema', schema, '--page', join(root, 'skills/serfa/page.html'));
+  await cli('close', 'logo', '--superseded-by', 'logo-v2', '--comment', 'plus utile');
+  await page.goto(link);
+  await page.getByRole('link', { name: 'Open logo-v2' }).waitFor();
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    assert.deepEqual(await pale(page), [], colorScheme);
+  }
 });

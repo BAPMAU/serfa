@@ -5196,8 +5196,16 @@ async fn the_page_link_of_a_closed_question_says_so() {
         !html.contains("http-equiv"),
         "a closed question does not move on by itself: {html}"
     );
-    assert!(html.contains("Rétention &lt;b&gt;"), "{html}");
     assert!(html.contains(r#"<html lang="en">"#), "{html}");
+    // What the form says is in a language that nothing declares.
+    assert!(
+        html.contains(r#"<h1 lang="">Rétention &lt;b&gt;"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<blockquote lang="">&lt;script&gt;"#),
+        "{html}"
+    );
     assert!(html.contains("Archived, replaced by <b>new</b>"), "{html}");
     let to_new = format!(
         r#"href="/forms/new/page?key={}">Open new</a>"#,

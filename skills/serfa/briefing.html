@@ -14,7 +14,8 @@
   :root {
     --bg: #f6f3ee; --paper: #fffdf9; --ink: #1f1d1a; --muted: #6b655c;
     --line: #e2dcd2; --accent: #b4532a; --accent-soft: #f6e4d9;
-    --ok: #2f6b4f; --ok-soft: #e1efe7; --warn: #9a6a00; --warn-soft: #f7ecd2;
+    --fill: var(--accent); /* behind white text */
+    --ok: #2f6b4f; --ok-soft: #e1efe7; --warn: #8c6000; --warn-soft: #f7ecd2;
     --risk: #a8322d; --risk-soft: #f6dedc; --info: #2b5c8a; --info-soft: #e0eaf4;
     --focus: #1d5fd1;
     --serif: "Iowan Old Style", "Charter", Georgia, serif;
@@ -24,12 +25,14 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #1a1916; --paper: #23211d; --ink: #ece7df; --muted: #a39c90;
-      --line: #3a3630; --accent: #e08a5e; --accent-soft: #3a2a21;
+      --line: #3a3630; --accent: #e08a5e; --accent-soft: #3a2a21; --fill: #b4532a;
       --ok: #7cc39d; --ok-soft: #1f3329; --warn: #e0b55a; --warn-soft: #3a3020;
       --risk: #ef8a84; --risk-soft: #3d2322; --info: #8bb8e6; --info-soft: #1f2c3a;
+      --focus: #7fb0f5;
     }
   }
   * { box-sizing: border-box; }
+  html { scroll-padding-bottom: 120px; } /* the bar at the bottom covers no field that takes the focus */
   body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--sans); }
   main { max-width: 860px; margin: 0 auto; padding: 40px 20px 120px; }
   header .meta { font: 13px var(--mono); color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
@@ -103,7 +106,7 @@
   .scale label { cursor: pointer; }
   .scale input { position: absolute; opacity: 0; }
   .scale span.v { display: inline-block; min-width: 44px; text-align: center; padding: 8px 0; border: 1px solid var(--line); border-radius: 6px; font-weight: 600; }
-  .scale input:checked + span.v { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .scale input:checked + span.v { background: var(--fill); color: #fff; border-color: var(--fill); }
   .scale input:focus-visible + span.v { outline: 2px solid var(--focus); }
   .scale .end { color: var(--muted); font-size: 14px; }
   .rank { list-style: none; padding: 0; margin: 0; counter-reset: r; }
@@ -114,6 +117,7 @@
   textarea, input[type=text], input[type=number] { width: 100%; font: 15px var(--sans); color: var(--ink); background: var(--bg);
            border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 6px; }
   textarea { min-height: 70px; resize: vertical; }
+  ::placeholder { color: var(--muted); opacity: 1; }
   .comment { margin-top: 10px; }
   .comment summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -121,7 +125,7 @@
   footer.bar div { max-width: 860px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 14px; }
   #progress { color: var(--muted); font-size: 14px; flex: 1; }
   #progress a { color: var(--accent); margin-left: 8px; }
-  button { font: 600 15px var(--sans); background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 10px 20px; cursor: pointer; }
+  button { font: 600 15px var(--sans); background: var(--fill); color: #fff; border: 0; border-radius: 6px; padding: 10px 20px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   #status { font-size: 14px; white-space: pre-wrap; }
   #status.ok { color: var(--ok); } #status.bad { color: var(--risk); } #status.wait { color: var(--warn); }
@@ -369,14 +373,31 @@ function closedBanner(c) {
   return box;
 }
 
+// Names for a screen reader: the title of the question for its choices and its fields, then "Other" or "Add a nuance" for these two.
+let names = 0;
+const nameBy = (n, ...by) => n.setAttribute('aria-labelledby', by.filter(Boolean).map(b => b.id ||= 'name-' + names++).join(' '));
+form.querySelectorAll('section.q').forEach(s => {
+  const h = s.querySelector('h2 span:not(.num):not(.tag)');
+  const group = s.querySelector('.opts, .scale');
+  if (group) {
+    group.setAttribute('role', group.querySelector('[type=checkbox]') ? 'group' : 'radiogroup');
+    nameBy(group, h);
+  }
+  s.querySelectorAll('ol.rank, textarea, input[type=text], input[type=number]').forEach(n => nameBy(n, h,
+    n.name?.endsWith(':other') ? s.querySelector('.opt:has([value=__other]) .label') : n.closest('details')?.querySelector('summary')));
+});
+// Enter in a line of text would load the page again, with the text in its address: the button alone sends.
+form.addEventListener('submit', e => e.preventDefault());
+
 // Rank: ↑ ↓ buttons; the order counts once the human has moved an item.
 form.querySelectorAll('ol.rank').forEach(ol => ol.querySelectorAll('li').forEach(li => {
+  const item = li.textContent.trim();
   for (const [text, dir] of [['↑', -1], ['↓', 1]]) {
-    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: dir < 0 ? 'Move up' : 'Move down' });
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: `Move “${item}” ${dir < 0 ? 'up' : 'down'}` });
     b.onclick = () => {
       const sib = dir < 0 ? li.previousElementSibling : li.nextElementSibling;
       if (!sib) return;
-      dir < 0 ? ol.insertBefore(li, sib) : ol.insertBefore(sib, li);
+      dir < 0 ? li.after(sib) : li.before(sib); // the neighbour moves: the button pressed keeps the focus
       ol.dataset.touched = '1';
       refresh();
     };
