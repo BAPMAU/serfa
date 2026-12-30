@@ -1,6 +1,6 @@
-//! The `serfa` command line (`docs/cli.md`): `serfa` alone, or `serfa serve`,
-//! runs the server; every other command is a client of the HTTP API of the
-//! serfa that runs, with the token read beside its database.
+//! The `serfa` command line (`docs/cli.md`): `serfa serve` runs the server;
+//! every other command is a client of the HTTP API of the serfa that runs,
+//! with the token read beside its database.
 
 mod admin;
 mod client;
@@ -18,34 +18,46 @@ pub use client::Failure;
 pub(crate) use client::loopback_addr;
 
 pub const USAGE: &str = "\
-usage: serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
-       serfa list [--json]
-       serfa show <id> [--json]
-       serfa answer <id> <json | -> [--comment TEXT] [--json]
-       serfa answer <id> --comment TEXT [--json]
-       serfa ask <id> --schema <file | -> [--page <file>]
-                 [--supersedes <id,…>] [--follows <id,…>] [--json]
-       serfa upload <id> <page.html> [--json]
-       serfa close <id>… [--superseded-by <id>] [--comment TEXT] [--json]
-       serfa reopen <id>… [--json]
-       serfa link <id> --follows <id,…> [--json]
-       serfa watch <id> [--after N] [--json]
-       serfa watch <id> [--after N] --cycle C [--interval-seconds S] --json
-       serfa publish <id> <page.html> [<file or directory>…] [--json]
-       serfa pages [<prefix>] [--json]
-       serfa unpublish <id> [--json]
-       serfa dashboard
-       serfa public-url <https://HOST[:PORT] | off> [--json]
-       serfa dump <file> [--json]
-       serfa restore <file> [--json]
-       serfa --help | --version
+usage: serfa <command> [<argument>…] [<option>…]
 
-serfa alone, or serfa serve, runs the server. The other commands talk to the
-serfa that runs: --addr ADDR (or SERFA_ADDR, default 127.0.0.1:7777) and
---data PATH (default ~/.serfa/serfa.db, whose token file they read).
---public-url https://HOST[:PORT] is where an HTTPS proxy publishes serfa;
-serfa public-url keeps it beside the database, for each start without the option.
-A command refuses an option it does not take: public-url takes no --addr.";
+The server:
+  serve                               run the server until it is stopped
+  public-url <https://… | off>        keep or forget the public address
+  dump <file>                         copy the whole database to a file
+  restore <file>                      replace the whole database with a copy
+
+Forms:
+  ask <id> --schema <file | ->        create a form (-: standard input)
+  upload <id> <page.html>             set or replace the page of a form
+  list                                list the forms, newest first
+  show <id>                           show a form and its answers
+  answer <id> <json | ->              send an answer, or --comment TEXT alone
+  watch <id>                          print the answers as they arrive
+  close <id>…                         close forms
+  reopen <id>…                        reopen closed forms
+  link <id> --follows <id,…>          record that a form follows others
+  dashboard                           print the link of the dashboard
+
+Pages without a form:
+  publish <id> <page.html> [<path>…]  publish a page, with files and folders
+  pages [<prefix>]                    list these pages
+  unpublish <id>                      remove one
+
+Options of one command:
+  serve     --public-url https://HOST[:PORT]
+  ask       --page <file>, --supersedes <id,…>, --follows <id,…>
+  answer    --comment TEXT
+  watch     --after N, --cycle C, --interval-seconds S
+  close     --superseded-by <id>, --comment TEXT
+
+Common options:
+  --addr ADDR   where serfa listens (default 127.0.0.1:7777); every command
+                but serve also reads SERFA_ADDR. Not for public-url
+  --data PATH   its database (default ~/.serfa/serfa.db), the token beside it
+  --json        write JSON, errors included. Not for serve, nor dashboard
+
+serfa help prints this text, serfa --version the version. --name=VALUE is the
+same as --name VALUE. A command refuses an option it does not take.";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -55,7 +67,7 @@ pub enum Invocation {
         data: PathBuf,
         public: Option<PublicUrl>,
     },
-    /// `--help`, `--version`: text for the standard output.
+    /// No argument, `help`, `--help`, `--version`: text for the standard output.
     Print(String),
     Command(Command),
 }
@@ -186,16 +198,29 @@ fn valued(name: &str) -> bool {
     matches!(name, "addr" | "data") || COMMAND_OPTIONS.contains(&name)
 }
 
+/// An option in its two parts: `--name`, or `--name=value`. The dashes are
+/// left out.
+fn option(arg: &str) -> (&str, Option<&str>) {
+    let name = arg.trim_start_matches('-');
+    match name.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (name, None),
+    }
+}
+
 /// Whether `--json` is among the options, known before any error so that
 /// every error follows it: neither the value of an option
 /// (`--comment --json`) nor what follows `--` counts.
 fn wants_json(args: &[String]) -> bool {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--" => return false,
-            a if a.starts_with('-') && a.trim_start_matches('-') == "json" => return true,
-            a if a.starts_with('-') && valued(a.trim_start_matches('-')) => {
+        if arg == "--" {
+            return false;
+        }
+        match option(arg) {
+            _ if !arg.starts_with('-') => {}
+            ("json", _) => return true,
+            (name, None) if valued(name) => {
                 args.next();
             }
             _ => {}
@@ -218,14 +243,17 @@ pub fn args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<St
 }
 
 /// Reads the arguments (without the program name). Options are `--long`,
-/// before or after the command; `-addr` style, which the brew formula and
-/// its plists used, still works. `env_addr` is `SERFA_ADDR`.
+/// before or after the command; `-addr` style still works. `env_addr` is
+/// `SERFA_ADDR`.
 pub fn parse(
     args: impl IntoIterator<Item = String>,
     env_addr: Option<String>,
     home: PathBuf,
 ) -> Result<Invocation, Failure> {
     let args: Vec<String> = args.into_iter().collect();
+    if args.is_empty() {
+        return Ok(Invocation::Print(USAGE.into()));
+    }
     let json = wants_json(&args);
     let mut words = Vec::new();
     let (mut addr, mut data, mut options_end) = (None, None, false);
@@ -246,11 +274,21 @@ pub fn parse(
             options_end = true;
             continue;
         }
+        let (name, given) = option(&arg);
+        if given.is_some() && !valued(name) {
+            let why = match name {
+                "help" | "h" | "version" | "json" => format!("--{name} takes no value"),
+                _ => format!("unknown option --{name}"),
+            };
+            return Err(Failure::usage(why).json(json));
+        }
         let mut value = || {
-            args.next()
+            given
+                .map(str::to_owned)
+                .or_else(|| args.next())
                 .ok_or_else(|| Failure::usage(format!("{arg} needs a value")).json(json))
         };
-        match arg.trim_start_matches('-') {
+        match name {
             "help" | "h" => return Ok(Invocation::Print(USAGE.into())),
             "version" => return Ok(Invocation::Print(crate::VERSION.into())),
             "addr" => addr = Some(value()?),
@@ -276,7 +314,11 @@ pub fn parse(
     let command = words.next();
     let usage = |what: String| Err(Failure::usage(what).json(json));
     let name = match command.as_deref() {
-        None | Some("serve") => {
+        // Options alone ran the server up to 0.2.1. An error, not the help:
+        // a service written that way must not end as a success.
+        None => return usage("no command given: serfa serve runs the server".into()),
+        Some("help") => return Ok(Invocation::Print(USAGE.into())),
+        Some("serve") => {
             if json {
                 return usage("serve does not take --json".into());
             }
@@ -360,6 +402,9 @@ pub fn parse(
                 Some(Err(_)) => return usage("--after needs a whole number".into()),
             };
             let cycle = match own.remove("cycle") {
+                None if own.contains_key("interval-seconds") => {
+                    return usage("--interval-seconds requires --cycle".into());
+                }
                 None => None,
                 Some(_) if !json => return usage("--cycle requires --json".into()),
                 Some(n) => Some(
@@ -950,8 +995,21 @@ mod tests {
         })
     }
 
+    /// Options without a command ran the server too: refused, not answered
+    /// with the help, so that a service written that way fails.
     #[test]
-    fn serfa_alone_runs_the_server() {
+    fn serfa_alone_prints_the_help() {
+        let help = || Ok(Invocation::Print(USAGE.into()));
+        for args in ["", "help", "help show", "--help", "-h", "show --help"] {
+            assert_eq!(parse(args, Some("127.0.0.1:1")), help(), "{args}");
+        }
+        for args in ["--addr 127.0.0.1:8", "-data /x.db", "--json", "--"] {
+            assert_eq!(parse(args, None), Err(2), "{args}");
+        }
+    }
+
+    #[test]
+    fn serve_runs_the_server() {
         let serve = |addr: &str, data: &str| {
             Ok(Invocation::Serve {
                 addr: addr.into(),
@@ -960,12 +1018,11 @@ mod tests {
             })
         };
         let default = serve("127.0.0.1:7777", "/home/me/.serfa/serfa.db");
-        assert_eq!(parse("", None), default);
         assert_eq!(parse("serve", None), default);
         // SERFA_ADDR is for the client commands: the plists set no address.
-        assert_eq!(parse("", Some("127.0.0.1:1")), default);
+        assert_eq!(parse("serve", Some("127.0.0.1:1")), default);
         assert_eq!(
-            parse("-addr 127.0.0.1:8 -data /x.db", None),
+            parse("-addr 127.0.0.1:8 -data /x.db serve", None),
             serve("127.0.0.1:8", "/x.db")
         );
         assert_eq!(
@@ -985,7 +1042,6 @@ mod tests {
         }
         for no in ["0.0.0.0:8", "[::]:8", "192.0.2.1:8", ":8", "127.0.0.2:8"] {
             assert_eq!(parse(&format!("serve --addr {no}"), None), Err(2), "{no}");
-            assert_eq!(parse(&format!("-addr {no}"), None), Err(2), "{no}");
         }
     }
 
@@ -1056,8 +1112,7 @@ mod tests {
     #[test]
     fn each_command_refuses_the_options_it_does_not_take() {
         for (line, own) in [
-            ("", &["public-url"][..]),
-            ("serve", &["public-url"]),
+            ("serve", &["public-url"][..]),
             ("list", &[]),
             ("show q", &[]),
             ("answer q 1", &["comment"]),
@@ -1095,6 +1150,8 @@ mod tests {
                 };
                 let given = format!("--{option} {value}");
                 assert_eq!(takes(&given), expected, "{line} {given}");
+                let given = format!("--{option}={value}");
+                assert_eq!(takes(&given), expected, "{line} {given}");
             }
             assert_eq!(takes("--data /x.db"), Ok(()), "{line}");
             // It contacts no server.
@@ -1104,7 +1161,7 @@ mod tests {
                 Ok(())
             };
             assert_eq!(takes("--addr 127.0.0.1:8"), addr, "{line}");
-            let json = if ["", "serve", "dashboard"].contains(&line) {
+            let json = if ["serve", "dashboard"].contains(&line) {
                 Err(2)
             } else {
                 Ok(())
@@ -1174,6 +1231,79 @@ mod tests {
         // still be overridden.
         let list = command(Name::List, ":2", "/home/me/.serfa/serfa.db", false);
         assert_eq!(parse("list --addr :1 --addr :2", None), Ok(list));
+    }
+
+    /// `--name=value` is `--name value`, for `wants_json` too: the argument
+    /// after it is not its value.
+    #[test]
+    fn an_option_takes_its_value_after_an_equals_sign() {
+        let answer = |comment: &str, json| {
+            let name = Name::Answer {
+                id: "q".into(),
+                value: None,
+                comment: Some(comment.into()),
+            };
+            Ok(command(name, "127.0.0.1:8", "/x.db", json))
+        };
+        let common = "answer q --addr=127.0.0.1:8 -data=/x.db";
+        for (comment, json, given) in [
+            ("a=b", true, "--comment=a=b --json"),
+            ("--json", false, "--comment=--json"),
+            ("", true, "--comment= --json"),
+        ] {
+            let parsed = parse(&format!("{common} {given}"), None);
+            assert_eq!(parsed, answer(comment, json), "{given}");
+        }
+        for (args, why) in [
+            ("list --json=1", "--json takes no value"),
+            ("--help=show", "--help takes no value"),
+            ("list --nope=1", "unknown option --nope "),
+            ("watch q --interval-seconds=60", "requires --cycle"),
+        ] {
+            let args: Vec<String> = args.split_whitespace().map(String::from).collect();
+            let refused = super::parse(args, None, "/h".into()).unwrap_err();
+            assert_eq!(refused.exit(), 2, "{refused:?}");
+            assert!(refused.message().contains(why), "{refused:?}");
+        }
+    }
+
+    /// The help has one line per command, and every option, in 80 columns.
+    #[test]
+    fn the_help_names_every_command_and_option() {
+        for command in [
+            "serve",
+            "public-url",
+            "dump",
+            "restore",
+            "ask",
+            "upload",
+            "list",
+            "show",
+            "answer",
+            "watch",
+            "close",
+            "reopen",
+            "link",
+            "dashboard",
+            "publish",
+            "pages",
+            "unpublish",
+        ] {
+            // A command with no argument parses as it is, or says what it needs.
+            assert!(
+                !format!("{:?}", super::parse([command.into()], None, "/h".into()))
+                    .contains("unknown command")
+            );
+            let own = USAGE.lines().take_while(|l| !l.starts_with("Options"));
+            let lines = own.filter(|l| l.split_whitespace().next() == Some(command));
+            assert_eq!(lines.count(), 1, "{command}");
+        }
+        for option in COMMAND_OPTIONS.iter().chain(&["addr", "data", "json"]) {
+            assert!(USAGE.contains(&format!("--{option} ")), "{option}");
+        }
+        for line in USAGE.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! serfa: a tiny server where an agent asks questions (id + JSON Schema) and
-//! a person answers them on a page. `serfa` alone runs it; the other
+//! a person answers them on a page. `serfa serve` runs it; the other
 //! commands are its command line (`docs/cli.md`).
 
 // #11: no panic outside tests. An exception is written where it is, with

@@ -74,15 +74,16 @@ On Linux, the messages name the
 ## Invocation
 
 ```text
-serfa [serve] [--addr ADDR] [--data PATH] [--public-url URL]
+serfa serve [--addr ADDR] [--data PATH] [--public-url URL]
 serfa <command> [--addr ADDR] [--data PATH] [--json] …
-serfa --help | --version
+serfa [help | --help | --version]
 ```
 
-- **`serfa` without a command starts the server.** Existing
-  `brew services` plists call it without arguments. Continuing to start
-  the server keeps those services working until they are next restarted.
-  The formula uses the explicit `serfa serve` form (#13).
+- **`serfa` alone prints the help**, as `serfa help` and `serfa --help` do,
+  and exits with `0`. Up to 0.2.1 it started the server: write
+  `serfa serve`. Options without a command, such as `serfa --data PATH`,
+  started it too. They now give exit code `2`, so that a service written that
+  way shows a failure.
 - **`serve` binds to loopback only** (#110). `--addr` follows the CLI
   rules above and every resulting address must be loopback. `0.0.0.0`,
   `[::]`, a network address, or a `localhost` mapped elsewhere by
@@ -97,8 +98,9 @@ serfa --help | --version
   See [contract v8](contract-v8.md#a-public-address),
   [contract v9](contract-v9.md), and the [Tailscale guide](tailscale.md).
 - Long options use `--long` and can appear before or after a command.
-  The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid
-  for formulas and plists that predate the CLI.
+  The legacy single-dash form (`-addr`, `-data`, `-version`) is still valid.
+- `--name=VALUE` is the same as `--name VALUE`. An option without a value, such
+  as `--json`, refuses one.
 - A command refuses an option it does not take, with exit code `2`, before it
   does anything. `serfa serve --comment x` does not start the server.
 - The last value wins if an option is repeated. A caller can override
@@ -113,6 +115,7 @@ serfa --help | --version
 
 | Command | Purpose | Route | Success |
 |---|---|---|---|
+| `help`, or `serfa` alone | Print the help | None | `0` |
 | `serve [--addr] [--data] [--public-url]` | Start the server | | Runs until `SIGTERM` |
 | `list` | List forms | `GET /forms` (all pages) | `0` |
 | `show <id>` | Show a form, its schema, and its answers | `GET /forms/{id}` | `0` |

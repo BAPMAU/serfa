@@ -365,40 +365,56 @@ async fn untrusted_content_is_escaped() {
     }
 }
 
-/// `serfa` alone runs the server: the plists brew services installed run it
-/// so. `serfa serve` too.
-#[tokio::test]
-async fn serfa_alone_runs_the_server() {
-    for command in [None, Some("serve")] {
-        let dir = tempfile::tempdir().unwrap();
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap().to_string();
-        drop(free);
-        let mut args: Vec<String> = command.into_iter().map(String::from).collect();
-        let data = dir.path().join("serfa.db").display().to_string();
-        args.extend(["--addr".into(), addr.clone(), "-data".into(), data]);
-        // Its output to nowhere, and killed even if the test panics.
-        let server = KillOnDrop(
-            Command::new(env!("CARGO_BIN_EXE_serfa"))
-                .args(&args)
-                .env("HOME", dir.path())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let mut up = false;
-        for _ in 0..100 {
-            if let Ok(res) = reqwest::get(format!("http://{addr}/")).await {
-                up = res.status() == 200;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        drop(server);
-        assert!(up, "{command:?} did not serve");
-        assert!(dir.path().join("token").exists());
+/// `serfa` alone prints the help, and starts nothing. Without HOME: a binary
+/// that still ran the server would stop there, before the default address,
+/// where a person's own Serfa may listen.
+#[test]
+fn serfa_alone_prints_the_help() {
+    for args in [&[][..], &["help"]] {
+        let child = Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(args)
+            .env_remove("HOME")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let o = bounded::output(child, bounded::LIMIT);
+        assert_eq!(exit(&o), 0, "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), format!("{}\n", serfa::cli::USAGE));
+        assert_eq!(stderr(&o), "");
     }
+}
+
+/// `serfa serve` runs the server.
+#[tokio::test]
+async fn serve_runs_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    // Its output to nowhere, and killed even if the test panics.
+    let server = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_serfa"))
+            .args(["serve", "--addr", &addr, "-data"])
+            .arg(dir.path().join("serfa.db"))
+            .env("HOME", dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut up = false;
+    for _ in 0..100 {
+        if let Ok(res) = reqwest::get(format!("http://{addr}/")).await {
+            up = res.status() == 200;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(server);
+    assert!(up, "serve did not serve");
+    assert!(dir.path().join("token").exists());
 }
 
 #[tokio::test]
