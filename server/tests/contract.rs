@@ -2987,13 +2987,26 @@ async fn the_log_names_what_serfa_cannot_remove() {
 #[tokio::test]
 async fn schema_validation() {
     let dir = tempfile::tempdir().unwrap();
-    let srv = start(&dir.path().join("serfa.db")).await;
+    // On a runtime left behind at the end: dropped, it would wait for a check
+    // that outlives its bound, and the test would hang instead of failing.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = std::mem::ManuallyDrop::new(runtime);
+    let db = dir.path().join("serfa.db");
+    let srv = runtime.spawn(async move { start(&db).await });
+    let srv = srv.await.unwrap();
     let questions = format!("{}/forms", srv.url);
     let ask = async |id: &str, schema: Value| {
         let body = json!({"id": id, "schema": schema}).to_string();
         let res = srv.http.post(&questions).body(body).send().await.unwrap();
         let status = res.status();
         (status, res.json::<Value>().await.unwrap())
+    };
+    // Bounds on a cost, not on the machine: a debug build on a loaded one stays
+    // well below, the regression each refusal guards against goes well past.
+    let ask_in_time = async |id: &str, schema: Value| {
+        let bound = std::time::Duration::from_secs(8);
+        let asked = tokio::time::timeout(bound, ask(id, schema)).await;
+        asked.unwrap_or_else(|_| panic!("{id}: no refusal within {bound:?}"))
     };
     let answer = async |id: &str, body: String| {
         let url = format!("{questions}/{id}/answers");
@@ -3093,7 +3106,9 @@ async fn schema_validation() {
     assert_eq!(ask("other-draft", draft7).await.0, 201);
 
     // Cost: a chain of $refs referenced twice doubles at each link; refused
-    // at creation, before any answer can take minutes.
+    // at creation, before any answer can take minutes. The bound guards the
+    // count itself: it takes milliseconds, and hours if it follows a
+    // definition again at each reference.
     let mut defs = serde_json::Map::new();
     for n in 0..30 {
         let next = format!("#/$defs/d{}", n + 1);
@@ -3104,11 +3119,9 @@ async fn schema_validation() {
     }
     defs.insert("d30".into(), json!({"type": "integer"}));
     let chain = json!({"$defs": defs, "$ref": "#/$defs/d0"});
-    let started = std::time::Instant::now();
-    let (status, body) = ask("chain", chain).await;
+    let (status, body) = ask_in_time("chain", chain).await;
     assert_eq!(status, 422, "{body}");
     assert!(body.to_string().contains("too costly"), "{body}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
     // The same chain through $anchor, $dynamicRef or $id: refused too.
     for (id, anchor, keyword) in [
         ("chain-anchor", "$anchor", "$ref"),
@@ -3124,15 +3137,14 @@ async fn schema_validation() {
         }
         defs.insert("d30".into(), json!({anchor: "a30", "type": "integer"}));
         let chain = json!({"$defs": defs, "$ref": "#a0"});
-        let started = std::time::Instant::now();
-        let (status, body) = ask(id, chain).await;
+        let (status, body) = ask_in_time(id, chain).await;
         assert_eq!(status, 422, "{anchor}: {body}");
         assert!(body.to_string().contains("too costly"), "{body}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
     // A bomb for the compiler itself (anyOf doubled, unevaluatedProperties
     // at the root): refused before the crate compiles it, which took
-    // gigabytes at depth 22.
+    // gigabytes at depth 22. The bound guards that order: the refusal takes
+    // milliseconds, and hours if it comes after the compilation.
     let mut defs = serde_json::Map::new();
     for n in 0..22 {
         let next = format!("#/$defs/n{}", n + 1);
@@ -3144,15 +3156,9 @@ async fn schema_validation() {
     defs.insert("n22".into(), json!({"type": "integer"}));
     let bomb = json!({"$defs": defs, "unevaluatedProperties": false,
                       "allOf": [{"$ref": "#/$defs/n0"}]});
-    let started = std::time::Instant::now();
-    let (status, body) = ask("bomb", bomb).await;
+    let (status, body) = ask_in_time("bomb", bomb).await;
     assert_eq!(status, 422, "{body}");
     assert!(body.to_string().contains("too costly"), "{body}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
     // A reference outside the schema says so.
     let (status, body) = ask("outside", json!({"$ref": "other.json"})).await;
     assert_eq!(status, 422, "{body}");
@@ -3194,18 +3200,14 @@ async fn schema_validation() {
     assert!(verdict("named-ref", json!({"$ref": "A-12"})).await);
     assert!(!verdict("named-ref", json!({"$ref": 12})).await);
 
-    // Many typos: refused at once, a hundred listed at most.
+    // Many typos: refused at once, a hundred listed at most. The bound guards
+    // the search for the deepest errors: it takes half a second, and about
+    // fifteen if each error is compared with all the others before the cut.
     let typos: serde_json::Map<String, Value> = (0..50_000)
         .map(|n| (format!("typo{n}"), json!(1)))
         .collect();
-    let started = std::time::Instant::now();
-    let (status, body) = ask("typos-many", Value::Object(typos)).await;
+    let (status, body) = ask_in_time("typos-many", Value::Object(typos)).await;
     assert_eq!(status, 422);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
     // And one more, that says the list was cut.
     assert_eq!(body["error"]["details"].as_array().unwrap().len(), 101);
     // A pattern too costly on a value: counted as not matching, and said so.
