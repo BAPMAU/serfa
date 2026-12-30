@@ -13,6 +13,14 @@ moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
 first. The search box filters the current tab as you type. Open a row to
 answer on its page; back on the dashboard tab, the list reloads.
 
+The example pages of the skill come back to the dashboard by themselves once
+a valid answer is saved, through `/#answered=<id>`: the dashboard confirms
+it (`Réponse à « … » enregistrée.`) and removes the fragment. The person
+stays on the form when the browser has no dashboard key, since a form link
+alone does not open the dashboard, when the answer does not match the
+schema, when the form is archived, and when an
+[authorization](decision-workflow.md) is left to copy.
+
 The binary embeds [server/src/dashboard.html](https://github.com/BAPMAU/serfa/blob/main/server/src/dashboard.html).
 [Contract v3](contract-v3.md) defines its API.
 

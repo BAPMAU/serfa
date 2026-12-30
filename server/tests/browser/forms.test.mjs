@@ -516,3 +516,44 @@ for (const template of ['page', 'briefing']) {
     });
   }
 }
+
+// Once answered, the form leaves for the dashboard, which confirms the answer: only in a browser
+// that holds the dashboard key, and only when nothing is left to read or copy on the form page.
+const dashboard = fileURLToPath(new URL('../../src/dashboard.html', import.meta.url));
+async function answering(t, template, { key = 'k', valid = true, ...extra } = {}) {
+  const page = await formPage(t, template);
+  const form = { ...question, id: 'example', ...extra, schema: { title: 'Couleur', ...question.schema, ...extra.schema } };
+  await page.route('http://localhost/', route => route.fulfill({ path: dashboard, contentType: 'text/html' }));
+  await page.route('http://localhost/forms', route => route.fulfill({ json: [
+    { ...form, page_url: endpoint + '/page', answers: [{ comment: 'ok', valid, created_at: '2026-01-02T00:00:00Z' }] }] }));
+  await page.route(endpoint, route => route.fulfill({ json: form }));
+  await page.route(endpoint + '/answers', route => route.fulfill({ status: 201, json: stored(valid) }));
+  if (key) await page.addInitScript(key => localStorage.setItem('serfa_dashboard_key', key), key);
+  await page.goto(endpoint + '/page');
+  if (template === 'briefing') await page.locator('#qid', { hasText: 'example' }).waitFor();
+  await page.locator(template === 'page' ? 'textarea.comment' : '[name=note]').fill('ok');
+  await page.locator(template === 'page' ? 'button[type=submit]' : '#submit').click();
+  return page;
+}
+
+for (const template of ['page', 'briefing']) {
+  test(`${template}: a valid answer goes back to the dashboard, which confirms it`, async t => {
+    const page = await answering(t, template);
+    await page.getByText('Réponse à « Couleur » enregistrée.').waitFor();
+    assert.equal(page.url(), 'http://localhost/', 'the fragment leaves the address');
+  });
+
+  for (const [why, options] of [
+    ['without the dashboard key', { key: null }],
+    ['when the answer is flagged', { valid: false }],
+    ['when the form is closed', { closure: { reason: 'cancelled', closed_at: '2026-01-01T00:00:00Z' } }],
+    ['when an authorization is left to copy', { schema: { 'x-serfa-action': 'Publier' } }],
+  ]) {
+    test(`${template}: the person stays on the form ${why}`, async t => {
+      const page = await answering(t, template, options);
+      await page.getByText(/Réponse enregistrée/).first().waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(page.url(), endpoint + '/page');
+    });
+  }
+}

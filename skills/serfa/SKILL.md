@@ -195,4 +195,6 @@ Their fixed texts are in French. For a person who reads another language, transl
 
 Both pages mark the questions that the schema lists in `required`. An answer without one of them leaves all the same, and comes back `valid: false`: the page says so, names the question, puts the focus on it, and keeps the rest of the form for the person to complete and send again. "Autre" answers a question once its text is typed; without it, the page asks for the text and sends nothing. A comment alone is a valid answer without values: the person tells you why they do not answer.
 
+Once a valid answer is saved, both pages go to `/#answered=<id>`, the dashboard, which confirms it. They stay in place when the browser holds no dashboard key, when the form is closed, and when `x-serfa-action` leaves a text to copy.
+
 Whatever you change, keep the contract: the page is hosted by serfa and calls it on its own origin only; it reads the form from `GET /forms/<id>`, posts `{answer, comment}` to `POST /forms/<id>/answers`, shows the outcome of every POST, `valid: false` with its `errors` included, and says when the form it loads has a `closure`, cancelled or superseded by another (linked to `/forms/<superseded_by>/page`); and it loads nothing from outside except pinned resources checked by Subresource Integrity, since it can read every form.

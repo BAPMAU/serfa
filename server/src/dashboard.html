@@ -271,11 +271,12 @@ function render() {
 
 // The link of `serfa dashboard` is /#key=<key>. A fragment never leaves the browser, and the key
 // stays in this origin's storage: a cookie would go to every port of the host (contract v2).
-const fromLink = new URLSearchParams(location.hash.slice(1)).get('key');
-if (fromLink) {
-  localStorage.setItem('serfa_dashboard_key', fromLink);
-  history.replaceState(null, '', location.pathname);
-}
+const fragment = new URLSearchParams(location.hash.slice(1));
+const fromLink = fragment.get('key');
+if (fromLink) localStorage.setItem('serfa_dashboard_key', fromLink);
+// A form page comes back here once answered, with /#answered=<id>.
+const answered = fragment.get('answered');
+if (fromLink || answered) history.replaceState(null, '', location.pathname);
 // A link pasted in a tab already on / only changes the fragment: nothing reloads by itself.
 addEventListener('hashchange', () => location.reload());
 const noKey = () => list.replaceChildren(el('p', { className: 'msg', textContent: 'Ouvre le dashboard par le lien que donne serfa dashboard.' }));
@@ -361,6 +362,14 @@ addEventListener('keydown', e => {
   const d = e.key === 'Escape' && document.querySelector('details[open]');
   if (d) { d.open = false; d.firstChild.focus(); }
 });
+// The confirmation the person did not have time to read on the form page.
+function confirmAnswer() {
+  const q = questions.find(q => q.id === answered);
+  if (!q?.answers.length) return;
+  said.textContent = `Réponse à « ${name(q)} » enregistrée.` + (closed(q) ? ' Formulaire archivé : personne n’est prévenu.' : '');
+  said.className = closed(q) ? 'wait' : 'ok';
+  notice.hidden = false;
+}
 document.getElementById('dismiss').onclick = () => { notice.hidden = true; };
 shut.onclick = closePicked;
 document.getElementById('unpick').onclick = () => { picked.clear(); err.textContent = ''; render(); };
@@ -370,7 +379,7 @@ const failed = err => list.replaceChildren(el('p', { className: 'msg bad', textC
 const key = localStorage.getItem('serfa_dashboard_key');
 if (!key) noKey();
 else {
-  load(key).catch(failed);
+  load(key).then(confirmAnswer).catch(failed);
   // Back from answering in another tab: the inbox catches up.
   addEventListener('visibilitychange', () => {
     const k = localStorage.getItem('serfa_dashboard_key');

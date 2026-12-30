@@ -543,6 +543,9 @@ async function submit() {
         authorizationPanel = authorization(submittedAction, questionId, { answer: c.answer, comment: c.comment });
         form.after(authorizationPanel);
       }
+      // Done: back to the dashboard, which confirms the answer, if this browser can read it. An action keeps its text to copy.
+      if (r.ok && out.valid === true && questionId && !action && revision === submittedRevision && localStorage.getItem('serfa_dashboard_key'))
+        location.assign('/#answered=' + encodeURIComponent(questionId));
       if (r.ok) return say('ok', '✓ Réponse enregistrée' + (out.created_at ? ' le ' + new Date(out.created_at).toLocaleString('fr-FR') : ''));
       const details = (out.error?.details ?? []).map(d => `\n${d.path || '/'} : ${d.message}`).join('');
       if (r.status !== 401 && r.status !== 403) return say('bad', `${r.status} · ${out.error?.message ?? out.error ?? r.statusText}${details}`);
