@@ -1307,15 +1307,15 @@ async fn transition(app: &App, id: String, path: &str, relayed: Relayed, secure:
         .unwrap_or(id);
     let html = banner(&title, &closure, successor, path);
     let mut res = transition_response(&raw_id, &key, secure, html);
-    // It shows text from clients: nothing on it runs, nothing loads.
+    // It shows text from clients: nothing on it runs, and nothing loads but the icon.
     res.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+        HeaderValue::from_static("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"),
     );
     res
 }
 
-/// The banner of a closed question, in French as the dashboard. `successor`
+/// The banner of a closed question. `successor`
 /// is the id that replaces it, and the link to its page when it has one.
 fn banner(
     title: &str,
@@ -1325,23 +1325,23 @@ fn banner(
 ) -> String {
     let (state, open) = match &successor {
         Some((by, link)) => (
-            format!("Archivé, remplacé par <b>{}</b>", escape(by)),
+            format!("Archived, replaced by <b>{}</b>", escape(by)),
             link.as_ref().map(|link| {
                 format!(
-                    r#"<a class="go primary" href="{}">Ouvrir {}</a>"#,
+                    r#"<a class="go primary" href="{}">Open {}</a>"#,
                     escape(link),
                     escape(by)
                 )
             }),
         ),
-        None => ("Archivé".to_owned(), None),
+        None => ("Archived".to_owned(), None),
     };
     let comment = match closure.comment.as_str() {
         "" => String::new(),
         c => format!("<blockquote>{}</blockquote>", escape(c)),
     };
     format!(
-        r#"<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · serfa</title>
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · serfa</title>
 <style>
 :root {{ --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e7e3da; --accent: #0a66d8; --wait: #b7791f; --wait-bg: #fdf3e1; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg: #161618; --card: #212124; --fg: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #5aa2ff; --wait: #f0b44c; --wait-bg: #3a2e16; }} }}
@@ -1357,8 +1357,8 @@ a.go.primary {{ background: var(--accent); color: #fff; border-color: var(--acce
 .note {{ color: var(--muted); font-size: 12px; margin: 12px 0 0; }}
 </style>
 <main><div class="card" role="alert"><h1>{title}</h1><span class="state">{state}</span>{comment}
-<nav>{open}<a class="go" href="{page}">Répondre quand même</a></nav>
-<p class="note">Une réponse envoyée maintenant est gardée, mais personne n’est prévenu.</p></div></main>"#,
+<nav>{open}<a class="go" href="{page}">Answer anyway</a></nav>
+<p class="note">An answer sent now is kept, but nobody is notified.</p></div></main>"#,
         title = escape(title),
         open = open.unwrap_or_default(),
         page = escape(page),
@@ -2339,7 +2339,7 @@ mod tests {
             request: RequestId::default(),
         };
         app.serfa.add_answer("q", None, "first".into()).unwrap();
-        let history = app.serfa.answers_after("q", 0).unwrap();
+        let history = app.serfa.get("q").unwrap().answers;
         let mut stream = Box::pin(answer_stream(subscription, history, None));
         let first = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
         assert!(first.expect("the first answer comes").is_some());

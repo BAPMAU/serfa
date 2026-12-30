@@ -1,21 +1,23 @@
 # Serfa dashboard
 
 Use the dashboard as an inbox: it opens on the forms still to answer,
-and empties to `Inbox zéro` once each has a valid answer or is archived.
-Serfa serves it at `/`. Four tabs split the forms: `À traiter` (no
+and empties to `Inbox zero` once each has a valid answer or is archived.
+Serfa serves it at `/`. Four tabs split the forms: `To answer` (no
 answer yet, or a last answer that does not match the schema),
-`Répondus`, `Archivés` (closed, cancelled or superseded, see
-[Archiving forms](#archiving-forms)), and `Tout`, each with its
-count. A closed form leaves `À traiter` and `Répondus`, and goes back
+`Answered`, `Archived` (closed, cancelled or superseded, see
+[Archiving forms](#archiving-forms)), and `All`, each with its
+count. A closed form leaves `To answer` and `Answered`, and goes back
 to one of them when it reopens. The browser tab title carries the count to answer,
 for example `(3) serfa`. Rows are grouped by the date the form last
-moved (`Aujourd’hui`, `Hier`, `Cette semaine`, `Plus ancien`), latest
+moved (`Today`, `Yesterday`, `This week`, `Older`), latest
 first. The search box filters the current tab as you type. Open a row to
-answer on its page; back on the dashboard tab, the list reloads.
+answer on its page; back on the dashboard tab, the list reloads. The interface
+is in English, whatever the language of the browser; a title stays in the
+language of its form.
 
 The example pages of the skill come back to the dashboard by themselves once
 a valid answer is saved, through `/#answered=<id>`: the dashboard confirms
-it (`Réponse à « … » enregistrée.`) and removes the fragment. The person
+it (`Answer to “…” saved.`) and removes the fragment. The person
 stays on the form when the browser has no dashboard key, since a form link
 alone does not open the dashboard, when the answer does not match the
 schema, when the form is archived, and when an
@@ -55,14 +57,14 @@ accordingly.
 - **Link.** `serfa dashboard` prints `http://<host>/#key=<key>`. It
   derives the key from the token file, as it does for form page
   links ([CLI reference](cli.md)). Keep it out of agent conversations
-  and the `brew services` log, which other accounts can read (#17).
+  and the `brew services` log, which other accounts can read.
 - **Fragment.** The browser keeps it out of the request and
   `Referer`. The page reads it, saves the key in `localStorage`, and
   removes it from the address with `history.replaceState`. The
   original URL can remain in browser history, as can a form
   link with `?key=`.
-- **Browser storage.** A cookie goes to every port on `127.0.0.1`
-  (#20), so it would reach another account's server when one of
+- **Browser storage.** A cookie goes to every port on `127.0.0.1`,
+  so it would reach another account's server when one of
   its pages opens. `localStorage` is scoped to the origin and port.
   On 4 November 2026, Chrome testing confirmed that a key saved
   by `127.0.0.1:7792` stayed hidden from `127.0.0.1:7793` and
@@ -89,7 +91,7 @@ accordingly.
 
 | Route | Access | Behavior |
 |---|---|---|
-| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Like `GET /proof` (#17) and [`/favicon.ico`](contract-v9.md#faviconico), it opens without a token or key. Serfa still validates `Host`. |
+| `GET /` | None | Serves the dashboard HTML embedded in the binary. It contains no form data. Like `GET /proof` and [`/favicon.ico`](contract-v9.md#faviconico), it opens without a token or key. Serfa still validates `Host`. |
 | `GET /forms` | Bearer or dashboard key | Returns forms newest first, with a `page_url` containing the same keyed link as `PUT /forms/{id}/page`, or `null` if there is no page. Since [contract v5](contract-v5.md#question-view), each form also carries its `closure`, `links`, and `reopened_at`. |
 | `POST /closures` | Bearer or dashboard key | Closes one or several forms, all or none ([contract v5](contract-v5.md#http-routes)). |
 | `POST /reopenings` | Bearer or dashboard key | Reopens one or several forms, all or none ([contract v5](contract-v5.md#reopening)). |
@@ -108,84 +110,85 @@ insertion order (`rowid`) and stays stable when `created_at` is identical.
 ## Form row
 
 ```text
-● Rétention des réponses : 90 jours ?                    [Répondre | ⌄]
-  non conforme · 1 réponse · réponse il y a 2 h · retention-90j
+● Keep the answers for 90 days?                            [Answer | ⌄]
+  invalid · 1 answer · last answer 2 h ago · retention-90d
 ```
 
 - **Title.** The schema's `title`, or the ID when the title is absent.
-  It links to `page_url`, as does the button: `Répondre` in the inbox,
-  `Voir` once answered. A form without a page appears in gray
-  without a link and shows `sans page`.
-- **Menu.** The arrow of the button opens the other actions: `Archiver`,
-  or `Rouvrir` on an archived row. On a phone, the button goes below the
+  It links to `page_url`, as does the button: `Answer` in the inbox,
+  `View` once answered. A form without a page appears in gray
+  without a link and shows `no page`.
+- **Menu.** The arrow of the button opens the other actions: `Archive`,
+  or `Reopen` on an archived row. On a phone, the button goes below the
   text, which takes the whole width.
-- **Status.** The latest answer determines the status. In the current
-  UI, `en attente` means no answer yet, `répondu` means a valid answer
-  or a comment only, and `non conforme` means `valid: false`.
+- **Status.** The latest answer determines the status:
+  `pending` means no answer yet, `answered` means a valid answer
+  or a comment only, and `invalid` means `valid: false`.
 - **Other fields.** Each row shows the number of answers, the time since
-  the form last moved (`créé` without an answer, then `réponse` or
-  `répondu` with the time of the last answer, as in `il y a 2 h`,
-  meaning “2 hours ago”), and the form ID. A form that reopened
-  since its last answer shows `rouvert` and that time.
-- **Closed form.** The status reads `archivé`. The closure comment
-  follows the ID, between `«` and `»`. The row dates from its closure
-  (`archivé il y a 2 h`), whatever was answered since, and its button
-  reads `Voir`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
-- **Superseded form.** `remplacé par →` follows the status, with the
+  the form last moved (`created` without an answer, then `last answer` or
+  `answered` with the time of the last answer, as in `2 h ago`), and the
+  form ID. A form that reopened
+  since its last answer shows `reopened` and that time.
+- **Closed form.** The status reads `archived`. The closure comment
+  follows the ID, between `“` and `”`. The row dates from its closure
+  (`archived 2 h ago`), whatever was answered since, and its button
+  reads `View`: the page shows the closure banner ([contract v5](contract-v5.md#transition-page)).
+- **Superseded form.** `replaced by →` follows the status, with the
   successor's ID, linked to its page when the list has one. The link shows
   whether the form is closed or reopened.
-- **Untrusted content (#17).** IDs, titles, and other data come from
+- **Untrusted content.** IDs, titles, and other data come from
   untrusted clients. The dashboard inserts them as text with
   `textContent`. The prototype was tested with an ID containing
   `<script>…` and a title containing `<img onerror>`.
 
 ## Archiving forms
 
-The dashboard says `Archiver` where the CLI and the contract say `close`
+The dashboard says `Archive` where the CLI and the contract say `close`
 with `cancelled`: in an inbox, it also fits a form already answered.
-Each open row has a checkbox, and `Archiver` in its menu. Picking a form
+Each open row has a checkbox, and `Archive` in its menu. Picking a form
 opens a bar above the list: the count picked, an optional comment,
-`Archiver` and `Annuler`, and a reminder that an agent waiting for the
-answer stops. The menu picks its form alone. `Archiver`, or Enter
+`Archive` and `Cancel`, and a reminder that an agent waiting for the
+answer stops. The menu picks its form alone. `Archive`, or Enter
 in the comment, cancels every picked form at once with that one
 comment, through `POST /closures` with the dashboard key
 ([contract v5](contract-v5.md#http-routes)).
 
 ```text
-[2 sélectionnés] [Plus utile après la réunion      ] [Archiver] [Annuler]
-☑ ● Langue de la doc publique                            [Répondre | ⌄]
+[2 selected] [No longer needed after the meeting   ] [Archive] [Cancel]
+☑ ● Language of the public docs                            [Answer | ⌄]
 ```
 
 The server closes all the picked forms or none. On a refusal, for
 example a form closed meanwhile in another tab, the bar shows
-`Rien n’a été archivé :` and the reason, keeps the selection, and the list
+`Nothing was archived:` and the reason, keeps the selection, and the list
 reloads. A comment [too long for the forms picked](contract-v8.md#closing-many-forms)
 stays in the bar, which says to shorten it or to archive fewer forms at once:
 1,000 forms, the most at once, take a comment of 1,048 bytes. The dashboard only cancels: superseding a form with another
 goes through `serfa close --superseded-by`.
 
-The menu of an archived row has `Rouvrir` instead, which reopens that form
+The menu of an archived row has `Reopen` instead, which reopens that form
 through `POST /reopenings`. The agent that waited for the answer left at
 the closure, and serfa cannot call it back. A notice says so and gives a
-message to paste to it, with a `Copier` button. An answer sent just before
+message to paste to it, with a `Copy` button. An answer sent just before
 the closure may not have been handled, and serfa cannot tell: the message
 has the agent read the form again, handle the answers it has not
 handled, then watch after the answers it read, if it still needs one.
 
 ```text
-« Langue de la doc publique » est rouvert. L’agent qui l’attendait ne revient pas seul : colle-lui ce message.
-[Le formulaire Serfa langue-doc est rouvert. Relis-le avec serfa show langue-doc --json et traite les
- réponses que tu n’as pas encore traitées. S’il te faut encore une réponse, reprends l’attente avec
- serfa watch langue-doc --after N --json, où N est le nombre de réponses relues.] [Copier] [Fermer]
+“Language of the public docs” is reopened. The agent that waited for it does not come back by itself:
+paste this message to it.
+[The Serfa form docs-language is reopened. Read it again with serfa show docs-language --json and handle
+ the answers you have not handled yet. If you still need an answer, resume the wait with serfa watch
+ docs-language --after N --json, where N is the number of answers you just read.] [Copy] [Dismiss]
 ```
 
 ## Search
 
 The page matches substrings in the title or ID, ignoring case and accent
-marks. For example, `retention` matches `Rétention`. It filters on every
+marks. For example, `resume` matches `Résumé`. It filters on every
 keystroke in the browser, within the current tab. An empty search shows
-the whole tab. An empty result shows `Aucun résultat.` (“No results.”).
-An empty `À traiter` tab, with forms elsewhere, shows `Inbox zéro`.
+the whole tab. An empty result shows `No results.`.
+An empty `To answer` tab, with forms elsewhere, shows `Inbox zero`.
 
 ## Prototype decisions
 
@@ -202,31 +205,9 @@ An empty `À traiter` tab, with forms elsewhere, shows `Inbox zéro`.
 | Authentication | A dashboard key in the link fragment, stored in `localStorage` and sent in `Authorization`. | A cookie would reach another account's server on another port with a key that can read every form and enable replies, close to the rejected idea of putting the account token in a cookie. A single-use code would require server state and a command for each open, for little benefit over a fragment that stays in the browser. |
 | Row and API | Keep the prototype row and the shape of `GET /forms`. Return the newest forms first and add `page_url`. The page computes the status and count. | A summary API would add a second form representation to maintain and test. Showing an answer excerpt would double the row height and add untrusted content. |
 
-## Prototype browser checks
+## What `serfa dashboard` computes
 
-The prototype ran in the built-in browser against the Rust server from
-`main` with disposable data. Before `/` and the dashboard key existed,
-a temporary proxy implemented the two new routes on one origin. It
-served the page, accepted the key on `GET /forms`, reversed the
-order, added `page_url`, and forwarded other requests unchanged.
-
-- Without a key, the page asks for the link.
-- The link saves the key, removes it from the address, and loads the
-  newest forms first.
-- Search filters for `retention`, `POC`, and a term with no match.
-- A row opens the form page through the v2 transition page and
-  the submitted answer is accepted.
-- An invalid key clears the stored key.
-
-Pasting a link into a tab already open at `/` changes only the fragment
-by default. The dashboard reloads on `hashchange` to handle this.
-The built-in browser isolates storage by tab, so a second tab cannot
-retrieve the saved key. Persistence was verified in Chrome with a
-persistent profile.
-
-## What `serfa dashboard` computes (#34)
-
-The command prints the link. The server already accepts it (#33).
+The command prints the link to the dashboard.
 
 - **Token.** Read `token` beside the database, as for other commands.
   A missing token gives exit code `7`. See the [CLI reference](cli.md).
@@ -238,7 +219,7 @@ The command prints the link. The server already accepts it (#33).
 - **Link.** `http://<addr>/#key=<key>`. `<addr>` comes from
   `--addr` or `SERFA_ADDR` and defaults to `127.0.0.1:7777`.
   Only loopback addresses are allowed, with `localhost` rejected
-  (#17) because a browser could resolve it to `[::1]`, where another
+  because a browser could resolve it to `[::1]`, where another
   account can listen while Serfa runs on `127.0.0.1`. The command keeps the
   written address. Form page links use the host from the browser
   request and stay on that origin. With a
@@ -247,26 +228,3 @@ The command prints the link. The server already accepts it (#33).
   out of command arguments, since `open <link>` exposes it to `ps`,
   and out of the `brew services` log. Run `serfa dashboard` as a person
   so the link stays out of agent conversations.
-
-## Production browser checks (#33)
-
-The server from the implementation branch ran on a temporary port with
-disposable data in the built-in browser. Without a key, the page asks for
-the link. Pasting it into a tab at `/` reloads the page, saves the key,
-and clears the fragment. The forms appear newest first. An ID with
-`<script>alert(1)</script>` and a title with `<img src=x onerror=alert(2)>`
-render as plain text. Search filters correctly: `couleur` works,
-`retention` matches `Rétention`, `POC` works, and an absent term gives
-`Aucun résultat.`. A form without a page is gray and has no link.
-Clicking a row passes through the v2 transition page to the form.
-After submitting an answer, the row shows `répondu`. A wrong key clears
-the stored one.
-
-## Implementation issues
-
-Milestone 4.
-
-| Issue | Scope | Depends on |
-|---|---|---|
-| #33 | `GET /` and the page, dashboard key, ordered `GET /forms` with `page_url`, and contract | #13 |
-| #34 | `serfa dashboard` prints the link | #33, #25 |

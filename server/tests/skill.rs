@@ -124,3 +124,29 @@ fn the_latest_contract_is_the_one_to_read() {
         assert!(text.contains(&pointer), "{name} does not name {pointer}");
     }
 }
+
+/// The screens are in English only, whatever the language of the browser: a
+/// text in another language, spotted by its accents, does not come back. The
+/// banner of an archived form is in `the_page_link_of_a_closed_question_says_so`.
+#[test]
+fn the_screens_are_in_english() {
+    const PAGE: &str = include_str!("../../skills/serfa/page.html");
+    const DASHBOARD: &str = include_str!("../src/dashboard.html");
+    const DECISION: &str = include_str!("../../skills/serfa/briefing.json");
+    const RELEASE: &str = include_str!("../../examples/quickstart/schema.json");
+    for (name, text) in [
+        ("dashboard.html", DASHBOARD),
+        ("page.html", PAGE),
+        ("briefing.html", BRIEFING),
+        ("briefing.json", DECISION),
+        ("quickstart/schema.json", RELEASE),
+    ] {
+        if name.ends_with(".html") {
+            assert!(text.contains(r#"<html lang="en">"#), "{name}");
+            assert!(!text.contains("fr-FR"), "{name}");
+        }
+        let accented = |c: char| c.is_alphabetic() && !c.is_ascii();
+        let line = text.lines().find(|line| line.contains(accented));
+        assert_eq!(line, None, "{name}");
+    }
+}

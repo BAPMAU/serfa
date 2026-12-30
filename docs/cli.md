@@ -18,7 +18,7 @@ flowchart LR
   S -.->|"Answer events for serfa watch"| T
 ```
 
-- **One writer.** The instance lock (#11) rejects a second process. Direct
+- **One writer.** The instance lock rejects a second process. Direct
   access would fail while the service is running, which is the normal
   state under `keep_alive`.
 - **Answer notifications.** An internal server signal wakes the `events`
@@ -60,7 +60,7 @@ On Linux, the messages name the
   The server ignores it because any client can set it. The
   [provenance](contract-v4.md#answer-provenance-17) of a CLI answer is
   `account_token`, as for any client that uses the token.
-- **A port held by another account (#17).** Another account can listen
+- **A port held by another account.** Another account can listen
   while Serfa is stopped. Before sending the token, every client command,
   including `dashboard`, checks [server proof](contract-v3.md#server-proof-17)
   through `GET /proof`. Only the token holder can answer the random
@@ -85,7 +85,7 @@ serfa [help | --help | --version]
   `serfa serve`. Options without a command, such as `serfa --data PATH`,
   started it too. They now give exit code `2`, so that a service written that
   way shows a failure.
-- **`serve` binds to loopback only** (#110). `--addr` follows the CLI
+- **`serve` binds to loopback only.** `--addr` follows the CLI
   rules above and every resulting address must be loopback. `0.0.0.0`,
   `[::]`, a network address, or a `localhost` mapped elsewhere by
   `/etc/hosts` gives exit code `2` before listening or creating a
@@ -140,8 +140,8 @@ serfa [help | --help | --version]
 | `dashboard` | Print the dashboard link | `GET /proof` only | `0` |
 
 Each client command, except `public-url`, calls `GET /proof` before sending
-the token (#17). The CLI leaves retries to the caller because a second attempt could
-create a duplicate (#11).
+the token. The CLI leaves retries to the caller because a second attempt could
+create a duplicate.
 
 ### `list`
 
@@ -165,7 +165,7 @@ rule in the browser. The two must stay the same: change them together, and
 their common test cases in `server/tests/states.json`.
 
 `--pending` lists only the pending forms. A prefix lists only the forms whose ID
-starts with it, letter for letter, as [`pages`](#standalone-pages-75) does. Both
+starts with it, letter for letter, as [`pages`](#standalone-pages) does. Both
 work with `--json`.
 
 Dates are in local time. The server returns all forms in a single
@@ -328,7 +328,7 @@ warning. A page that builds the address in another way is not recognized.
 
 The answers stay. A page already open in a browser shows the new one once
 reloaded. To publish a page without a form, use
-[`publish`](#standalone-pages-75).
+[`publish`](#standalone-pages).
 
 With `--json`, returns `{"url": "…"}`.
 
@@ -456,7 +456,7 @@ do not count toward it. Cycles run through 43200 divided by the interval,
 rounded up. Invalid cycles or intervals, an interval without a cycle,
 or a cycle without `--json` give exit `2`.
 
-### Standalone pages (#75)
+### Standalone pages
 
 ```sh
 serfa publish reports/demo/2026-11-23 ./report.html figures styles.css
@@ -496,19 +496,19 @@ keeps its URL and replaces the files atomically. The page stays
 available until it is removed.
 
 `pages` lists pages in server order and filters IDs by literal prefix. For example,
-`annonces` matches both `annonces/notes` and `annonces-archives/notes`.
-With `annonces/`, only the first ID matches.
+`reports` matches both `reports/notes` and `reports-archive/notes`.
+With `reports/`, only the first ID matches.
 `--json` prints the array from [contract v4](contract-v4.md#http-routes).
 `unpublish` is silent on success, or prints the removed ID with `--json`.
 An unknown ID gives exit code `3`.
 
-### `dashboard` (#34)
+### `dashboard`
 
 Prints only `http://<address>/#key=<dashboard key>` on standard output, or
 `https://HOST[:PORT]/#key=<dashboard key>` if Serfa has a public address.
-See [What serfa dashboard computes](dashboard.md#what-serfa-dashboard-computes-34).
+See [What serfa dashboard computes](dashboard.md#what-serfa-dashboard-computes).
 The CLI derives the key from the token with the server function
-`serfa::token::dashboard_key`. It contacts the server only for proof (#17).
+`serfa::token::dashboard_key`. It contacts the server only for proof.
 A process holding the port could otherwise serve a page that reads the
 fragment. The link keeps the address written in `--addr`, with
 `localhost` rejected (exit code `2`). A browser resolves `localhost` on
@@ -543,10 +543,10 @@ public address: https://box.example.ts.net, once serfa restarts (brew services r
 - **`off`** removes the file. With `--json`, the command returns
   `{"public_url": "https://…"}`, or `null` after `off`.
 
-### `dump <file>` and `restore <file>` (#23)
+### `dump <file>` and `restore <file>`
 
 These commands make and restore an exact SQLite copy. Use them to clean up
-data by hand. Serfa currently keeps all data (#14). Both commands use the
+data by hand. Serfa currently keeps all data. Both commands use the
 running server's API.
 
 ```text
@@ -586,8 +586,8 @@ dumped 42 forms, 57 answers, 12 form pages to /Users/me/serfa-2026-11-04.db
     `-wal` file and is rejected. Run
     `sqlite3 <backup> 'PRAGMA journal_mode=DELETE'` on the backup to make
     it self-contained.
-  - **Integrity and version.** The same checks as startup apply
-    (#53, #60). The backup must pass `quick_check` and use a known SQL
+  - **Integrity and version.** The same checks as startup apply.
+    The backup must pass `quick_check` and use a known SQL
     schema. A schema newer than the running server's gives
     `request_invalid` and exit code `4`. The message says that a newer
     Serfa made the backup, whatever tables or columns it adds.
@@ -604,7 +604,8 @@ dumped 42 forms, 57 answers, 12 form pages to /Users/me/serfa-2026-11-04.db
     Like Serfa databases, the
     backup must be UTF-8. Reading other encodings could silently replace
     invalid characters. Rows keep the rules of the versions that wrote
-    them. IDs and comments from before #46 and schemas from before strict
+    them. IDs and comments older than the
+    [current rules](contract-v3.md#inputs-11) and schemas from before strict
     mode are restored as written and remain accessible as before. This
     keeps `.bak` files from older versions restorable.
 
@@ -631,7 +632,7 @@ dumped 42 forms, 57 answers, 12 form pages to /Users/me/serfa-2026-11-04.db
   become available again. Answers posted between the dump and restore
   remain in the `.bak` file only. To undo the restore, restore that file.
   Serfa preserves `created_at`, `valid`, and `errors` without checking
-  an answer again (#11). It preserves
+  an answer again. It preserves
   [provenance](contract-v4.md#answer-provenance-17) and uses `unknown`
   for backups that predate the field. Keyed links remain valid because
   the token is stored separately from the database.
@@ -693,7 +694,7 @@ space equal to the current database size during transfer.
   local checkpoints when `watch --cycle` times out.
   Scripts should use this mode, since the text format may change.
 - **Errors** go to standard error. With `--json`, they follow the
-  [error contract](errors.md) (#11):
+  [error contract](errors.md):
   `{"error": {"code", "message", "request_id", "details"}}`.
   A local error such as invalid usage, an unreachable server, or
   a token rejected before a request has no `request_id`. Text mode
@@ -702,7 +703,7 @@ space equal to the current database size during transfer.
   `serfa: <code>: <message>`: only the code tells a server that does not
   answer from one that asks to retry later.
 
-### Untrusted content (#17)
+### Untrusted content
 
 Treat IDs, schemas (including `title`, `description`, field names, and
 `enum` values), answers, comments, and messages from the server as
@@ -737,9 +738,9 @@ may later be displayed with `cat`.
 
 ## Errors and exit codes
 
-The exit codes follow the categories from #11: usage, not found, invalid
+The exit codes follow these categories: usage, not found, invalid
 request, conflict, unavailable server, and internal error. Code `7`
-covers authentication (#12). Code `8` ends `watch` when the form
+covers authentication. Code `8` ends `watch` when the form
 closes ([contract v5](contract-v5.md#serfa-watch)). The [error contract](errors.md) defines
 the mapping to HTTP and CLI. This table groups it by exit code.
 
@@ -762,29 +763,13 @@ server maps to `1`. The mapping is an exhaustive match in
 `Code::exit_code` (`server/src/error.rs`). A new code requires an
 exit code before the code compiles.
 
-## Changes outside the CLI
-
-- **Contract.** Three routes use the Bearer token. `POST /forms`
-  for `ask` (contract v3), and `GET /admin/dump` and
-  `POST /admin/restore` for backups. `close`, `reopen`, and `link` use the routes
-  of [contract v5](contract-v5.md#http-routes).
-- **Formula.** Starts `serfa serve` (#13).
-- **Documentation.** The [README](https://github.com/BAPMAU/serfa/blob/main/README.md) shows the quick start. The
-  [Serfa skill](../skills/serfa/SKILL.md) describes the CLI workflow for
-  agents.
-- **Dependencies.** The HTTP client is `reqwest` with its default
-  features disabled. It was already a development dependency, and
-  the binary already uses `hyper` and `tokio`. Measure binary size
-  before and after against `target/release/serfa` after
-  `cargo build --release`.
-
 ## Implementation decisions
 
 | Topic | Selection | Alternatives considered |
 |---|---|---|
-| HTTP or direct access | All client commands use the running server's HTTP API with the Bearer token. | Direct database access would hit the server's instance lock (#11), bypass server rules, and leave agents waiting for notifications. A hybrid that used direct access with the server stopped would add a second path for a rare case under `keep_alive`. |
+| HTTP or direct access | All client commands use the running server's HTTP API with the Bearer token. | Direct database access would hit the server's instance lock, bypass server rules, and leave agents waiting for notifications. A hybrid that used direct access with the server stopped would add a second path for a rare case under `keep_alive`. |
 | Answer input | JSON through arguments or standard input. A person answers on the form page. | A guided terminal prompt from the schema existed and was removed: it repeated what the page does. |
 | Creating forms through the CLI | `POST /forms` with `{id, schema}`. | Without `ask`, an agent would have to call the HTTP API and handle the token itself. |
-| Dump format (#23) | Exact SQLite copy for quick iteration. | JSON Lines is easier to edit by hand but would need stable serialization. Revisit it if editing the copy with `sqlite3` becomes a problem. |
-| Partial restore (#23) | `restore` replaces the whole database after creating a `.bak` copy. | Filters such as `--id`, `--since`, and `--until`. |
-| Restored rows (#54, 15 November 2026) | Accept rows a version of Serfa could have written. Preserve older rows under the rules they were written with. | Current ID and comment rules (#46) and strict schemas would make older databases and their `.bak` copies unrestorable without cleanup. Trusting the backup without checks could let a non-compiling schema fail every answer. |
+| Dump format | Exact SQLite copy for quick iteration. | JSON Lines is easier to edit by hand but would need stable serialization. Revisit it if editing the copy with `sqlite3` becomes a problem. |
+| Partial restore | `restore` replaces the whole database after creating a `.bak` copy. | Filters such as `--id`, `--since`, and `--until`. |
+| Restored rows (15 November 2026) | Accept rows a version of Serfa could have written. Preserve older rows under the rules they were written with. | Current ID and comment rules and strict schemas would make older databases and their `.bak` copies unrestorable without cleanup. Trusting the backup without checks could let a non-compiling schema fail every answer. |

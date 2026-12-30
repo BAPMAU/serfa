@@ -5,6 +5,9 @@ v5, v4 and v3. V10 changes how Serfa reads a [schema](#schemas): the name of a
 field is never taken for a keyword, and a reference leads where JSON Schema says.
 It adds no route and no error code.
 
+The interface is now [in English only](#an-interface-in-english), and the page of an
+archived form [shows the Serfa icon](#the-icon-of-the-transition-page).
+
 ## Schemas
 
 This section replaces what [contract v3](contract-v3.md#schemas-11) says of
@@ -46,11 +49,39 @@ takes them. Each new answer is checked by the rules above:
   simpler schema that [supersedes it](contract-v5.md).
 - An answer already stored keeps its verdict.
 
+## An interface in English
+
+The interface of Serfa is in English only, whatever the language of the browser:
+the dashboard, the page of an archived form, and the buttons and messages of the
+example pages of the skill. What a form says stays in the language it was written
+in. Nothing in the HTTP API or in the command line changes, and a form keeps the
+page it was created with.
+
+The texts that earlier contracts quote become:
+
+| Where | Before | v10 |
+|---|---|---|
+| [Transition page](contract-v5.md#transition-page), cancelled form | `Archivé` | `Archived` |
+| The same, superseded form | `Archivé, remplacé par <id>` | `Archived, replaced by <id>` |
+| Its buttons | `Ouvrir <id>`, `Répondre quand même` | `Open <id>`, `Answer anyway` |
+| Dashboard, [comment too long](contract-v8.md#closing-many-forms) | `Rien n’a été archivé : …` | `Nothing was archived: this comment is too long for 1000 forms at once. Shorten it, or archive fewer forms at once.` |
+
+## The icon of the transition page
+
+The page that says a form is archived can load an image from Serfa, so its tab
+shows [the icon](contract-v9.md#faviconico). Everything else stays blocked, and
+the [frame directive](contract-v9.md#in-a-frame) stays last:
+
+```text
+default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'
+```
+
 ## Threat model
 
 | Surface | Protection | Test |
 |---|---|---|
 | Schema that takes long to check, for each answer | An estimate of its cost has a limit, checked before the schema is compiled. The name of a field does not change it. | `a_name_is_never_a_keyword`, `a_reference_is_read_from_its_own_id`, `a_dynamic_reference_counts_the_costliest_target`, `only_an_embedded_meta_schema_has_a_fixed_cost` |
+| Page of an archived form, which shows text from clients | It loads images from Serfa only, runs no script, and escapes every text it shows. | `the_page_link_of_a_closed_question_says_so` |
 
 ## Decisions (30 December 2026)
 
@@ -59,3 +90,4 @@ takes them. Each new answer is checked by the rules above:
 | Who resolves a reference | The validator's own library | Serfa's own reading: it differed from the validator on an `$id` in a subschema, so it refused good schemas and could count the wrong target. |
 | A form that exists, with a reference to nothing that no other part leads to | Restored, answers validated | Refusing it as in a new form: it worked, and one such form would stop a whole restore. |
 | A form past the limit now that more of it counts | Answers kept, “not checked” | Closing the form, or refusing the answer: what the person wrote would be lost. |
+| Language of the interface | English only, even around a form in another language. | Following the language of the browser: every text to write and check in each language. Having the agent translate its copy of a page: a chance to break the page each time. |
