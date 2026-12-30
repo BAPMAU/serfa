@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use reqwest::{Method, Url};
 use rustix::fd::AsFd;
 use rustix::fs::{Dir, Mode, OFlags, open, openat};
+use rustix::io::Errno;
 use serde::Deserialize;
 
 use super::{Client, Failure, client, out, text};
@@ -129,6 +130,7 @@ fn archive(page: &Path, resources: &[PathBuf]) -> Result<Vec<u8>, Failure> {
         tar: tar::Builder::new(Vec::new()),
         paths: BTreeSet::new(),
         remaining: MAX_BYTES,
+        root: root.to_owned(),
     };
     let html = bundle.read_file(index, "index.html")?;
     bundle.append("index.html", &html)?;
@@ -174,9 +176,25 @@ struct Bundle {
     tar: tar::Builder<Vec<u8>>,
     paths: BTreeSet<String>,
     remaining: usize,
+    /// The folder of the HTML file, where resources are looked for.
+    root: PathBuf,
 }
 
+/// What the Finder leaves in a folder that a person opened: skipped in a
+/// folder to publish, and the only name that is.
+const FINDER_FILE: &str = ".DS_Store";
+
 impl Bundle {
+    /// A resource that does not open. One that is not there says where it
+    /// was looked for: not in the current folder.
+    fn not_opened(&self, path: &Path, e: Errno) -> Failure {
+        if e == Errno::NOENT {
+            let root = self.root.display();
+            return local_error(path, format!("not found in {root}, the HTML file's folder"));
+        }
+        local_error(path, e)
+    }
+
     fn add_resource(&mut self, root: impl AsFd, path: &Path) -> Result<(), Failure> {
         let relative: PathBuf = path.components().collect();
         let name = relative
@@ -198,7 +216,7 @@ impl Bundle {
             .map_err(|e| local_error(path, e))?;
         for parent in parents {
             directory = openat(&directory, *parent, READ | OFlags::DIRECTORY, Mode::empty())
-                .map_err(|e| local_error(path, e))?;
+                .map_err(|e| self.not_opened(path, e))?;
         }
         self.add_entry(&directory, file, name)
     }
@@ -210,7 +228,7 @@ impl Bundle {
         }
         let file = openat(parent, name, READ, Mode::empty())
             .map(File::from)
-            .map_err(|e| local_error(here, e))?;
+            .map_err(|e| self.not_opened(here, e))?;
         if file.metadata().map_err(|e| local_error(here, e))?.is_dir() {
             for entry in Dir::read_from(&file).map_err(|e| local_error(here, e))? {
                 let entry = entry.map_err(|e| local_error(here, e))?;
@@ -218,7 +236,7 @@ impl Bundle {
                     .file_name()
                     .to_str()
                     .map_err(|e| local_error(here, e))?;
-                if !matches!(name, "." | "..") {
+                if !matches!(name, "." | ".." | FINDER_FILE) {
                     self.add_entry(&file, name, &format!("{path}/{name}"))?;
                 }
             }

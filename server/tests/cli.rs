@@ -2425,6 +2425,57 @@ async fn publish_refuses_before_sending() {
     assert_eq!(exit(&published), 0, "{}", stderr(&published));
 }
 
+/// The `.DS_Store` that the Finder leaves in a folder is not published, and
+/// does not refuse the folder; any other file out of the rule still does.
+#[tokio::test]
+async fn publish_skips_the_file_of_the_finder() {
+    let srv = start(|_, _| {}).await;
+    let site = srv.dir.path().join("site");
+    let nested = site.join("figures/more");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(site.join("report.html"), "<p>page</p>").unwrap();
+    std::fs::write(nested.join("a.txt"), "a").unwrap();
+    std::fs::write(site.join("figures/.DS_Store"), "Bud1").unwrap();
+    std::fs::write(nested.join(".DS_Store"), "Bud1").unwrap();
+    let source = site.join("report.html").display().to_string();
+    let o = srv.cli(&["publish", "demo", &source, "figures"]).await;
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    let o = srv.cli(&["pages", "--json"]).await;
+    let pages: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(pages[0]["files"], 2, "the HTML file and a.txt: {pages}");
+
+    // Named on the command line, it is refused as any file of its kind.
+    let o = srv
+        .cli(&["publish", "demo", &source, "figures/.DS_Store"])
+        .await;
+    assert_eq!(exit(&o), 4, "{}", stderr(&o));
+    std::fs::write(nested.join(".hidden"), "x").unwrap();
+    let o = srv.cli(&["publish", "demo", &source, "figures"]).await;
+    assert_eq!(exit(&o), 4);
+    assert!(stderr(&o).contains("figures/more/.hidden: "));
+}
+
+/// A path that is not there says which folder it was looked for in: the one
+/// of the HTML file, not the current one.
+#[tokio::test]
+async fn publish_says_where_it_looked() {
+    let srv = start(|_, _| {}).await;
+    // As the system names it: /private/var… on macOS.
+    let site = srv.dir.path().canonicalize().unwrap().join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("report.html"), "<p>page</p>").unwrap();
+    let source = site.join("report.html").display().to_string();
+    for missing in ["nowhere.png", "no/where.png"] {
+        let o = srv.cli(&["publish", "demo", &source, missing]).await;
+        assert_eq!(exit(&o), 4, "{}", stderr(&o));
+        let said = format!(
+            "serfa: {missing}: not found in {}, the HTML file's folder\n",
+            site.display()
+        );
+        assert_eq!(stderr(&o), said);
+    }
+}
+
 /// Only a local reference missing from the bundle is warned of: an absolute
 /// URL, with or without its scheme, points outside on purpose.
 #[tokio::test]

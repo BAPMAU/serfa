@@ -465,8 +465,10 @@ serfa unpublish reports/demo/2026-11-23
 ```
 
 `publish` serves the HTML as `index.html` and preserves relative paths of
-the assets listed on the command line. Listing a directory includes its
-contents recursively. The CLI rejects paths outside the HTML directory.
+the assets listed on the command line. A relative path starts from the
+directory of the HTML file, not from the current one. Listing a directory
+includes its contents recursively, except the `.DS_Store` files that the
+macOS Finder leaves. The CLI rejects paths outside the HTML directory.
 It follows no symbolic links when opening the HTML, its parent
 directories, or its assets, except macOS aliases `/tmp` and `/var`. The
 CLI exits with `4` before uploading if a file is not regular, uses an
