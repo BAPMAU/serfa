@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright-core';
+import { pale } from './contrast.mjs';
 
 let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
@@ -170,3 +171,109 @@ test('a refused reopening says why and leaves the question archived', async t =>
   assert.equal(await page.locator('#message').isHidden(), true);
   await page.getByRole('button', { name: /^Archived\s*1$/ }).waitFor();
 });
+
+// serfa answers, but cannot serve the list now (docs/errors.md): that is not a stopped serfa.
+const busy = route => route.fulfill({ status: 503, json: { error: { code: 'server_busy', message: 'serfa is busy: try again' } } });
+const back = page => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+
+test('a list that serfa cannot give keeps the one on screen, says why and can be tried again', async t => {
+  const { page } = await inbox(t, [200, []]);
+  await page.route(origin + '/forms', busy);
+  await back(page);
+  await page.getByText('Serfa cannot give the list now: 503 · serfa is busy: try again', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Cannot reach/).count(), 0);
+  assert.equal(await page.locator('li.q').count(), 3, 'the list stays');
+  await page.unroute(origin + '/forms', busy);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.locator('#trouble').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('li.q').count(), 3);
+
+  // With no list yet, the same: back from a form, the confirmation comes with the list.
+  await page.route(origin + '/forms', busy);
+  await page.evaluate(() => { location.hash = 'answered=b'; });
+  await page.getByText(/^Serfa cannot give the list now: 503/).waitFor();
+  assert.equal(await page.getByText('Loading…').count(), 0);
+  await page.route(origin + '/forms', route => route.fulfill({ json: [
+    { ...ask('b', 'Question B'), answers: [{ comment: 'x', valid: true, created_at: at(0) }] }, ask('c', 'Question C')] }));
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.getByText('Answer to “Question B” saved.').waitFor();
+  assert.equal(await page.locator('li.q').count(), 1);
+
+  // A key that no longer opens anything is not a trouble of serfa.
+  await page.route(origin + '/forms', busy);
+  await back(page);
+  await page.locator('#trouble').waitFor();
+  await page.route(origin + '/forms', route => route.fulfill({ status: 401, json: {} }));
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.getByText(/^Open the dashboard with the link/).waitFor();
+  assert.equal(await page.locator('#trouble').isHidden(), true);
+});
+
+test('a serfa that does not answer is said so, and the list stays', async t => {
+  const { page } = await inbox(t, [200, []]);
+  const stopped = route => route.abort();
+  await page.route(origin + '/forms', stopped);
+  await back(page);
+  await page.getByText(/^Cannot reach Serfa: /).waitFor();
+  assert.equal(await page.locator('li.q').count(), 3);
+  await page.getByRole('button', { name: 'Try again' }).waitFor();
+});
+
+test('an archiving that worked is not reported as a failure when the list cannot follow', async t => {
+  const { page, posts } = await inbox(t, [200, []]);
+  await page.getByRole('checkbox', { name: 'Select Question A' }).check();
+  await page.route(origin + '/forms', busy);
+  await page.locator('#close').click();
+  await page.getByText(/^Serfa cannot give the list now: 503/).waitFor();
+  assert.equal(posts.length, 1);
+  assert.equal(await page.locator('#act').isHidden(), true);
+  assert.equal(await page.getByText(/Cannot reach|Nothing was archived/).count(), 0);
+});
+
+test('a tab keeps the focus once it is opened, and when the list reloads', async t => {
+  const { page } = await inbox(t, [200, []]);
+  const focused = () => page.evaluate(() => document.activeElement.textContent);
+  await page.getByRole('button', { name: /^Answered/ }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('No forms.').waitFor();
+  assert.match(await focused(), /^Answered/);
+  await page.keyboard.press('Tab');
+  assert.match(await focused(), /^Archived/, 'the next tab is one key away');
+  const reloaded = page.waitForResponse(origin + '/forms');
+  await back(page);
+  await reloaded;
+  await page.waitForTimeout(100);
+  assert.match(await focused(), /^Archived/);
+});
+
+for (const scheme of ['light', 'dark']) {
+  test(`every text of the dashboard is readable, ${scheme}`, async t => {
+    const day = 86400000, ago = n => new Date(Date.now() - n * day).toISOString();
+    const { page } = await inbox(t, [409, { error: { code: 'form_closed', message: 'closed already' } }], archived);
+    await page.emulateMedia({ colorScheme: scheme });
+    const answered = valid => [{ comment: 'x', valid, created_at: ago(1) }];
+    await page.route(origin + '/forms', route => route.fulfill({ json: [ask('a', 'Pending'), { ...ask('b', 'No page'), page_url: null },
+      { ...ask('c', 'Invalid'), answers: answered(false) }, { ...ask('d', 'Answered'), answers: answered(true) },
+      { ...ask('e', 'Archived'), ...archived }] }));
+    await page.reload();
+    await page.getByRole('button', { name: /^All/ }).click();
+    await page.getByRole('checkbox', { name: 'Select Pending' }).check();
+    await page.locator('#close').click();
+    await page.getByText(/^Nothing was archived/).waitFor();
+    await page.locator('li.q', { hasText: 'Archived' }).locator('summary').click();
+    await page.getByRole('button', { name: 'Reopen' }).click();
+    await page.getByText(/^Nothing was reopened/).waitFor();
+    await page.locator('li.q summary').first().click();
+    assert.deepEqual(await pale(page), []);
+    await page.route(origin + '/forms', busy);
+    await back(page);
+    await page.getByText(/503/).waitFor();
+    assert.deepEqual(await pale(page), []);
+    // The confirmation of an answer, and an empty inbox.
+    await page.route(origin + '/forms', route => route.fulfill({ json: [{ ...ask('d', 'Answered'), answers: answered(true) }] }));
+    await page.evaluate(() => { location.hash = 'answered=d'; });
+    await page.getByText('Answer to “Answered” saved.').waitFor();
+    await page.getByText('Inbox zero').last().waitFor();
+    assert.deepEqual(await pale(page), []);
+  });
+}

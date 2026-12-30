@@ -1343,7 +1343,7 @@ fn banner(
     format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · serfa</title>
 <style>
-:root {{ --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e7e3da; --accent: #0a66d8; --wait: #b7791f; --wait-bg: #fdf3e1; }}
+:root {{ --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e7e3da; --accent: #0a66d8; --fill: #0a66d8; --wait: #8f5c12; --wait-bg: #fdf3e1; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg: #161618; --card: #212124; --fg: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #5aa2ff; --wait: #f0b44c; --wait-bg: #3a2e16; }} }}
 body {{ font: 14px/1.45 -apple-system, system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; }}
 main {{ max-width: 560px; margin: 12vh auto 0; padding: 0 16px; }}
@@ -1353,7 +1353,7 @@ h1 {{ font-size: 17px; margin: 0 0 10px; overflow-wrap: anywhere; }}
 blockquote {{ margin: 14px 0 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }}
 nav {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }}
 a.go {{ text-decoration: none; padding: 6px 14px; border-radius: 8px; color: var(--accent); border: 1px solid var(--line); }}
-a.go.primary {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
+a.go.primary {{ background: var(--fill); color: #fff; border-color: var(--fill); }}
 .note {{ color: var(--muted); font-size: 12px; margin: 12px 0 0; }}
 </style>
 <main><div class="card" role="alert"><h1>{title}</h1><span class="state">{state}</span>{comment}

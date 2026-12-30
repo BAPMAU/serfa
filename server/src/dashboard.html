@@ -8,8 +8,9 @@
 <!-- The dashboard, served by serfa at /: an inbox of the questions, the ones still to answer first (docs/dashboard.md).
      Everything a question carries comes from untrusted clients: it goes through textContent, never innerHTML. -->
 <style>
-  :root { --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e7e3da; --accent: #0a66d8;
-          --wait: #b7791f; --wait-bg: #fdf3e1; --ok: #1e8449; --ok-bg: #e6f4ea; --bad: #c0392b; --bad-bg: #fbe9e7;
+  :root { --bg: #f6f4ef; --card: #fff; --fg: #1d1d1f; --muted: #606065; --line: #e7e3da; --accent: #0a66d8;
+          --wait: #8f5c12; --wait-bg: #fdf3e1; --ok: #197741; --ok-bg: #e6f4ea; --bad: #c0392b; --bad-bg: #fbe9e7;
+          --fill: #0a66d8; --fill-bad: #c0392b; /* behind white text, in both schemes */
           color-scheme: light dark; }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #161618; --card: #212124; --fg: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #5aa2ff;
@@ -29,10 +30,12 @@
   nav .n { margin-left: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
   input[type=search], #comment { flex: 1; min-width: 160px; font: inherit; padding: 6px 10px; color: var(--fg); background: var(--card);
           border: 1px solid var(--line); border-radius: 8px; }
+  ::placeholder { color: var(--muted); opacity: 1; }
   input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  #act, #reopened { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding: 8px 10px;
+  #act, #reopened, #trouble { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; padding: 8px 10px;
          background: var(--card); border: 1px solid var(--accent); border-radius: 10px; }
-  #act[hidden], #reopened[hidden] { display: none; }
+  #act[hidden], #reopened[hidden], #trouble[hidden] { display: none; }
+  #trouble { border-color: var(--bad); } #why { flex: 1; overflow-wrap: anywhere; }
   #act .note { flex-basis: 100%; color: var(--muted); font-size: 12px; }
   #said { flex-basis: 100%; overflow-wrap: anywhere; }
   #message { flex: 1; min-width: 0; font: 12px ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere;
@@ -41,7 +44,7 @@
   #act .err { flex-basis: 100%; } #act .err:empty { display: none; }
   button.act { flex: none; font: inherit; font-weight: 600; font-size: 13px; padding: 6px 12px; border-radius: 8px;
                color: var(--muted); background: none; border: 1px solid var(--line); cursor: pointer; }
-  button.act.primary { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button.act.primary { background: var(--fill-bad); color: #fff; border-color: var(--fill-bad); }
   button.act:disabled { opacity: .5; cursor: default; }
   .closed { color: var(--muted); } .pill.closed { background: var(--line); }
   li.closed .title { font-weight: 400; color: var(--muted); }
@@ -65,7 +68,7 @@
   .split > :first-child { padding: 6px 12px; }
   .split a { color: inherit; text-decoration: none; }
   .split .nopage { font-weight: 400; }
-  .split.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .split.primary { background: var(--fill); color: #fff; border-color: var(--fill); }
   .split > a { border-radius: 7px 0 0 7px; } .split > a:hover, summary:hover { background: #8883; }
   summary { display: grid; place-items: center; height: 100%; width: 30px; border-left: 1px solid var(--line); cursor: pointer; list-style: none;
             border-radius: 0 7px 7px 0; }
@@ -126,6 +129,10 @@
     <button type="button" class="act" id="copy">Copy</button>
     <button type="button" class="act" id="dismiss">Dismiss</button>
   </div>
+  <div id="trouble" role="alert" hidden>
+    <span id="why" class="bad"></span>
+    <button type="button" class="act" id="again">Try again</button>
+  </div>
 </header>
 <main id="list"><p class="msg">Loading…</p></main>
 </div>
@@ -142,6 +149,7 @@ const notice = document.getElementById('reopened');
 const said = document.getElementById('said');
 const message = document.getElementById('message');
 const copy = document.getElementById('copy');
+const trouble = document.getElementById('trouble');
 const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
   n.append(...kids.filter(k => k != null));
@@ -247,9 +255,12 @@ function render() {
   const pending = questions.filter(todo).length;
   document.title = pending ? `(${pending}) serfa` : 'serfa';
   summary.textContent = pending ? `${pending} to answer` : 'Inbox zero';
+  // The buttons are new: the one that had the focus gives it to the one in its place.
+  const focused = [...tabs.children].indexOf(document.activeElement);
   tabs.replaceChildren(...views.map(([id, name, keep]) => el('button',
     { type: 'button', ariaPressed: String(id === view), onclick: () => { view = id; render(); } },
     name, el('span', { className: 'n', textContent: questions.filter(keep).length }))));
+  tabs.children[focused]?.focus();
 
   const keep = views.find(([id]) => id === view)[2];
   const shown = questions.filter(keep).map(q => [q, row(q)]).filter(([, li]) => li.dataset.text.includes(needle))
@@ -276,7 +287,7 @@ const fragment = new URLSearchParams(location.hash.slice(1));
 const fromLink = fragment.get('key');
 if (fromLink) localStorage.setItem('serfa_dashboard_key', fromLink);
 // A form page comes back here once answered, with /#answered=<id>.
-const answered = fragment.get('answered');
+let answered = fragment.get('answered');
 if (fromLink || answered) history.replaceState(null, '', location.pathname);
 // A link pasted in a tab already on / only changes the fragment: nothing reloads by itself.
 addEventListener('hashchange', () => location.reload());
@@ -284,14 +295,22 @@ const noKey = () => list.replaceChildren(el('p', { className: 'msg', textContent
 
 async function load(key) {
   const res = await fetch('/forms', { headers: { Authorization: `Bearer ${key}` } });
+  trouble.hidden = true;
   if (res.status === 401) { localStorage.removeItem('serfa_dashboard_key'); return noKey(); }
-  if (!res.ok) throw new Error(`${res.status} · ${(await res.json().catch(() => ({}))).error?.message ?? res.statusText}`);
+  if (!res.ok) throw Object.assign(new Error(`${res.status} · ${(await res.json().catch(() => ({}))).error?.message ?? res.statusText}`), { refused: true });
   questions = await res.json();
   // A question closed elsewhere leaves the selection.
   for (const id of picked) if (!questions.some(q => q.id === id && !closed(q))) picked.delete(id);
   search.oninput = render;
   render();
 }
+// The list on screen stays: it may be late, and the person can ask for it again.
+function failed(err) {
+  document.getElementById('why').textContent = `${err.refused ? 'Serfa cannot give the list now' : 'Cannot reach Serfa'}: ${err.message}`;
+  trouble.hidden = false;
+  if (!search.oninput) list.replaceChildren();
+}
+const reload = key => load(key).catch(failed);
 
 // "Archive": cancels the picked questions at once, with the one comment (contract v5,
 // POST /closures). It closes all of them or none: a refusal leaves the selection as it was.
@@ -311,11 +330,12 @@ async function closePicked() {
         ? `this comment is too long for ${body.ids.length} forms at once. Shorten it, or archive fewer forms at once.`
         : e?.message ?? `${res.status} ${res.statusText}`;
       err.textContent = `Nothing was archived: ${why}`;
-      return await load(k);
+      return await reload(k);
     }
     picked.clear();
     comment.value = '';
-    await load(k);
+    bar();
+    await reload(k);
   } catch (e) {
     err.textContent = `Cannot reach Serfa: ${e.message}`;
   } finally {
@@ -344,7 +364,7 @@ async function reopen(q, button) {
       const e = (await res.json().catch(() => ({}))).error;
       say(`Nothing was reopened: ${e?.message ?? `${res.status} ${res.statusText}`}`, 'bad');
     }
-    await load(k);
+    await reload(k);
   } catch (e) {
     say(`Cannot reach Serfa: ${e.message}`, 'bad');
   } finally {
@@ -367,6 +387,7 @@ addEventListener('keydown', e => {
 function confirmAnswer() {
   const q = questions.find(q => q.id === answered);
   if (!q?.answers.length) return;
+  answered = null;
   said.textContent = `Answer to “${name(q)}” saved.` + (closed(q) ? ' This form is archived: nobody is notified.' : '');
   said.className = closed(q) ? 'wait' : 'ok';
   notice.hidden = false;
@@ -375,16 +396,20 @@ document.getElementById('dismiss').onclick = () => { notice.hidden = true; };
 shut.onclick = closePicked;
 document.getElementById('unpick').onclick = () => { picked.clear(); err.textContent = ''; render(); };
 comment.onkeydown = e => { if (e.key === 'Enter') closePicked(); };
-const failed = err => list.replaceChildren(el('p', { className: 'msg bad', textContent: `Cannot reach Serfa: ${err.message}` }));
 
 const key = localStorage.getItem('serfa_dashboard_key');
 if (!key) noKey();
 else {
   load(key).then(confirmAnswer).catch(failed);
+  document.getElementById('again').onclick = async e => {
+    e.target.disabled = true;
+    await load(key).then(confirmAnswer).catch(failed);
+    e.target.disabled = false;
+  };
   // Back from answering in another tab: the inbox catches up.
   addEventListener('visibilitychange', () => {
     const k = localStorage.getItem('serfa_dashboard_key');
-    if (document.visibilityState === 'visible' && k) load(k).catch(failed);
+    if (document.visibilityState === 'visible' && k) reload(k);
   });
 }
 </script>

@@ -82,6 +82,10 @@ accordingly.
 - **A `401` response.** The page clears the stored key and asks
   for the link from `serfa dashboard`. Rotating the token invalidates
   dashboard and form-page keys.
+- **No list.** When Serfa answers with another error, or does not answer,
+  the list on screen stays. A line above it gives the reason, for example
+  `Serfa cannot give the list now: 503 · …` or `Cannot reach Serfa: …`,
+  with a `Try again` button.
 - **Trusted form pages.** A form-page script can read its origin's
   `localStorage` and therefore the dashboard key. Form pages are trusted
   under contract v2 and can already read any form whose page the browser
