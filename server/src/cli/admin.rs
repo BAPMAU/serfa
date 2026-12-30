@@ -106,9 +106,8 @@ async fn place(
     file: &Path,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    match link(partial, file) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {}
-        linked => return linked,
+    if link(partial, file).is_ok() {
+        return Ok(());
     }
     let from = std::fs::File::open(partial)?;
     let mut to = std::fs::OpenOptions::new()
@@ -117,7 +116,10 @@ async fn place(
         .mode(0o600)
         .open(file)?;
     let mut unfinished = Unfinished(Some(file));
-    while std::io::copy(&mut (&from).take(CHUNK), &mut to)? > 0 {
+    loop {
+        if std::io::copy(&mut (&from).take(CHUNK), &mut to)? == 0 {
+            break;
+        }
         tokio::task::yield_now().await;
     }
     to.sync_all()?;

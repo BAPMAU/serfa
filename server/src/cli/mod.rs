@@ -1333,6 +1333,8 @@ mod tests {
         assert_eq!(parse("answer q --comment --json", None), Ok(answer));
         assert!(!wants_json(&["show".into(), "--".into(), "--json".into()]));
         assert!(wants_json(&["list".into(), "---json".into()]));
+        // A form may be named so.
+        assert!(!wants_json(&["show".into(), "json".into()]));
         // Given twice, the last wins: `alias serfa='serfa --addr …'` can
         // still be overridden.
         let all = Name::List {
