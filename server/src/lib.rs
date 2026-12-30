@@ -407,4 +407,16 @@ mod tests {
         let r = super::App::open(&base).serfa.reopen(&["x".into()]);
         assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
     }
+
+    /// Nor does it say that a form it cannot read does not exist.
+    #[test]
+    fn a_degraded_serfa_says_so_to_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("serfa.db");
+        std::fs::write(&base, "not a database").unwrap();
+        let answer = serfa_core::Json("1".into());
+        let serfa = super::App::open(&base).serfa;
+        let r = serfa.add_answer("x", Some(answer), String::new());
+        assert!(matches!(r, Err(serfa_core::Error::Unavailable(_))), "{r:?}");
+    }
 }
