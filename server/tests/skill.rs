@@ -36,7 +36,7 @@ fn the_skill_goes_through_the_command_only() {
 
 /// An agent reads the whole of `SKILL.md` for every form, and follows a long
 /// text less well. The file had doubled since 0.1.1, to 25,393 bytes,
-/// before the rare cases moved out: it is now 19,658. The limit leaves room
+/// before the rare cases moved out: it is now 19,786. The limit leaves room
 /// for a sentence or two. Past it, shorten, or move a rare case to a file of its
 /// own, before you raise it.
 #[test]
