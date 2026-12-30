@@ -1,5 +1,10 @@
 # Serfa contract v4 — Standalone pages and answer provenance
 
+> **An earlier contract.** `/questions` is `/forms` since [v7](contract-v7.md),
+> and MCP is gone since [v6](contract-v6.md).
+> For what Serfa does now, read the [CLI reference](cli.md) and the
+> [current contract](https://github.com/BAPMAU/serfa/blob/main/README.md#reference-and-contribution).
+
 [Contract v3](contract-v3.md) still applies to questions, the dashboard,
 MCP, and server proof. V4 adds standalone pages and answer provenance.
 Standalone pages stay in the database until they are deleted.

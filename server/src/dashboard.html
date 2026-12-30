@@ -207,6 +207,8 @@ function row(q) {
     el('span', { className: `dot ${tone}` }),
     el('div', { className: 'body' }, head,
       el('div', { className: 'meta' },
+        // Archived with a valid last answer: both words, so a decision taken is not read as one given up.
+        ...(closed(q) && q.answers.at(-1)?.valid ? [el('span', { className: 'pill ok', textContent: 'answered' }), ' '] : []),
         el('span', { className: `pill ${tone}`, textContent: label }), ...successors,
         ` · ${n} answer${n === 1 ? '' : 's'} · ${verb} ${ago(when(q))} · ${q.id}${note}`)),
     el('div', { className: todo(q) && q.page_url ? 'split primary' : 'split' }, go,

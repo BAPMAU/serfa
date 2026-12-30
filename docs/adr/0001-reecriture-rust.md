@@ -93,8 +93,9 @@ flowchart LR
 
 The distribution decision used the proposed default. CI (#9) removed
 one obstacle to cargo-dist, but the private repository was still
-a constraint at the time. Reconsider distribution when the repository
-is public or Serfa runs on several machines.
+a constraint at the time. The repository has been public since December
+2026, and the decision stands: the formula builds from source, with no
+bottle.
 
 The prototype already enforced three safeguards.
 
